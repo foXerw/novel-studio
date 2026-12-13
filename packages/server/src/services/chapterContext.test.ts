@@ -169,6 +169,43 @@ function makeDraft(options: ContextFixtureOptions): BlueprintDraft {
 }
 
 /**
+ * Marks a draft revision analysis-ready without calling AI so the Canon commit
+ * gate is satisfied. The repository tests own candidate application details.
+ */
+function markAnalysisReady(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string]>(
+      "UPDATE chapter_revisions SET analysis_status = 'ready', analysis_error = NULL WHERE id = ?"
+    )
+    .run(revisionId)
+  sqlite
+    .prepare<[string, string, string, string, string, string]>(
+      `INSERT INTO extraction_runs (
+         id, chapter_id, revision_id, status, stats_json, started_at, finished_at
+       ) VALUES (?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        rejected: 0
+      }),
+      now,
+      now
+    )
+}
+
+/**
  * Real file-backed project database driven through the real blueprint/chapter
  * repositories. The approved blueprint always carries one must anchor (needed
  * for approval) plus one should anchor, and a three-chapter plan so tests can
@@ -211,6 +248,7 @@ function createContextFixture(options: ContextFixtureOptions = {}): ContextFixtu
         options.canonSummary ?? (options.longSummaries === true ? longSummary : '第一章摘要。')
       const content = `雨落在城墙上。${options.previousEnding ?? '守夜人继续巡逻。'}`
       const draft = chapters.createDraft(chapterIds[0]!, { content, summary }, draftMeta)
+      markAnalysisReady(sqlite, chapterIds[0]!, draft.revision!.id)
       chapters.commit(chapterIds[0]!, draft.revision!.id)
     }
 
@@ -452,6 +490,7 @@ describe('ChapterContextService.preview', () => {
       { content: '第二章正文。', summary: '第二章的详细摘要。'.repeat(10) },
       draftMeta
     )
+    markAnalysisReady(fixture.sqlite, secondChapterId, secondDraft.revision!.id)
     fixture.chapters.commit(secondChapterId, secondDraft.revision!.id)
 
     const preview = fixture.context.preview(fixture.chapterIds[2]!)
@@ -468,6 +507,7 @@ describe('ChapterContextService.preview', () => {
       { content: '第二章正文。', summary: '第二章摘要。' },
       draftMeta
     )
+    markAnalysisReady(fixture.sqlite, secondChapterId, secondDraft.revision!.id)
     fixture.chapters.commit(secondChapterId, secondDraft.revision!.id)
 
     const preview = fixture.context.preview(fixture.chapterIds[0]!)
@@ -487,6 +527,7 @@ describe('ChapterContextService.preview', () => {
         { content: `${chapterId} 正文。`, summary: `${chapterId} 摘要。` },
         draftMeta
       )
+      markAnalysisReady(fixture.sqlite, chapterId, draft.revision!.id)
       fixture.chapters.commit(chapterId, draft.revision!.id)
     }
 

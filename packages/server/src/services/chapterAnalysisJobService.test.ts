@@ -173,6 +173,43 @@ function makeExtraction(ids: { hero: string; shadow: string; city: string; key: 
   }
 }
 
+/**
+ * Marks a draft revision analysis-ready without calling AI so the Canon commit
+ * gate is satisfied. The repository tests own candidate application details.
+ */
+function markAnalysisReady(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string]>(
+      "UPDATE chapter_revisions SET analysis_status = 'ready', analysis_error = NULL WHERE id = ?"
+    )
+    .run(revisionId)
+  sqlite
+    .prepare<[string, string, string, string, string, string]>(
+      `INSERT INTO extraction_runs (
+         id, chapter_id, revision_id, status, stats_json, started_at, finished_at
+       ) VALUES (?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        rejected: 0
+      }),
+      now,
+      now
+    )
+}
+
 interface AnalysisJobFixture {
   dir: string
   projectSqlite: SqliteDatabase
@@ -422,6 +459,7 @@ describe('ChapterAnalysisJobService.startAnalyze', () => {
         { content: '第一章正文。', summary: '第一章摘要。' },
         draftMeta
       )
+      markAnalysisReady(fixture.projectSqlite, fixture.emptyChapterId, draft.revision!.id)
       fixture.chapters.commit(fixture.emptyChapterId, draft.revision!.id)
 
       const error = (() => {

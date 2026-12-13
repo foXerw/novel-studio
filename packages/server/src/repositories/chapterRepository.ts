@@ -1,25 +1,43 @@
 import {
   AppError,
+  ChapterTimeSchema,
   countCharacters,
+  ExtractionCandidateSchema,
   newId,
   nowIso,
   type ChapterDraft,
   type ChapterListItem,
   type ChapterRevisionSource,
   type ChapterRevisionView,
+  type ChapterTime,
   type ChapterView,
+  type ExtractedEvent,
+  type ExtractedFact,
+  type ExtractedForeshadow,
+  type ExtractedKnowledge,
+  type ExtractionCandidate,
   type PlanItemStatus,
   type PlanLevel
 } from '@novel-studio/core'
-import { and, asc, desc, eq, inArray, lt, ne } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, lt, ne, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { alias } from 'drizzle-orm/sqlite-core'
 import {
   auditLog,
   chapters,
   chapterRevisions,
+  events,
+  extractionRuns,
+  factCandidates,
+  factReveals,
+  facts,
+  foreshadows,
+  foreshadowLinks,
+  knowledge,
   planItems,
   project,
+  reviewIssues,
+  reviewRuns,
   summaries,
   volumes
 } from '../db/projectSchema'
@@ -41,6 +59,38 @@ export interface RecentChapterSummary {
 }
 
 type ChapterRevisionRow = typeof chapterRevisions.$inferSelect
+
+/** Only candidates at or above this confidence reach the Canon ledger. */
+const COMMIT_HIGH_CONFIDENCE = 0.8
+
+/** Synchronous Drizzle transaction handle shared by the commit write helpers. */
+type CommitTransaction = Parameters<Parameters<BetterSQLite3Database['transaction']>[0]>[0]
+
+/** Candidate status counts rewritten into `extraction_runs.stats_json`. */
+interface AppliedCandidateCounts {
+  total: number
+  pending: number
+  accepted: number
+  rejected: number
+}
+
+function isHighConfidence(confidence: number | null): confidence is number {
+  return confidence !== null && confidence >= COMMIT_HIGH_CONFIDENCE
+}
+
+/** Foreshadow titles match across chapters exactly like the L0 rules. */
+function normalizeForeshadowTitle(title: string): string {
+  return title.trim().toLocaleLowerCase('zh-CN')
+}
+
+/** Reads `stats_json.chapterTime`, tolerating absent or malformed payloads. */
+function readChapterTime(statsJson: unknown): ChapterTime | null {
+  if (typeof statsJson !== 'object' || statsJson === null) {
+    return null
+  }
+  const parsed = ChapterTimeSchema.safeParse((statsJson as { chapterTime?: unknown }).chapterTime)
+  return parsed.success ? parsed.data : null
+}
 
 /** Maps a persisted revision row onto the renderer-facing view. */
 function toRevisionView(row: ChapterRevisionRow): ChapterRevisionView {
@@ -84,8 +134,8 @@ interface ApprovedPlanItem {
  * volume/chapter plan items into `volumes`/`chapters`; `list`/`get` hydrate the
  * studio views; `createDraft`/`updateDraft` persist generated drafts and
  * autosaves; `commit` atomically promotes a draft revision and its staged
- * summary to canon; `listRecentSummaries`/`previousCanonContent` feed
- * generation context.
+ * summary to canon, applying its analyzed candidates; `listRecentSummaries`/
+ * `previousCanonContent` feed generation context.
  */
 export class ChapterRepository {
   private readonly db: BetterSQLite3Database
@@ -480,18 +530,22 @@ export class ChapterRepository {
   }
 
   /**
-   * Commits one draft revision to canon in a single transaction: supersedes the
-   * chapter's previous canon revision and active summary, promotes this
-   * revision and its staged summary, points the chapter at both, bumps the
-   * project ledger, and records a `chapter`/`approve` audit row. Superseded rows
-   * are kept for history, never deleted.
+   * Commits one draft revision to canon in a single transaction. The revision
+   * must be analysis-`ready` and have no open L0 blocker; the latest completed
+   * extraction run then applies its high-confidence candidates (facts/reveals,
+   * events, knowledge, foreshadows) and supplies the chapter's story time.
+   * The chapter's previous canon revision and active summary are superseded,
+   * this revision and its staged summary are promoted, the project ledger is
+   * bumped, and a `chapter`/`approve` audit row is recorded. A failing apply
+   * step rolls the entire promotion back. Superseded rows are kept for
+   * history, never deleted.
    */
   commit(chapterId: string, revisionId: string): ChapterView {
     const now = nowIso()
 
     this.db.transaction((tx) => {
       const chapter = tx
-        .select({ id: chapters.id, status: chapters.status })
+        .select({ id: chapters.id, status: chapters.status, order: chapters.order })
         .from(chapters)
         .where(eq(chapters.id, chapterId))
         .get()
@@ -508,7 +562,8 @@ export class ChapterRepository {
           chapterId: chapterRevisions.chapterId,
           status: chapterRevisions.status,
           wordCount: chapterRevisions.wordCount,
-          contentText: chapterRevisions.contentText
+          contentText: chapterRevisions.contentText,
+          analysisStatus: chapterRevisions.analysisStatus
         })
         .from(chapterRevisions)
         .where(eq(chapterRevisions.id, revisionId))
@@ -526,6 +581,51 @@ export class ChapterRepository {
       // body must fail before any row is mutated because M2 canon is terminal.
       if (revision.contentText.trim().length === 0) {
         throw new AppError('INVALID_INPUT', '正文不能为空，无法定稿')
+      }
+
+      // Analysis must describe this exact body. `stale`/`none`/`error` all
+      // reject, and a `ready` revision needs the completed run it was built
+      // from: without one there are neither stats nor candidates to apply.
+      if (revision.analysisStatus !== 'ready') {
+        throw new AppError('INVALID_INPUT', '请先完成本章分析')
+      }
+      const latestRun = tx
+        .select({ id: extractionRuns.id, statsJson: extractionRuns.statsJson })
+        .from(extractionRuns)
+        .where(
+          and(
+            eq(extractionRuns.chapterId, chapterId),
+            eq(extractionRuns.revisionId, revisionId),
+            eq(extractionRuns.status, 'done')
+          )
+        )
+        .orderBy(desc(extractionRuns.startedAt), sql`extraction_runs.rowid desc`)
+        .limit(1)
+        .get()
+      if (latestRun === undefined) {
+        throw new AppError('INVALID_INPUT', '请先完成本章分析')
+      }
+      const chapterTime = readChapterTime(latestRun.statsJson)
+
+      // L0 owns the hard gate: an open blocker means the extraction did not
+      // allow this revision into Canon, so nothing may be promoted or applied.
+      const blocker = tx
+        .select({ id: reviewIssues.id })
+        .from(reviewIssues)
+        .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+        .where(
+          and(
+            eq(reviewRuns.layer, 'L0'),
+            eq(reviewRuns.targetId, chapterId),
+            eq(reviewRuns.revisionId, revisionId),
+            eq(reviewIssues.status, 'open'),
+            eq(reviewIssues.severity, 'blocker')
+          )
+        )
+        .limit(1)
+        .get()
+      if (blocker !== undefined) {
+        throw new AppError('INVALID_INPUT', '本章存在未解决的硬冲突')
       }
 
       // Chapters mirror their approved plan item; a plan item that is no longer
@@ -626,12 +726,27 @@ export class ChapterRepository {
           wordCount: revision.wordCount,
           summaryId: draftSummary.id,
           verifiedLedgerVersion: ledgerVersion,
+          // The extraction run owns the chapter's story-time span.
+          storyTimeLabel: chapterTime?.label ?? null,
+          storyTimeStartTick: chapterTime?.startTick ?? null,
+          storyTimeEndTick: chapterTime?.endTick ?? null,
           updatedAt: now
         })
         .where(eq(chapters.id, chapterId))
         .run()
 
       tx.update(project).set({ ledgerVersion }).run()
+
+      // Canon promotion and ledger application share this transaction: a
+      // failing candidate application rolls the chapter/summary/ledger back.
+      const applied = this.applyCommitCandidates(
+        tx,
+        latestRun.id,
+        { id: chapterId, order: chapter.order },
+        revisionId,
+        now
+      )
+      this.writeAppliedExtractionStats(tx, latestRun.id, latestRun.statsJson, chapterTime, applied)
 
       tx.insert(auditLog)
         .values({
@@ -722,6 +837,345 @@ export class ChapterRepository {
       return ''
     }
     return Array.from(previous.content).slice(-maxChars).join('')
+  }
+
+  /**
+   * Applies the pending high-confidence candidates produced by one completed
+   * extraction run. Low-confidence candidates and unmatched mentions stay
+   * `pending`; accepted rows are resolved only after every apply succeeds, so
+   * a throw rolls the entire candidate batch back with the Canon transaction.
+   */
+  private applyCommitCandidates(
+    tx: CommitTransaction,
+    runId: string,
+    chapter: { id: string; order: number },
+    revisionId: string,
+    now: string
+  ): AppliedCandidateCounts {
+    const rows = tx
+      .select()
+      .from(factCandidates)
+      .where(eq(factCandidates.extractionRunId, runId))
+      .orderBy(sql`fact_candidates.rowid asc`)
+      .all()
+
+    const acceptedIds: string[] = []
+    const foreshadowItems: { rowId: string; data: ExtractedForeshadow }[] = []
+
+    for (const row of rows) {
+      if (row.status !== 'pending') {
+        continue
+      }
+      const candidate: ExtractionCandidate = ExtractionCandidateSchema.parse({
+        kind: row.kind,
+        data: row.payloadJson
+      })
+      // The candidate row owns confidence; the payload value is only a fallback
+      // for rows written outside `ConsistencyRepository.saveCandidates`.
+      const confidence = row.confidence ?? candidate.data.confidence
+      if (!isHighConfidence(confidence)) {
+        continue
+      }
+      switch (candidate.kind) {
+        case 'fact':
+          this.applyFactCandidate(tx, chapter, revisionId, candidate.data, confidence, now)
+          acceptedIds.push(row.id)
+          break
+        case 'event':
+          this.applyEventCandidate(tx, chapter, revisionId, candidate.data, now)
+          acceptedIds.push(row.id)
+          break
+        case 'knowledge':
+          this.applyKnowledgeCandidate(tx, chapter, revisionId, candidate.data, confidence, now)
+          acceptedIds.push(row.id)
+          break
+        case 'foreshadow':
+          // Deferred: every plant must exist before a mention/payoff is matched,
+          // regardless of the order extraction emitted them in.
+          foreshadowItems.push({ rowId: row.id, data: candidate.data })
+          break
+      }
+    }
+
+    for (const item of foreshadowItems) {
+      if (item.data.action !== 'plant') {
+        continue
+      }
+      this.applyForeshadowPlant(tx, chapter, item.data, now)
+      acceptedIds.push(item.rowId)
+    }
+
+    for (const item of foreshadowItems) {
+      if (item.data.action === 'plant') {
+        continue
+      }
+      if (item.data.action === 'mention') {
+        // A mention only links to an existing thread (open or already
+        // resolved); otherwise keep the candidate pending instead of
+        // inventing a foreshadow.
+        const match = this.findForeshadowByTitle(tx, item.data.title)
+        if (match === undefined) {
+          continue
+        }
+        this.insertForeshadowLink(tx, match.id, chapter.id, 'mention', item.data.quote, now)
+        acceptedIds.push(item.rowId)
+        continue
+      }
+      const match = this.findOpenForeshadowByTitle(tx, item.data.title)
+      if (match === undefined) {
+        // L0 normally blocks this with 「伏笔回收缺少埋设」; reaching here after
+        // writes started means the apply step failed, so the commit rolls back.
+        throw new AppError('INVALID_INPUT', '伏笔回收缺少埋设')
+      }
+      tx.update(foreshadows)
+        .set({
+          status: 'resolved',
+          resolvedChapterId: chapter.id,
+          payoffQuote: item.data.quote,
+          updatedAt: now
+        })
+        .where(eq(foreshadows.id, match.id))
+        .run()
+      this.insertForeshadowLink(tx, match.id, chapter.id, 'payoff', item.data.quote, now)
+      acceptedIds.push(item.rowId)
+    }
+
+    if (acceptedIds.length > 0) {
+      tx.update(factCandidates)
+        .set({ status: 'accepted', resolvedAt: now })
+        .where(and(inArray(factCandidates.id, acceptedIds), eq(factCandidates.status, 'pending')))
+        .run()
+    }
+
+    const accepted = new Set(acceptedIds)
+    return {
+      total: rows.length,
+      pending: rows.filter((row) => row.status === 'pending' && !accepted.has(row.id)).length,
+      accepted: acceptedIds.length,
+      rejected: rows.filter((row) => row.status === 'rejected').length
+    }
+  }
+
+  /** Inserts one active fact plus its initial reveal at the chapter order. */
+  private applyFactCandidate(
+    tx: CommitTransaction,
+    chapter: { id: string; order: number },
+    revisionId: string,
+    fact: ExtractedFact,
+    confidence: number,
+    now: string
+  ): void {
+    const factId = newId()
+    tx.insert(facts)
+      .values({
+        id: factId,
+        subjectId: fact.subjectId,
+        predicate: fact.predicate,
+        objectId: fact.objectId,
+        valueJson: fact.value === null ? null : JSON.stringify(fact.value),
+        validFromTick: fact.validFromTick,
+        validToTick: fact.validToTick,
+        timePrecision: fact.timePrecision,
+        revealedInChapterId: chapter.id,
+        revealedInOrder: chapter.order,
+        assertedInChapterId: chapter.id,
+        sourceRevisionId: revisionId,
+        sourceQuote: fact.quote,
+        narrativeMode: fact.narrativeMode,
+        truthStatus: fact.truthStatus,
+        confidence,
+        status: 'active',
+        supersededById: null,
+        createdAt: now,
+        updatedAt: now
+      })
+      .run()
+
+    tx.insert(factReveals)
+      .values({
+        id: newId(),
+        factId,
+        chapterId: chapter.id,
+        order: chapter.order,
+        truthStatus: fact.truthStatus,
+        narrativeMode: fact.narrativeMode,
+        note: null,
+        sourceRevisionId: revisionId,
+        createdAt: now
+      })
+      .run()
+  }
+
+  /** Inserts one extracted event attached to the canon revision. */
+  private applyEventCandidate(
+    tx: CommitTransaction,
+    chapter: { id: string; order: number },
+    revisionId: string,
+    event: ExtractedEvent,
+    now: string
+  ): void {
+    tx.insert(events)
+      .values({
+        id: newId(),
+        chapterId: chapter.id,
+        revisionId,
+        sceneId: null,
+        orderInChapter: null,
+        storyTick: event.storyTick,
+        storyTimeLabel: null,
+        title: event.title,
+        description: event.description,
+        participantIdsJson: event.participantIds,
+        locationId: event.locationId,
+        povEntityId: null,
+        narrativeMode: event.narrativeMode,
+        truthStatus: event.truthStatus,
+        consequencesFactIdsJson: null,
+        sourceQuote: event.quote,
+        createdAt: now
+      })
+      .run()
+  }
+
+  /** Inserts one character-knowledge row learned in this chapter. */
+  private applyKnowledgeCandidate(
+    tx: CommitTransaction,
+    chapter: { id: string; order: number },
+    revisionId: string,
+    item: ExtractedKnowledge,
+    confidence: number,
+    now: string
+  ): void {
+    tx.insert(knowledge)
+      .values({
+        id: newId(),
+        characterId: item.characterId,
+        targetType: item.targetType,
+        targetId: item.targetId,
+        propositionText: item.propositionText,
+        learnedAtTick: item.learnedAtTick,
+        learnedInChapterId: chapter.id,
+        learnedInOrder: chapter.order,
+        status: item.status,
+        confidence,
+        sourceRevisionId: revisionId,
+        sourceQuote: item.quote,
+        createdAt: now,
+        updatedAt: now
+      })
+      .run()
+  }
+
+  /** Opens one foreshadow planted by this chapter and records the plant link. */
+  private applyForeshadowPlant(
+    tx: CommitTransaction,
+    chapter: { id: string; order: number },
+    foreshadow: ExtractedForeshadow,
+    now: string
+  ): void {
+    const dueByChapterId =
+      foreshadow.dueByChapterOrder === null
+        ? null
+        : (tx
+            .select({ id: chapters.id })
+            .from(chapters)
+            .where(eq(chapters.order, foreshadow.dueByChapterOrder))
+            .get()?.id ?? null)
+    const foreshadowId = newId()
+    tx.insert(foreshadows)
+      .values({
+        id: foreshadowId,
+        title: foreshadow.title,
+        description: foreshadow.description,
+        plantedChapterId: chapter.id,
+        plantedSceneId: null,
+        plannedPayoffChapterId: null,
+        dueByChapterId,
+        resolvedChapterId: null,
+        status: 'open',
+        importance: 'medium',
+        relatedEntityIdsJson: foreshadow.relatedEntityIds,
+        setupQuote: foreshadow.quote,
+        payoffQuote: null,
+        createdAt: now,
+        updatedAt: now
+      })
+      .run()
+    this.insertForeshadowLink(tx, foreshadowId, chapter.id, 'plant', foreshadow.quote, now)
+  }
+
+  /** Finds the oldest open foreshadow whose normalized title matches. */
+  private findOpenForeshadowByTitle(
+    tx: CommitTransaction,
+    title: string
+  ): { id: string } | undefined {
+    return this.findForeshadowByTitle(tx, title, true)
+  }
+
+  /** Finds the oldest foreshadow with a matching normalized title. */
+  private findForeshadowByTitle(
+    tx: CommitTransaction,
+    title: string,
+    openOnly = false
+  ): { id: string } | undefined {
+    const normalized = normalizeForeshadowTitle(title)
+    const base = tx.select({ id: foreshadows.id, title: foreshadows.title }).from(foreshadows)
+    const rows = openOnly
+      ? base
+          .where(eq(foreshadows.status, 'open'))
+          .orderBy(sql`foreshadows.rowid asc`)
+          .all()
+      : base.orderBy(sql`foreshadows.rowid asc`).all()
+    const match = rows.find((row) => normalizeForeshadowTitle(row.title) === normalized)
+    return match === undefined ? undefined : { id: match.id }
+  }
+
+  private insertForeshadowLink(
+    tx: CommitTransaction,
+    foreshadowId: string,
+    chapterId: string,
+    kind: 'plant' | 'mention' | 'payoff',
+    quote: string,
+    now: string
+  ): void {
+    tx.insert(foreshadowLinks)
+      .values({
+        id: newId(),
+        foreshadowId,
+        chapterId,
+        sceneId: null,
+        kind,
+        quote,
+        createdAt: now
+      })
+      .run()
+  }
+
+  /** Rewrites the completed run's candidate counts; chapter time is preserved. */
+  private writeAppliedExtractionStats(
+    tx: CommitTransaction,
+    runId: string,
+    statsJson: unknown,
+    chapterTime: ChapterTime | null,
+    counts: AppliedCandidateCounts
+  ): void {
+    const prior =
+      typeof statsJson === 'object' && statsJson !== null && !Array.isArray(statsJson)
+        ? (statsJson as Record<string, unknown>)
+        : {}
+    tx.update(extractionRuns)
+      .set({
+        statsJson: {
+          chapterTime: chapterTime ?? { label: null, startTick: null, endTick: null },
+          // `total` is pre-validation at analysis time; keep it when present.
+          total: typeof prior.total === 'number' ? prior.total : counts.total,
+          pending: counts.pending,
+          accepted: counts.accepted,
+          rejected: counts.rejected
+        }
+      })
+      .where(eq(extractionRuns.id, runId))
+      .run()
   }
 
   /** Current canon revision when committed, otherwise the latest draft revision. */

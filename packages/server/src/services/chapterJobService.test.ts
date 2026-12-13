@@ -154,6 +154,43 @@ interface JobFixture {
   canonChapterId: string
 }
 
+/**
+ * Marks a draft revision analysis-ready without calling AI so the Canon commit
+ * gate is satisfied. The repository tests own candidate application details.
+ */
+function markAnalysisReady(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string]>(
+      "UPDATE chapter_revisions SET analysis_status = 'ready', analysis_error = NULL WHERE id = ?"
+    )
+    .run(revisionId)
+  sqlite
+    .prepare<[string, string, string, string, string, string]>(
+      `INSERT INTO extraction_runs (
+         id, chapter_id, revision_id, status, stats_json, started_at, finished_at
+       ) VALUES (?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        rejected: 0
+      }),
+      now,
+      now
+    )
+}
+
 function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
   const dir = mkdtempSync(join(tmpdir(), 'novel-studio-chapter-jobs-'))
   const projectSqlite = openSqlite(join(dir, 'project.db'))
@@ -201,6 +238,7 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
     { content: '第二章正文。', summary: '第二章摘要。' },
     draftMeta
   )
+  markAnalysisReady(projectSqlite, canonChapterId, canonDraft.revision!.id)
   chapters.commit(canonChapterId, canonDraft.revision!.id)
 
   const provider =

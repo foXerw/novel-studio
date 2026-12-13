@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import {
   AppError,
   IpcChannels,
+  newId,
   nowIso,
   type AiConnectionTestResult,
   type AiSettingsInput,
@@ -391,6 +392,43 @@ function dispose(fixture: HandlerFixture): void {
 function countJobs(db: SqliteDatabase): number {
   const row = db.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM jobs').get()
   return row?.count ?? 0
+}
+
+/**
+ * Marks a draft revision analysis-ready without calling AI so the Canon commit
+ * gate is satisfied. The repository tests own candidate application details.
+ */
+function markAnalysisReady(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string]>(
+      "UPDATE chapter_revisions SET analysis_status = 'ready', analysis_error = NULL WHERE id = ?"
+    )
+    .run(revisionId)
+  sqlite
+    .prepare<[string, string, string, string, string, string]>(
+      `INSERT INTO extraction_runs (
+         id, chapter_id, revision_id, status, stats_json, started_at, finished_at
+       ) VALUES (?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        rejected: 0
+      }),
+      now,
+      now
+    )
 }
 
 function rawJobTarget(db: SqliteDatabase, jobId: string) {
@@ -864,6 +902,7 @@ describe('createIpcHandlers', () => {
       { content: '初稿正文。', summary: '初稿摘要。' },
       DRAFT_META
     )
+    markAnalysisReady(fixture.activeDb, 'p1', draft.revision!.id)
     chapterRepo.commit('p1', draft.revision!.id)
 
     const result = await fixture.handlers[IpcChannels.chaptersGenerate]({ chapterId: 'p1' })
@@ -895,6 +934,8 @@ describe('createIpcHandlers', () => {
         revision: { id: revisionId, content: '修订后的正文。', status: 'draft' }
       }
     })
+    // The autosave made analysis stale; commit requires a ready analysis.
+    markAnalysisReady(fixture.activeDb, 'p1', revisionId)
 
     const committed = await fixture.handlers[IpcChannels.chaptersCommit]({
       chapterId: 'p1',

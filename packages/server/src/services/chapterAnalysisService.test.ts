@@ -193,6 +193,43 @@ function withUnplantedPayoff(extraction: ChapterExtraction): ChapterExtraction {
   }
 }
 
+/**
+ * Marks a draft revision analysis-ready without calling AI so the Canon commit
+ * gate is satisfied. The repository tests own candidate application details.
+ */
+function markAnalysisReady(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string]>(
+      "UPDATE chapter_revisions SET analysis_status = 'ready', analysis_error = NULL WHERE id = ?"
+    )
+    .run(revisionId)
+  sqlite
+    .prepare<[string, string, string, string, string, string]>(
+      `INSERT INTO extraction_runs (
+         id, chapter_id, revision_id, status, stats_json, started_at, finished_at
+       ) VALUES (?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        rejected: 0
+      }),
+      now,
+      now
+    )
+}
+
 interface AnalysisFixture {
   dir: string
   sqlite: SqliteDatabase
@@ -610,6 +647,7 @@ describe('ChapterAnalysisService.analyze', () => {
   it('refuses to analyze a chapter committed while the analysis was queued', async () => {
     const fixture = createFixture()
     try {
+      markAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId)
       fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
       const provider = new FakeAiProvider()
 
@@ -625,7 +663,8 @@ describe('ChapterAnalysisService.analyze', () => {
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('INVALID_INPUT')
       expect((error as AppError).message).toBe('已定稿章节不能重新分析')
-      expect(countRows(fixture, 'extraction_runs')).toBe(0)
+      // Only the fixture's completed run exists; the rejected analyze started none.
+      expect(countRows(fixture, 'extraction_runs')).toBe(1)
 
       // The canon revision's analysis status is not mutated by the rejected run.
       const revision = fixture.sqlite
@@ -633,7 +672,7 @@ describe('ChapterAnalysisService.analyze', () => {
           'SELECT analysis_status FROM chapter_revisions WHERE id = ?'
         )
         .get(fixture.revisionId)
-      expect(revision?.analysis_status).toBe('none')
+      expect(revision?.analysis_status).toBe('ready')
     } finally {
       dispose(fixture)
     }

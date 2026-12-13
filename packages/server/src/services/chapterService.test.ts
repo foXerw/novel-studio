@@ -201,6 +201,43 @@ afterEach(() => {
 })
 
 /**
+ * Marks a draft revision analysis-ready without calling AI so the Canon commit
+ * gate is satisfied. The repository tests own candidate application details.
+ */
+function markAnalysisReady(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string]>(
+      "UPDATE chapter_revisions SET analysis_status = 'ready', analysis_error = NULL WHERE id = ?"
+    )
+    .run(revisionId)
+  sqlite
+    .prepare<[string, string, string, string, string, string]>(
+      `INSERT INTO extraction_runs (
+         id, chapter_id, revision_id, status, stats_json, started_at, finished_at
+       ) VALUES (?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(
+      newId(),
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        rejected: 0
+      }),
+      now,
+      now
+    )
+}
+
+/**
  * Real file-backed project database with an approved blueprint driven through
  * the real blueprint/chapter repositories and the chapter context service.
  */
@@ -249,6 +286,7 @@ function createServiceFixture(options: ServiceFixtureOptions = {}): ServiceFixtu
           { content: '第一章正文。', summary: '第一章摘要。' },
           draftMeta
         )
+        markAnalysisReady(sqlite, chapterId, draft.revision!.id)
         chapters.commit(chapterId, draft.revision!.id)
         return chapterId
       }
@@ -537,6 +575,7 @@ describe('ChapterService', () => {
       { content: '待定稿正文。', summary: '待定稿摘要。' },
       draftMeta
     )
+    markAnalysisReady(fixture.sqlite, chapterId, created.revision!.id)
 
     const committed = fixture.service.commit({ chapterId, revisionId: created.revision!.id })
 
