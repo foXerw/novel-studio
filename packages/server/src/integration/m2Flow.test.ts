@@ -317,6 +317,7 @@ describe('M2 end-to-end flow with a fake provider', () => {
       expect(stagedText).not.toContain(DRAFT_MARKER)
 
       // --- Commit chapter 1 atomically -------------------------------------
+      expect(flow.ledgerVersion()).toBe(0)
       const committed = flow.chapterService.commit({
         chapterId: chapters[0]!.id,
         revisionId: draftView.revision!.id

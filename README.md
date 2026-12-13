@@ -117,31 +117,36 @@ npm run typecheck && npm test && npm run lint && npm run build
 
 注意：
 
-- 蓝图任务处于 queued/running 时，R17 会阻止打开/关闭/删除项目；请先取消或等待任务完成。
-- 重启后遗留的 queued/running 任务行会保留且不阻塞导航（M1 不恢复任务），留待 M2。
+- 存在处于 queued/running 的任务（蓝图或章节生成）时，R17 会阻止打开/关闭/删除项目；
+  请先取消或等待任务完成。
+- 重启后遗留的 queued/running 任务行会保留且不阻塞导航（M1/M2 均不恢复任务），
+  恢复/清理留待后续里程碑（M3+）。
 
 ## M1 范围与限制
 
 - 已实现：库首页与项目生命周期、AI 设置与加密 Key、种子 → AI 理解 → 方向 → 蓝图、
   锚点逐条审批与蓝图整体审批、用量账本、单进程任务队列、蓝图审阅 UI。
 - M1 蓝图审阅后不会生成章节或后续规划；首章垂直切片见下方“M2 范围与限制”。
-- 仍未实现（M2+）：事实账本、审阅收件箱、影响分析、规划审阅 UI、导入/导出、
+- 仍未实现（M3+）：事实账本、审阅收件箱、影响分析、规划审阅 UI、导入/导出、
   多服务商管理。
-- **R17**：同一时间只打开一个项目；本进程存在存活的蓝图任务时禁止切换/关闭/删除项目。
-- **孤儿任务行**：进程退出时仍在 queued/running 的任务会保留在 `jobs` 表；M1 不会恢复、
-  也不会因此阻塞导航，M2 再实现恢复/清理。
+- **R17**：同一时间只打开一个项目；本进程存在任何存活任务（蓝图或章节生成）时禁止
+  切换/关闭/删除项目。
+- **孤儿任务行**：进程退出时仍在 queued/running 的任务会保留在 `jobs` 表；M1/M2 都不会
+  恢复，也不会因此阻塞导航；恢复/清理留待后续里程碑（M3+）。
 - AI 设置当前是单服务商表单；修改已有服务商必须重新输入 Key（明文永不回填）。
 - **种子不会丢**：开始 AI 理解时，原始种子写入 `project.seed_text`；新建向导在种子步骤把
   书名/种子保存为本地草稿（localStorage），项目创建并开始 intake 后清除草稿。
 - **Schema 保护**：`library.db` / `project.db` 记录的最高 schema 版本高于当前应用支持的
   版本时，以 `SCHEMA_TOO_NEW` 拒绝启动/打开，避免旧版本写坏新数据。
-- 理解阶段的锚点/空白当前只读（R20）：可先在蓝图审阅中编辑锚点；理解阶段编辑推迟到 M2。
-- 生成蓝图前必须选择一个方向；跳过/混合方向推迟到 M2。
-- 生成设置固定为 director / standard / 默认模型；每次生成/每项目的设置推迟到 M2。
-- `jobs.prompt_version_id` 与 `audit_log.prompt_version_id` 列已预留，M1 不写入。
+- 理解阶段的锚点/空白当前只读（R20）：可先在蓝图审阅中编辑锚点；理解阶段编辑留待后续
+  里程碑（M3+）。
+- 生成蓝图前必须选择一个方向；跳过/混合方向留待后续里程碑（M3+）。
+- 生成设置固定为 director / standard / 默认模型；每次生成/每项目的设置留待后续里程碑
+  （M3+）。
+- `jobs.prompt_version_id` 与 `audit_log.prompt_version_id` 列已预留，M1/M2 均不写入。
 - `package-lock.json` 在当前环境有意通过 `registry.npmmirror.com` 解析；未提交 `.npmrc`。
-- `app.setName` / userData 路径清理推迟到 M2；`%APPDATA%/@novel-studio/desktop` 下已有的
-  冒烟数据保持不动。
+- `app.setName` 已接入；userData 路径迁移/清理留待后续里程碑（M3+）。
+  `%APPDATA%/@novel-studio/desktop` 下已有的冒烟数据保持不动。
 
 ## M2 范围与限制
 
@@ -159,12 +164,14 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **草稿与 Canon 严格分离**：未定稿版本/摘要（`summaries.status='draft'`）不会进入任何
   章节上下文；定稿是一个 SQLite 事务，版本、摘要、章节、`ledger_version` 与审计日志同时
   提交。
-- **尚未实现（M2+）**：事实账本、L0/L1 审阅、影响分析、Canon 修订、导入/导出、
-  多服务商管理、章节重排。
+- **尚未实现（M3+）**：事实账本、L0/L1 审阅、影响分析、Canon 修订、导入/导出、
+  多服务商管理、章节重排；孤儿任务恢复/清理；理解阶段锚点/空白编辑、跳过/混合方向、
+  每次生成/每项目设置；userData 路径迁移/清理；Tailwind。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m2Flow.test.ts` 作为
   等价验证：临时工作区 + 真实仓储/服务/任务 + `FakeAiProvider`，全程无网络。
 
 ## 设计与技术栈
 
-M1 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），Tailwind 推迟到
-M2。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包 SQL 形式随主进程分发。
+M1/M2 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
+SQL 形式随主进程分发。

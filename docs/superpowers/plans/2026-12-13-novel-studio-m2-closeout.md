@@ -16,8 +16,8 @@
 ## 集成测试
 
 新增 `packages/server/src/integration/m2Flow.test.ts`。夹具使用临时工作区与真实的
-library/project 文件数据库（v2 迁移）、`ProjectRegistry`、真实仓储/服务/任务；唯一替身是
-注入 `resolveAi` 的 `FakeAiProvider`，全程无网络。蓝图直接通过
+`library.db`（v1 迁移）和 `project.db`（v2 迁移）、`ProjectRegistry`、真实仓储/服务/任务；
+唯一替身是注入 `resolveAi` 的 `FakeAiProvider`，全程无网络。蓝图直接通过
 `BlueprintRepository.saveDraft` + `must` 锚点审批 + `approve()` 构建（1 卷 2 章），
 不经过 AI。
 
@@ -56,8 +56,10 @@ library/project 文件数据库（v2 迁移）、`ProjectRegistry`、真实仓�
   重新生成与规划项编辑均被锁定。
 - **严格草稿/Canon 分离**：`summaries.status='draft'` 只用于编辑展示，不进入上下文；
   定稿在单个 SQLite 事务内完成版本、摘要、章节、`ledger_version` 与审计写入。
-- **M2 未实现（推迟 M2+）**：事实账本、L0/L1 审阅、影响分析、Canon 修订、导入/导出、
-  多服务商管理、章节重排、流式生成、行内 AI 改写、TipTap、场景偏移与本地撤销历史。
+- **M2 未实现（推迟 M3+）**：事实账本、L0/L1 审阅、影响分析、Canon 修订、导入/导出、
+  多服务商管理、章节重排、流式生成、行内 AI 改写、TipTap、Tailwind、场景偏移与本地撤销
+  历史；孤儿任务恢复/清理；理解阶段锚点/空白编辑、跳过/混合方向、每次生成/每项目设置；
+  userData 路径迁移/清理。
 - 详见 `README.md` 的“M2 范围与限制”与 `docs/02-data-model.md` §4.9。
 
 ## 手动冒烟说明
