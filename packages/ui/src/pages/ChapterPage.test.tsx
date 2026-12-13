@@ -247,6 +247,90 @@ describe('ChapterPage', () => {
     expect(screen.getByLabelText('正文')).toHaveValue('第二次修改。')
   })
 
+  it('flushes pending edits before returning to the studio', async () => {
+    const { updateDraft, onBack } = renderEditor()
+
+    const textarea = await screen.findByLabelText('正文')
+    fireEvent.change(textarea, { target: { value: '返回前的改动。' } })
+    // Dirty immediately during the debounce window.
+    expect(screen.getByText('未保存')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+
+    await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1))
+    expect(updateDraft).toHaveBeenCalledWith({
+      chapterId: 'chapter-1',
+      revisionId: 'rev-1',
+      content: '返回前的改动。'
+    })
+    expect(updateDraft.mock.invocationCallOrder[0]).toBeLessThan(
+      onBack.mock.invocationCallOrder[0]!
+    )
+  })
+
+  it('stays on the page and shows the typed error when the final flush fails', async () => {
+    const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>(async () => {
+      throw new UiError('INTERNAL', '数据库写入失败')
+    })
+    const { onBack } = renderEditor({ updateDraft })
+
+    const textarea = await screen.findByLabelText('正文')
+    fireEvent.change(textarea, { target: { value: '未能保存的改动。' } })
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+
+    expect(await screen.findByText('数据库写入失败')).toBeInTheDocument()
+    expect(screen.getByText('保存失败')).toBeInTheDocument()
+    expect(onBack).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
+  })
+
+  it('returns directly for a read-only canon chapter', async () => {
+    const { updateDraft, onBack } = renderEditor({ canon: true })
+
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(updateDraft).not.toHaveBeenCalled()
+  })
+
+  it('does not stay stuck at 保存中 when an old response arrives after reverting', async () => {
+    let resolveFirst: ((view: ChapterView) => void) | undefined
+    const firstPending = new Promise<ChapterView>((resolve) => {
+      resolveFirst = resolve
+    })
+    const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>()
+    updateDraft
+      .mockImplementationOnce(async () => firstPending)
+      .mockImplementation(async (input) => draftView(input.content))
+
+    renderEditor({ updateDraft })
+
+    const textarea = await screen.findByLabelText('正文')
+    fireEvent.change(textarea, { target: { value: '第一次修改。' } })
+    await waitFor(() => expect(updateDraft).toHaveBeenCalledTimes(1), { timeout: 1500 })
+
+    // Revert to the text that was last saved while the first write is in flight.
+    fireEvent.change(textarea, { target: { value: DRAFT_CONTENT } })
+    await act(async () => {
+      resolveFirst?.(draftView('第一次修改。'))
+    })
+
+    expect(screen.queryByText('保存中')).not.toBeInTheDocument()
+    expect(screen.getByText('未保存')).toBeInTheDocument()
+
+    await waitFor(
+      () =>
+        expect(updateDraft).toHaveBeenLastCalledWith({
+          chapterId: 'chapter-1',
+          revisionId: 'rev-1',
+          content: DRAFT_CONTENT
+        }),
+      { timeout: 1500 }
+    )
+    expect(await screen.findByText('已保存')).toBeInTheDocument()
+  })
+
   it('keeps the draft editable when commit fails', async () => {
     const commit = vi.fn<UiApi['chapters']['commit']>(async () => {
       throw new UiError('INTERNAL', '数据库写入失败')

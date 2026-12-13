@@ -21,8 +21,11 @@ type ChapterLoadState =
   | { status: 'error'; message: string }
   | { status: 'ready'; view: ChapterView }
 
-/** Visible autosave status. The allowed labels are fixed by the M2 spec. */
-type SaveState = '未修改' | '保存中' | '已保存' | '保存失败'
+/**
+ * Visible autosave status. `未保存` marks content that differs from the last
+ * server write, including while the 600 ms debounce is still pending.
+ */
+type SaveState = '未修改' | '未保存' | '保存中' | '已保存' | '保存失败'
 
 interface EditorError {
   title: string
@@ -69,6 +72,11 @@ function isStaleRevisionError(error: unknown): boolean {
  * then commits that same revision. A late autosave never wins: the commit
  * freezes autosave, in-flight responses are ignored, and the server's
  * stale-revision rejection stops autosave and reloads the chapter.
+ *
+ * Navigating back is also a save boundary: when the body is dirty and still
+ * editable, the page flushes the latest text first and only then calls
+ * `onBack`. A failed flush keeps the author on the page with the typed error
+ * and the body editable, so a debounce window can never silently drop edits.
  */
 export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const [loadState, setLoadState] = useState<ChapterLoadState>({ status: 'loading' })
@@ -78,6 +86,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const [saveState, setSaveState] = useState<SaveState>('未修改')
   const [frozen, setFrozen] = useState(false)
   const [committing, setCommitting] = useState(false)
+  const [navigating, setNavigating] = useState(false)
   const [actionError, setActionError] = useState<EditorError | null>(null)
 
   const contentId = useId()
@@ -88,10 +97,12 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const activeChapterRef = useRef(chapterId)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const savingRef = useRef(false)
+  const savingPromiseRef = useRef<Promise<void> | null>(null)
   const committedRef = useRef(false)
   const commitInFlightRef = useRef(false)
-  const editVersionRef = useRef(0)
+  const navigatingRef = useRef(false)
   const contentRef = useRef('')
+  const lastSavedContentRef = useRef('')
   const viewRef = useRef<ChapterView | null>(null)
 
   activeChapterRef.current = chapterId
@@ -108,9 +119,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     viewRef.current = next
     setLoadState({ status: 'ready', view: next })
     contentRef.current = revisionContent
+    lastSavedContentRef.current = revisionContent
     setContent(revisionContent)
     setLastSavedContent(revisionContent)
-    editVersionRef.current = 0
     savingRef.current = false
     clearSaveTimer()
     setCommitting(false)
@@ -139,7 +150,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     savingRef.current = false
     committedRef.current = false
     commitInFlightRef.current = false
-    editVersionRef.current = 0
+    lastSavedContentRef.current = ''
 
     api.chapters
       .get({ chapterId })
@@ -165,6 +176,20 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const readOnly = chapter !== null && (isCanon || frozen || !hasDraftRevision)
   const canEdit = chapter !== null && !readOnly
   const count = countCharacters(content)
+
+  // Dirty means the body differs from the last server write, including while
+  // the debounce timer is still pending. In-flight and failed writes keep
+  // their own labels; once a failed/settled state is no longer dirty, the view
+  // returns to the saved state instead of sticking.
+  const isDirty = canEdit && content !== lastSavedContent
+  const visibleSaveState: SaveState =
+    saveState === '保存中' || saveState === '保存失败'
+      ? saveState
+      : isDirty
+        ? '未保存'
+        : saveState === '未保存'
+          ? '已保存'
+          : saveState
 
   const planSummary =
     readyView !== null && readyView.plan.summary.trim().length > 0
@@ -207,7 +232,6 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   async function saveDraft(revisionId: string, contentToSave: string) {
     if (savingRef.current || committedRef.current) return
     savingRef.current = true
-    const version = editVersionRef.current
     setSaveState('保存中')
     setActionError(null)
 
@@ -223,15 +247,15 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       viewRef.current = next
       setLoadState({ status: 'ready', view: next })
       setLastSavedContent(contentToSave)
+      lastSavedContentRef.current = contentToSave
       if (next.chapter.status === 'canon') {
         committedRef.current = true
         setFrozen(true)
       }
-      // A response that arrives after a newer edit must not claim the latest
-      // content is saved; the debounced effect schedules the next write.
-      if (editVersionRef.current === version && contentRef.current === contentToSave) {
-        setSaveState('已保存')
-      }
+      // Text equality is the source of truth: a response whose text equals the
+      // latest body settles at 已保存; otherwise the newer edit stays dirty and
+      // the debounced effect schedules the next write.
+      setSaveState(contentRef.current === contentToSave ? '已保存' : '未保存')
     } catch (error) {
       if (!mountedRef.current) return
       if (isStaleRevisionError(error)) {
@@ -250,6 +274,21 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     }
   }
 
+  /**
+   * Tracks the in-flight autosave so navigation can await it instead of racing
+   * a second write. The promise never rejects (saveDraft handles its errors).
+   */
+  function runSave(revisionId: string, contentToSave: string): Promise<void> {
+    const promise = saveDraft(revisionId, contentToSave)
+    savingPromiseRef.current = promise
+    void promise.finally(() => {
+      if (savingPromiseRef.current === promise) {
+        savingPromiseRef.current = null
+      }
+    })
+    return promise
+  }
+
   // Debounced autosave: only a non-canon chapter with a draft revision writes,
   // and only when the body differs from the last successful save.
   useEffect(() => {
@@ -261,7 +300,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     const contentToSave = content
     const timer = setTimeout(() => {
       if (timerRef.current === timer) timerRef.current = null
-      void saveDraft(revisionId, contentToSave)
+      void runSave(revisionId, contentToSave)
     }, AUTOSAVE_DELAY_MS)
     timerRef.current = timer
 
@@ -275,7 +314,6 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     if (!canEdit) return
     const next = event.target.value
     contentRef.current = next
-    editVersionRef.current += 1
     setContent(next)
     setActionError(null)
   }
@@ -322,6 +360,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
         viewRef.current = updated
         setLoadState({ status: 'ready', view: updated })
         setLastSavedContent(contentToCommit)
+        lastSavedContentRef.current = contentToCommit
         revisionId = updated.revision?.id ?? revisionId
       }
 
@@ -334,6 +373,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       contentRef.current = committedContent
       setContent(committedContent)
       setLastSavedContent(committedContent)
+      lastSavedContentRef.current = committedContent
       setSaveState('已保存')
       setFrozen(true)
       committedRef.current = true
@@ -359,6 +399,92 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     }
   }
 
+  /** Revision that can still receive autosaves, or null when read-only/frozen. */
+  function editableRevisionId(): string | null {
+    const view = viewRef.current
+    if (view === null || view.chapter.status === 'canon' || committedRef.current) {
+      return null
+    }
+    const currentRevision = view.revision
+    return currentRevision !== null && currentRevision.status === 'draft'
+      ? currentRevision.id
+      : null
+  }
+
+  /**
+   * 返回工作室 is a save boundary. Dirty editable content is flushed first and
+   * only a successful write navigates; a failed flush keeps the page mounted
+   * with the typed error and the body editable. Read-only/canon chapters
+   * navigate directly, and the navigating guard prevents double navigation.
+   */
+  async function handleBack() {
+    if (navigatingRef.current || commitInFlightRef.current) return
+    clearSaveTimer()
+
+    const pendingSave = savingPromiseRef.current
+    if (
+      pendingSave === null &&
+      (editableRevisionId() === null ||
+        contentRef.current === lastSavedContentRef.current)
+    ) {
+      onBack()
+      return
+    }
+
+    navigatingRef.current = true
+    setNavigating(true)
+    setActionError(null)
+
+    try {
+      // Reuse the in-flight autosave instead of racing a second write.
+      if (pendingSave !== null) await pendingSave
+      if (!mountedRef.current || activeChapterRef.current !== chapterId) return
+
+      const latest = contentRef.current
+      const revisionId = editableRevisionId()
+      if (revisionId === null || latest === lastSavedContentRef.current) {
+        onBack()
+        return
+      }
+
+      setSaveState('保存中')
+      const updated = await api.chapters.updateDraft({
+        chapterId,
+        revisionId,
+        content: latest
+      })
+      if (!mountedRef.current || activeChapterRef.current !== chapterId) return
+
+      viewRef.current = updated
+      setLoadState({ status: 'ready', view: updated })
+      setLastSavedContent(latest)
+      lastSavedContentRef.current = latest
+      if (updated.chapter.status === 'canon') {
+        committedRef.current = true
+        setFrozen(true)
+      }
+
+      // An edit that landed while the final write was in flight is still
+      // unsaved; stay and let the debounce persist it.
+      if (contentRef.current !== latest) {
+        setSaveState('未保存')
+        return
+      }
+
+      setSaveState('已保存')
+      onBack()
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== chapterId) return
+      setSaveState('保存失败')
+      setActionError({ title: '自动保存失败', message: errorMessage(error) })
+    } finally {
+      if (mountedRef.current && activeChapterRef.current === chapterId) {
+        navigatingRef.current = false
+        setNavigating(false)
+      }
+    }
+  }
+
   const editorHint = committing
     ? '正在定稿，请稍候…'
     : isCanon
@@ -378,7 +504,13 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
           subtitle="手稿编辑器"
           actions={
             <>
-              <Button variant="ghost" onClick={onBack}>
+              <Button
+                variant="ghost"
+                disabled={navigating}
+                onClick={() => {
+                  void handleBack()
+                }}
+              >
                 返回工作室
               </Button>
               {showCommit ? (
@@ -402,7 +534,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
             <>
               第 {chapter.order} 章 · {formatWordCount(count)} ·{' '}
               <span className="editor-save-state" aria-live="polite">
-                {saveState}
+                {visibleSaveState}
               </span>
             </>
           ) : (
@@ -452,7 +584,13 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                 <p>{actionError.message}</p>
               </div>
               <div className="alert-actions">
-                <Button variant="ghost" onClick={onBack}>
+                <Button
+                  variant="ghost"
+                  disabled={navigating}
+                  onClick={() => {
+                    void handleBack()
+                  }}
+                >
                   返回工作室
                 </Button>
               </div>
@@ -463,7 +601,15 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
             <EmptyState
               title="本章还没有草稿"
               description="先在章节工作室生成本章草稿，再回来编辑。"
-              action={<Button onClick={onBack}>返回工作室</Button>}
+              action={
+                <Button
+                  onClick={() => {
+                    void handleBack()
+                  }}
+                >
+                  返回工作室
+                </Button>
+              }
             />
           ) : (
             <div className="editor-layout">
