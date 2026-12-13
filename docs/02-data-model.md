@@ -1048,6 +1048,28 @@ CREATE VIRTUAL TABLE search_index USING fts5(
 
 ---
 
+### 4.9 M2 首章垂直切片实现说明
+
+M2 只落地“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”的首章闭环，以下为实现约定：
+
+- **章节/卷 id 镜像规划项 id**：`volumes.id` 与 `chapters.id` 直接使用已批准
+  `plan_items.id`（分别对应 level=volume / level=chapter）。物化使用
+  `INSERT ... ON CONFLICT DO NOTHING` 幂等执行，重复 `chapters.list` 不新增、不重排；
+  章节 `order` 按“卷 order → 规划项 order”压成全局稠密 1..n。
+- **摘要暂存**：生成草稿时同时写入一条 `summaries` 草稿行，`status='draft'`、
+  `version=1`、`source_revision_ids_json` 指向该草稿 revision。它只用于编辑器展示，
+  不进入任何章节上下文。定稿事务将同一行提升为 `status='active'` 并分配正式
+  `version`；M2 一章只能定稿一次。
+- **规划锁定**：章节物化后，`BlueprintRepository.saveDraft` 拒绝重新生成蓝图，
+  `updatePlanItem` 拒绝编辑规划项；M2 不提供规划变更提案。
+- **编辑器**：正文真相仍是 `chapter_revisions.content_text`（Markdown）；M2 编辑器是
+  Markdown 文本域 + 防抖自动保存，不写 `content_json`，不计算场景偏移。
+- **生成**：结构化非流式 `{ content, summary }`，一次一章；不做流式、行内改写或批量生成。
+- **推迟**：事实/认知/事件、L0/L1 审阅、影响分析与 Canon 修订均未在 M2 落地；
+  `facts` 等表与相关查询暂为设计占位。
+
+---
+
 ## 5. 关键查询
 
 ### 5.1 第 N 章状态切片
