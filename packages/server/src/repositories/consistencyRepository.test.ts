@@ -1,0 +1,925 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  newId,
+  nowIso,
+  type ExtractionCandidate,
+  type L0Issue,
+  type NarrativeMode,
+  type TruthStatus
+} from '@novel-studio/core'
+import { describe, expect, it } from 'vitest'
+import { applyProjectMigrations } from '../db/projectMigrations'
+import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { ConsistencyRepository } from './consistencyRepository'
+
+interface Fixture {
+  dir: string
+  sqlite: SqliteDatabase
+  repo: ConsistencyRepository
+}
+
+function createFixture(): Fixture {
+  const dir = mkdtempSync(join(tmpdir(), 'novel-studio-consistency-repo-'))
+  const sqlite = openSqlite(join(dir, 'project.db'))
+  applyProjectMigrations(sqlite)
+  return { dir, sqlite, repo: new ConsistencyRepository(sqlite) }
+}
+
+function dispose(fixture: Fixture): void {
+  fixture.sqlite.close()
+  rmSync(fixture.dir, { recursive: true, force: true })
+}
+
+function insertEntity(sqlite: SqliteDatabase, id: string, name = id): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string, string, string, string]>(
+      `INSERT INTO entities (id, type, name, aliases_json, status, created_at, updated_at)
+       VALUES (?, 'character', ?, '[]', 'active', ?, ?)`
+    )
+    .run(id, name, now, now)
+}
+
+function insertChapter(sqlite: SqliteDatabase, id: string, order: number, title = id): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string, number, string, string, string]>(
+      `INSERT INTO plan_items (id, level, "order", title, status, source, created_at, updated_at)
+       VALUES (?, 'chapter', ?, ?, 'approved', 'user', ?, ?)`
+    )
+    .run(id, order, title, now, now)
+  sqlite
+    .prepare<[string, number, string, string, string]>(
+      `INSERT INTO chapters (id, "order", title, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(id, order, title, now, now)
+}
+
+function insertRevision(
+  sqlite: SqliteDatabase,
+  id: string,
+  chapterId: string,
+  revisionNo = 1,
+  status: 'draft' | 'canon' = 'draft'
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string, string, number, string, string]>(
+      `INSERT INTO chapter_revisions
+         (id, chapter_id, revision_no, content_text, source, status, word_count, created_at)
+       VALUES (?, ?, ?, '正文', 'ai', ?, 2, ?)`
+    )
+    .run(id, chapterId, revisionNo, status, now)
+}
+
+function countRows(sqlite: SqliteDatabase, table: string): number {
+  const row = sqlite.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()
+  return row?.count ?? 0
+}
+
+interface FactSeed {
+  id: string
+  subjectId: string | null
+  predicate?: string
+  objectId?: string | null
+  value?: string | null
+  validFromTick?: number | null
+  validToTick?: number | null
+  revealedInOrder: number
+  sourceQuote?: string | null
+  narrativeMode?: NarrativeMode
+  truthStatus?: TruthStatus
+  status?: 'active' | 'superseded' | 'retconned'
+}
+
+function insertFact(sqlite: SqliteDatabase, seed: FactSeed): void {
+  const now = nowIso()
+  sqlite
+    .prepare<
+      [string, string | null, string, string | null, string | null, number | null, number | null, number, string | null, string, string, string, string, string]
+    >(
+      `INSERT INTO facts
+         (id, subject_id, predicate, object_id, value_json, valid_from_tick, valid_to_tick,
+          revealed_in_order, source_quote, narrative_mode, truth_status, status, confidence,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.9, ?, ?)`
+    )
+    .run(
+      seed.id,
+      seed.subjectId,
+      seed.predicate ?? 'alive',
+      seed.objectId ?? null,
+      seed.value === undefined || seed.value === null ? null : JSON.stringify(seed.value),
+      seed.validFromTick ?? null,
+      seed.validToTick ?? null,
+      seed.revealedInOrder,
+      seed.sourceQuote ?? null,
+      seed.narrativeMode ?? 'reality',
+      seed.truthStatus ?? 'true',
+      seed.status ?? 'active',
+      now,
+      now
+    )
+}
+
+function insertReveal(
+  sqlite: SqliteDatabase,
+  factId: string,
+  chapterId: string,
+  order: number,
+  truthStatus: TruthStatus,
+  narrativeMode: NarrativeMode = 'reality'
+): void {
+  sqlite
+    .prepare<[string, string, string, number, string, string, string]>(
+      `INSERT INTO fact_reveals (id, fact_id, chapter_id, "order", truth_status, narrative_mode, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(newId(), factId, chapterId, order, truthStatus, narrativeMode, nowIso())
+}
+
+interface KnowledgeSeed {
+  id: string
+  characterId: string
+  learnedInOrder: number
+  learnedAtTick?: number | null
+  status?: 'knows' | 'forgets' | 'false_belief' | 'suspects'
+}
+
+function insertKnowledge(sqlite: SqliteDatabase, seed: KnowledgeSeed): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string, string, number | null, number, string, string, string]>(
+      `INSERT INTO knowledge
+         (id, character_id, target_type, learned_at_tick, learned_in_order, status, confidence,
+          created_at, updated_at)
+       VALUES (?, ?, 'entity', ?, ?, ?, 0.9, ?, ?)`
+    )
+    .run(seed.id, seed.characterId, seed.learnedAtTick ?? null, seed.learnedInOrder, seed.status ?? 'knows', now, now)
+}
+
+interface ForeshadowSeed {
+  id: string
+  title: string
+  plantedChapterId: string | null
+  dueByChapterId?: string | null
+  status?: 'open' | 'resolved' | 'abandoned'
+}
+
+function insertForeshadow(sqlite: SqliteDatabase, seed: ForeshadowSeed): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string, string, string | null, string | null, string, string, string]>(
+      `INSERT INTO foreshadows
+         (id, title, planted_chapter_id, due_by_chapter_id, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(seed.id, seed.title, seed.plantedChapterId, seed.dueByChapterId ?? null, seed.status ?? 'open', now, now)
+}
+
+function factCandidate(subjectId: string): ExtractionCandidate {
+  return {
+    kind: 'fact',
+    data: {
+      subjectId,
+      predicate: 'has_ability',
+      objectId: null,
+      value: '影语',
+      validFromTick: null,
+      validToTick: null,
+      timePrecision: 'unknown',
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '他听见影子低语。',
+      confidence: 0.92
+    }
+  }
+}
+
+function blockerIssue(overrides: Partial<L0Issue> = {}): L0Issue {
+  return {
+    severity: 'blocker',
+    category: 'consistency',
+    title: '能力冲突',
+    description: '角色使用了尚未获得的能力。',
+    suggestion: '补充能力来源或修改本章。',
+    anchorQuote: '他听见影子低语。',
+    dedupKey: 'l0:ability:entity-hero',
+    targetType: 'fact',
+    targetId: null,
+    ...overrides
+  }
+}
+
+describe('ConsistencyRepository extraction runs and candidates', () => {
+  it('starts a run and saves every candidate kind as pending without writing Canon tables', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero', '林昼')
+      insertEntity(fixture.sqlite, 'entity-city', '无光之城')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: 'model-x',
+        promptVersionId: 'chapter.extract.v1'
+      })
+      expect(runId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      )
+
+      const run = fixture.sqlite
+        .prepare<[string], { status: string; model: string; prompt_version_id: string; started_at: string | null }>(
+          'SELECT status, model, prompt_version_id, started_at FROM extraction_runs WHERE id = ?'
+        )
+        .get(runId)
+      expect(run).toMatchObject({
+        status: 'running',
+        model: 'model-x',
+        prompt_version_id: 'chapter.extract.v1'
+      })
+      expect(run?.started_at).not.toBeNull()
+
+      const candidates: ExtractionCandidate[] = [
+        factCandidate('entity-hero'),
+        {
+          kind: 'event',
+          data: {
+            title: '雨夜相遇',
+            description: '林昼在雨夜听见影子开口。',
+            participantIds: ['entity-hero'],
+            locationId: null,
+            storyTick: 10,
+            narrativeMode: 'reality',
+            truthStatus: 'true',
+            quote: '雨夜里，影子第一次开口。',
+            confidence: 0.81
+          }
+        },
+        {
+          kind: 'knowledge',
+          data: {
+            characterId: 'entity-hero',
+            targetType: 'entity',
+            targetId: 'entity-city',
+            propositionText: null,
+            learnedAtTick: 10,
+            status: 'knows',
+            quote: '他想起了无光之城。',
+            confidence: 0.86
+          }
+        },
+        {
+          kind: 'foreshadow',
+          data: {
+            action: 'plant',
+            title: '断裂的剑',
+            description: '雨中断裂的剑。',
+            relatedEntityIds: ['entity-hero'],
+            dueByChapterOrder: 4,
+            quote: '断剑插在雨中。',
+            confidence: 0.7
+          }
+        }
+      ]
+
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', candidates)
+
+      const rows = fixture.sqlite
+        .prepare<[], { kind: string; status: string; payload_json: string; confidence: number; source_quote: string; resolved_at: string | null }>(
+          'SELECT kind, status, payload_json, confidence, source_quote, resolved_at FROM fact_candidates ORDER BY rowid'
+        )
+        .all()
+      expect(rows.map((row) => row.kind)).toEqual(['fact', 'event', 'knowledge', 'foreshadow'])
+      expect(rows.every((row) => row.status === 'pending')).toBe(true)
+      expect(rows.every((row) => row.resolved_at === null)).toBe(true)
+      expect(rows.map((row) => row.confidence)).toEqual([0.92, 0.81, 0.86, 0.7])
+      expect(rows.map((row) => row.source_quote)).toEqual([
+        '他听见影子低语。',
+        '雨夜里，影子第一次开口。',
+        '他想起了无光之城。',
+        '断剑插在雨中。'
+      ])
+
+      const listed = fixture.repo.listCandidates('chapter-1', 'revision-1')
+      expect(listed).toHaveLength(4)
+      expect(listed.map((row) => row.kind)).toEqual(['fact', 'event', 'knowledge', 'foreshadow'])
+      expect(listed[0].data).toEqual(candidates[0].data)
+      expect(listed[1].data).toEqual(candidates[1].data)
+
+      for (const table of ['facts', 'events', 'knowledge', 'foreshadows', 'foreshadow_links']) {
+        expect(countRows(fixture.sqlite, table)).toBe(0)
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects prior pending candidates for the revision and inserts the new pending rows', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertEntity(fixture.sqlite, 'entity-city')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      insertChapter(fixture.sqlite, 'chapter-2', 2)
+      insertRevision(fixture.sqlite, 'revision-2', 'chapter-2')
+
+      const firstRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(firstRun, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero'),
+        {
+          kind: 'event',
+          data: {
+            title: '旧事件',
+            description: '旧事件',
+            participantIds: [],
+            locationId: null,
+            storyTick: null,
+            narrativeMode: 'reality',
+            truthStatus: 'true',
+            quote: '旧事件发生。',
+            confidence: 0.8
+          }
+        }
+      ])
+
+      const otherRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-2',
+        revisionId: 'revision-2',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(otherRun, 'chapter-2', 'revision-2', [factCandidate('entity-city')])
+
+      const secondRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(secondRun, 'chapter-1', 'revision-1', [factCandidate('entity-city')])
+
+      const firstRevisionRows = fixture.sqlite
+        .prepare<[], { status: string; resolved_at: string | null; extraction_run_id: string }>(
+          "SELECT status, resolved_at, extraction_run_id FROM fact_candidates WHERE revision_id = 'revision-1' ORDER BY rowid"
+        )
+        .all()
+      expect(firstRevisionRows.map((row) => row.status)).toEqual([
+        'rejected',
+        'rejected',
+        'pending'
+      ])
+      expect(firstRevisionRows[0].resolved_at).not.toBeNull()
+      expect(firstRevisionRows[1].resolved_at).not.toBeNull()
+      expect(firstRevisionRows[2].resolved_at).toBeNull()
+      expect(firstRevisionRows[2].extraction_run_id).toBe(secondRun)
+
+      // A different revision keeps its pending candidates.
+      const otherRevisionRows = fixture.sqlite
+        .prepare<[], { status: string }>(
+          "SELECT status FROM fact_candidates WHERE revision_id = 'revision-2'"
+        )
+        .all()
+      expect(otherRevisionRows.map((row) => row.status)).toEqual(['pending'])
+      expect(fixture.repo.listCandidates('chapter-1', 'revision-1')).toHaveLength(3)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('records completion stats, failure state, and per-revision analysis status', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const completedRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: 'model-x',
+        promptVersionId: 'chapter.extract.v1'
+      })
+      fixture.repo.completeExtractionRun(completedRun, {
+        chapterTime: { label: '第一夜', startTick: 100, endTick: 200 },
+        total: 4,
+        pending: 2,
+        accepted: 1,
+        rejected: 1
+      })
+
+      const completed = fixture.sqlite
+        .prepare<[string], { status: string; stats_json: string; finished_at: string | null; error: string | null }>(
+          'SELECT status, stats_json, finished_at, error FROM extraction_runs WHERE id = ?'
+        )
+        .get(completedRun)
+      expect(completed?.status).toBe('done')
+      expect(completed?.finished_at).not.toBeNull()
+      expect(completed?.error).toBeNull()
+      expect(JSON.parse(completed!.stats_json)).toEqual({
+        chapterTime: { label: '第一夜', startTick: 100, endTick: 200 },
+        total: 4,
+        pending: 2,
+        accepted: 1,
+        rejected: 1
+      })
+
+      const failedRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.failExtractionRun(failedRun, 'provider timeout')
+      const failed = fixture.sqlite
+        .prepare<[string], { status: string; error: string; finished_at: string | null }>(
+          'SELECT status, error, finished_at FROM extraction_runs WHERE id = ?'
+        )
+        .get(failedRun)
+      expect(failed).toMatchObject({ status: 'error', error: 'provider timeout' })
+      expect(failed?.finished_at).not.toBeNull()
+
+      fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'running')
+      const running = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get('revision-1')
+      expect(running).toEqual({ analysis_status: 'running', analysis_error: null })
+
+      fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'error', '抽取失败')
+      const errored = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get('revision-1')
+      expect(errored).toEqual({ analysis_status: 'error', analysis_error: '抽取失败' })
+
+      fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'ready')
+      const ready = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get('revision-1')
+      expect(ready).toEqual({ analysis_status: 'ready', analysis_error: null })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ConsistencyRepository.getAnalysis', () => {
+  it('returns null when the chapter or its current revision is missing', () => {
+    const fixture = createFixture()
+    try {
+      expect(fixture.repo.getAnalysis('missing-chapter')).toBeNull()
+
+      insertChapter(fixture.sqlite, 'chapter-empty', 1)
+      expect(fixture.repo.getAnalysis('chapter-empty')).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('returns candidate counts, open L0 issues, and the extraction chapter time', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const empty = fixture.repo.getAnalysis('chapter-1')
+      expect(empty).toEqual({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        status: 'none',
+        extractionRunId: null,
+        candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 },
+        issues: [],
+        chapterTime: null
+      })
+
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: 'model-x',
+        promptVersionId: 'chapter.extract.v1'
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero'),
+        factCandidate('entity-hero'),
+        factCandidate('entity-hero')
+      ])
+      const candidateIds = fixture.repo.listCandidates('chapter-1', 'revision-1').map((row) => row.id)
+      const now = nowIso()
+      fixture.sqlite
+        .prepare<[string, string]>(
+          "UPDATE fact_candidates SET status = 'accepted', resolved_at = ? WHERE id = ?"
+        )
+        .run(now, candidateIds[0])
+      fixture.sqlite
+        .prepare<[string, string]>(
+          "UPDATE fact_candidates SET status = 'rejected', resolved_at = ? WHERE id = ?"
+        )
+        .run(now, candidateIds[1])
+
+      fixture.repo.saveL0Run('chapter-1', 'revision-1', [
+        blockerIssue(),
+        blockerIssue({
+          severity: 'medium',
+          category: 'timeline',
+          title: '时间待确认',
+          dedupKey: 'l0:timeline:chapter',
+          targetType: 'chapter',
+          targetId: 'chapter-1'
+        })
+      ])
+      fixture.repo.completeExtractionRun(runId, {
+        chapterTime: { label: '第一夜', startTick: 100, endTick: 200 },
+        total: 3,
+        pending: 1,
+        accepted: 1,
+        rejected: 1
+      })
+      fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'ready')
+
+      expect(fixture.repo.getAnalysis('chapter-1')).toEqual({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        status: 'ready',
+        extractionRunId: runId,
+        candidates: { total: 3, pending: 1, accepted: 1, rejected: 1 },
+        issues: [
+          blockerIssue(),
+          blockerIssue({
+            severity: 'medium',
+            category: 'timeline',
+            title: '时间待确认',
+            dedupKey: 'l0:timeline:chapter',
+            targetType: 'chapter',
+            targetId: 'chapter-1'
+          })
+        ],
+        chapterTime: { label: '第一夜', startTick: 100, endTick: 200 }
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('reads the canon revision of a committed chapter instead of a newer draft', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-canon', 'chapter-1', 1, 'canon')
+      insertRevision(fixture.sqlite, 'revision-draft', 'chapter-1', 2, 'draft')
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapters SET status = 'canon', canon_revision_id = ? WHERE id = 'chapter-1'")
+        .run('revision-canon')
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'ready' WHERE id = ?")
+        .run('revision-canon')
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'stale' WHERE id = ?")
+        .run('revision-draft')
+
+      const analysis = fixture.repo.getAnalysis('chapter-1')
+      expect(analysis?.revisionId).toBe('revision-canon')
+      expect(analysis?.status).toBe('ready')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ConsistencyRepository L0 runs', () => {
+  it('returns only open L0 blockers for the revision', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      fixture.repo.saveL0Run('chapter-1', 'revision-1', [
+        blockerIssue(),
+        blockerIssue({ severity: 'high', dedupKey: 'l0:foreshadow:overdue', category: 'foreshadow' })
+      ])
+
+      // An L1 blocker for the same revision is a different layer and must not leak in.
+      const now = nowIso()
+      fixture.sqlite
+        .prepare<[string, string]>(
+          `INSERT INTO review_runs (id, scope, target_id, revision_id, layer, status, created_at)
+           VALUES (?, 'chapter', 'chapter-1', 'revision-1', 'L1', 'done', ?)`
+        )
+        .run('l1-run', now)
+      fixture.sqlite
+        .prepare<[string, string, string]>(
+          `INSERT INTO review_issues
+             (id, run_id, severity, category, title, status, created_at, updated_at)
+           VALUES ('l1-issue', ?, 'blocker', 'character', 'L1 问题', 'open', ?, ?)`
+        )
+        .run('l1-run', now, now)
+
+      expect(fixture.repo.listOpenBlockers('chapter-1', 'revision-1')).toEqual([blockerIssue()])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('creates one L0 review run and supersedes prior open L0 issues for the revision', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const firstRunId = fixture.repo.saveL0Run('chapter-1', 'revision-1', [
+        blockerIssue(),
+        blockerIssue({
+          severity: 'high',
+          category: 'foreshadow',
+          title: '伏笔逾期',
+          dedupKey: 'l0:foreshadow:overdue',
+          targetType: 'foreshadow',
+          targetId: 'foreshadow-1'
+        })
+      ])
+      const secondRunId = fixture.repo.saveL0Run('chapter-1', 'revision-1', [
+        blockerIssue({
+          severity: 'medium',
+          category: 'timeline',
+          title: '时间待确认',
+          dedupKey: 'l0:timeline:chapter',
+          targetType: 'chapter',
+          targetId: 'chapter-1'
+        })
+      ])
+      expect(secondRunId).not.toBe(firstRunId)
+
+      const runs = fixture.sqlite
+        .prepare<[], { id: string; layer: string; target_id: string; revision_id: string; status: string }>(
+          'SELECT id, layer, target_id, revision_id, status FROM review_runs ORDER BY rowid'
+        )
+        .all()
+      expect(runs).toEqual([
+        {
+          id: firstRunId,
+          layer: 'L0',
+          target_id: 'chapter-1',
+          revision_id: 'revision-1',
+          status: 'done'
+        },
+        {
+          id: secondRunId,
+          layer: 'L0',
+          target_id: 'chapter-1',
+          revision_id: 'revision-1',
+          status: 'done'
+        }
+      ])
+
+      const issues = fixture.sqlite
+        .prepare<[], { run_id: string; title: string; status: string }>(
+          'SELECT run_id, title, status FROM review_issues ORDER BY rowid'
+        )
+        .all()
+      expect(issues).toEqual([
+        { run_id: firstRunId, title: '能力冲突', status: 'dismissed' },
+        { run_id: firstRunId, title: '伏笔逾期', status: 'dismissed' },
+        { run_id: secondRunId, title: '时间待确认', status: 'open' }
+      ])
+
+      expect(fixture.repo.listOpenBlockers('chapter-1', 'revision-1')).toEqual([])
+      expect(fixture.repo.getAnalysis('chapter-1')?.issues).toEqual([
+        blockerIssue({
+          severity: 'medium',
+          category: 'timeline',
+          title: '时间待确认',
+          dedupKey: 'l0:timeline:chapter',
+          targetType: 'chapter',
+          targetId: 'chapter-1'
+        })
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ConsistencyRepository.stateSlice', () => {
+  it('loads facts and applies reveal order, tick validity, and truth buckets', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero', '林昼')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertChapter(fixture.sqlite, 'chapter-2', 2)
+
+      insertFact(fixture.sqlite, {
+        id: 'fact-01-world',
+        subjectId: 'entity-hero',
+        predicate: 'alive',
+        value: 'true',
+        revealedInOrder: 1,
+        sourceQuote: '林昼还活着。'
+      })
+      insertFact(fixture.sqlite, {
+        id: 'fact-02-later',
+        subjectId: 'entity-hero',
+        predicate: 'located_at',
+        value: '无光之城',
+        revealedInOrder: 2,
+        sourceQuote: '他抵达了无光之城。'
+      })
+      insertFact(fixture.sqlite, {
+        id: 'fact-03-bounded',
+        subjectId: 'entity-hero',
+        predicate: 'status',
+        value: '受伤',
+        validFromTick: 100,
+        validToTick: 200,
+        revealedInOrder: 1,
+        sourceQuote: '他受了伤。'
+      })
+      insertFact(fixture.sqlite, {
+        id: 'fact-04-claim',
+        subjectId: 'entity-hero',
+        predicate: 'relation',
+        value: '敌人',
+        revealedInOrder: 1,
+        truthStatus: 'claim',
+        sourceQuote: '“我们是敌人。”'
+      })
+      insertFact(fixture.sqlite, {
+        id: 'fact-05-revealed-claim',
+        subjectId: 'entity-hero',
+        predicate: 'owns',
+        value: '断剑',
+        revealedInOrder: 1,
+        truthStatus: 'true',
+        sourceQuote: '他握着断剑。'
+      })
+      insertReveal(fixture.sqlite, 'fact-05-revealed-claim', 'chapter-1', 1, 'claim')
+      insertFact(fixture.sqlite, {
+        id: 'fact-06-revealed-true',
+        subjectId: 'entity-hero',
+        predicate: 'has_ability',
+        value: '影语',
+        revealedInOrder: 1,
+        truthStatus: 'claim',
+        sourceQuote: '他听见影子说话。'
+      })
+      insertReveal(fixture.sqlite, 'fact-06-revealed-true', 'chapter-2', 2, 'true')
+      insertFact(fixture.sqlite, {
+        id: 'fact-07-dream',
+        subjectId: 'entity-hero',
+        predicate: 'alive',
+        value: 'false',
+        revealedInOrder: 1,
+        narrativeMode: 'dream',
+        sourceQuote: '梦里他死去了。'
+      })
+      insertFact(fixture.sqlite, {
+        id: 'fact-08-superseded',
+        subjectId: 'entity-hero',
+        predicate: 'goal',
+        value: '复仇',
+        revealedInOrder: 1,
+        status: 'superseded',
+        sourceQuote: '他要复仇。'
+      })
+
+      const firstChapter = fixture.repo.stateSlice(1, null)
+      expect(firstChapter).toMatchObject({ chapterOrder: 1, storyTick: null })
+      expect(firstChapter.worldFacts.map((row) => row.id)).toEqual([
+        'fact-01-world',
+        'fact-03-bounded'
+      ])
+      expect(firstChapter.claims.map((row) => row.id)).toEqual([
+        'fact-04-claim',
+        'fact-05-revealed-claim',
+        'fact-06-revealed-true'
+      ])
+
+      const inWindow = fixture.repo.stateSlice(1, 150)
+      expect(inWindow.worldFacts.map((row) => row.id)).toEqual(['fact-01-world', 'fact-03-bounded'])
+
+      const afterWindow = fixture.repo.stateSlice(1, 250)
+      expect(afterWindow.worldFacts.map((row) => row.id)).toEqual(['fact-01-world'])
+
+      const secondChapter = fixture.repo.stateSlice(2, 150)
+      expect(secondChapter.worldFacts.map((row) => row.id)).toEqual([
+        'fact-01-world',
+        'fact-03-bounded',
+        'fact-06-revealed-true',
+        'fact-02-later'
+      ])
+      expect(secondChapter.claims.map((row) => row.id)).toEqual([
+        'fact-04-claim',
+        'fact-05-revealed-claim'
+      ])
+      expect(secondChapter.worldFacts[0]).toMatchObject({
+        subjectId: 'entity-hero',
+        predicate: 'alive',
+        value: 'true',
+        sourceQuote: '林昼还活着。',
+        revealedInOrder: 1
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('loads knowledge by learned order and tick plus open foreshadows by plant order', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero', '林昼')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertChapter(fixture.sqlite, 'chapter-2', 2)
+      insertChapter(fixture.sqlite, 'chapter-3', 3)
+
+      insertKnowledge(fixture.sqlite, { id: 'knowledge-01', characterId: 'entity-hero', learnedInOrder: 1 })
+      insertKnowledge(fixture.sqlite, {
+        id: 'knowledge-02',
+        characterId: 'entity-hero',
+        learnedInOrder: 2,
+        status: 'suspects'
+      })
+      insertKnowledge(fixture.sqlite, {
+        id: 'knowledge-03',
+        characterId: 'entity-hero',
+        learnedInOrder: 1,
+        status: 'forgets'
+      })
+      insertKnowledge(fixture.sqlite, {
+        id: 'knowledge-04',
+        characterId: 'entity-hero',
+        learnedInOrder: 1,
+        learnedAtTick: 500
+      })
+
+      insertForeshadow(fixture.sqlite, {
+        id: 'foreshadow-01',
+        title: '断裂的剑',
+        plantedChapterId: 'chapter-1',
+        dueByChapterId: 'chapter-2'
+      })
+      insertForeshadow(fixture.sqlite, {
+        id: 'foreshadow-02',
+        title: '影子的名字',
+        plantedChapterId: 'chapter-1',
+        status: 'resolved'
+      })
+      insertForeshadow(fixture.sqlite, {
+        id: 'foreshadow-03',
+        title: '王国的真相',
+        plantedChapterId: 'chapter-3'
+      })
+
+      const firstChapter = fixture.repo.stateSlice(1, 150)
+      expect(firstChapter.knowledge.map((row) => row.id)).toEqual(['knowledge-01'])
+      expect(firstChapter.foreshadows.map((row) => row.id)).toEqual(['foreshadow-01'])
+
+      const firstChapterLateTick = fixture.repo.stateSlice(1, 600)
+      expect(firstChapterLateTick.knowledge.map((row) => row.id)).toEqual([
+        'knowledge-01',
+        'knowledge-04'
+      ])
+
+      const secondChapter = fixture.repo.stateSlice(2, 150)
+      expect(secondChapter.knowledge.map((row) => row.id)).toEqual([
+        'knowledge-01',
+        'knowledge-02'
+      ])
+      expect(secondChapter.foreshadows.map((row) => row.id)).toEqual(['foreshadow-01'])
+      expect(secondChapter.foreshadows[0]).toMatchObject({
+        title: '断裂的剑',
+        plantedInOrder: 1,
+        dueByOrder: 2,
+        status: 'open'
+      })
+
+      const thirdChapter = fixture.repo.stateSlice(3, null)
+      expect(thirdChapter.knowledge.map((row) => row.id)).toEqual([
+        'knowledge-01',
+        'knowledge-04',
+        'knowledge-02'
+      ])
+      expect(thirdChapter.foreshadows.map((row) => row.id)).toEqual([
+        'foreshadow-01',
+        'foreshadow-03'
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+})

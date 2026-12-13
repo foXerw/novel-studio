@@ -1,6 +1,7 @@
 export * from './types'
 export * from './blueprintRepository'
 export * from './chapterRepository'
+export * from './consistencyRepository'
 export * from './entities'
 export * from './bible'
 export * from './anchors'
