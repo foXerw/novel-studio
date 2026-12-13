@@ -1,10 +1,12 @@
-import type { ChapterContextPreview, ChapterListItem } from '@novel-studio/core'
+import type { ChapterContextPreview, ChapterListItem, ChapterView } from '@novel-studio/core'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
   makeChapter,
   makeChapterContextPreview,
+  makeChapterDetail,
+  makeChapterView,
   makeJob,
   mockApi
 } from '../test/mockApi'
@@ -106,11 +108,53 @@ function chapterPreview(
   })
 }
 
+function chapterViewFor(chapterId: string): ChapterView {
+  if (chapterId === 'chapter-2') {
+    return makeChapterView({
+      chapter: makeChapterDetail({
+        id: 'chapter-2',
+        volumeId: 'v1',
+        volumeTitle: '第一卷 雨夜',
+        order: 2,
+        title: '第二章 反目',
+        status: 'planned'
+      }),
+      plan: {
+        id: 'chapter-2',
+        title: '第二章 反目',
+        summary: '旧友在雨里反目。',
+        beats: ['铜铃示警']
+      }
+    })
+  }
+
+  return makeChapterView({
+    chapter: makeChapterDetail({
+      id: 'chapter-1',
+      volumeId: 'v1',
+      volumeTitle: '第一卷 雨夜',
+      order: 1,
+      title: '第一章 雨夜',
+      status: 'drafting',
+      wordCount: 1200
+    }),
+    plan: {
+      id: 'chapter-1',
+      title: '第一章 雨夜',
+      summary: '雨夜，林昼在城门口遇见旧友。',
+      beats: ['影子开口', '铜铃示警']
+    }
+  })
+}
+
 interface RenderStudioOptions {
   chapters?: ChapterListItem[]
   preview?: ChapterContextPreview
   previewError?: string
   previewContext?: UiApi['chapters']['previewContext']
+  chapterView?: ChapterView
+  chapterViewError?: string
+  get?: UiApi['chapters']['get']
   generate?: UiApi['chapters']['generate']
   jobsGet?: UiApi['jobs']['get']
   cancel?: UiApi['jobs']['cancel']
@@ -131,10 +175,20 @@ function renderStudio(options: RenderStudioOptions = {}) {
       makeJob({ id: jobId, status: 'cancelled' })
     )
   const previewError = options.previewError
+  const chapterViewError = options.chapterViewError
+  const get: UiApi['chapters']['get'] =
+    options.get ??
+    (async ({ chapterId }: { chapterId: string }) => {
+      if (chapterViewError !== undefined) {
+        throw new UiError('CHAPTER_FAILED', chapterViewError)
+      }
+      return options.chapterView ?? chapterViewFor(chapterId)
+    })
 
   const api = mockApi({
     chapters: {
       list: async () => options.chapters ?? defaultChapters(),
+      get,
       previewContext:
         options.previewContext ??
         (previewError === undefined
@@ -213,9 +267,58 @@ describe('StudioPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /第二章 反目/ }))
     await waitFor(() => expect(previewContext).toHaveBeenCalledWith({ chapterId: 'chapter-2' }))
+    expect(await screen.findByText('旧友在雨里反目。')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '生成本章' }))
     await waitFor(() => expect(generate).toHaveBeenCalledWith({ chapterId: 'chapter-2' }))
+  })
+
+  it('renders the typed plan instead of parsing the context preview text', async () => {
+    renderStudio({
+      preview: chapterPreview({
+        sections: [
+          {
+            id: 'chapter-plan',
+            label: '本章计划',
+            content: '伪造计划\n- 不应出现的节拍',
+            estimatedTokens: 10,
+            included: true
+          }
+        ],
+        totalEstimatedTokens: 10,
+        droppedFor: []
+      })
+    })
+
+    expect(await screen.findByText('影子开口')).toBeInTheDocument()
+    expect(screen.getByText('铜铃示警')).toBeInTheDocument()
+    expect(screen.queryByText('伪造计划')).not.toBeInTheDocument()
+    expect(screen.queryByText('不应出现的节拍')).not.toBeInTheDocument()
+  })
+
+  it('loads and retries the typed plan independently of the context preview', async () => {
+    const get = vi
+      .fn<UiApi['chapters']['get']>()
+      .mockRejectedValueOnce(new UiError('CHAPTER_FAILED', '计划读取失败'))
+      .mockResolvedValueOnce(chapterViewFor('chapter-1'))
+    renderStudio({ get })
+
+    expect(await screen.findByText('计划读取失败')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('影子开口')).toBeInTheDocument()
+  })
+
+  it('keeps generation available when the typed plan fails to load', async () => {
+    const { generate } = renderStudio({
+      chapters: plannedChapters(),
+      chapterViewError: '计划读取失败'
+    })
+
+    expect(await screen.findByText('计划读取失败')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '生成本章' }))
+    await waitFor(() => expect(generate).toHaveBeenCalledWith({ chapterId: 'chapter-1' }))
   })
 
   it('selects the last canon chapter when every chapter is canon', async () => {
@@ -335,7 +438,7 @@ describe('StudioPage', () => {
     await waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
   })
 
-  it('keeps the chapter list usable when the context preview fails', async () => {
+  it('keeps the plan, chapter list, and generation usable when the context preview fails', async () => {
     const { generate } = renderStudio({
       chapters: plannedChapters(),
       previewError: '上下文服务不可用'
@@ -343,6 +446,7 @@ describe('StudioPage', () => {
 
     expect(await screen.findByText('上下文服务不可用')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    expect(await screen.findByText('影子开口')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '生成本章' }))
     await waitFor(() => expect(generate).toHaveBeenCalledWith({ chapterId: 'chapter-1' }))

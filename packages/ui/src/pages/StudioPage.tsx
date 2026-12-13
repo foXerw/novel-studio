@@ -2,7 +2,8 @@ import type {
   ChapterContextPreview,
   ChapterGenerateInput,
   ChapterListItem,
-  ChapterStatus
+  ChapterStatus,
+  ChapterView
 } from '@novel-studio/core'
 import { useEffect, useId, useRef, useState } from 'react'
 import { AppShell } from '../components/AppShell'
@@ -37,16 +38,15 @@ type PreviewState =
   | { status: 'error'; message: string }
   | { status: 'ready'; preview: ChapterContextPreview }
 
+type ChapterViewState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; view: ChapterView }
+
 interface ChapterGroup {
   key: string
   title: string
   chapters: ChapterListItem[]
-}
-
-interface ParsedPlan {
-  title: string
-  summary: string
-  beats: string[]
 }
 
 interface StudioAction {
@@ -97,41 +97,6 @@ function groupChapters(chapters: ChapterListItem[]): ChapterGroup[] {
   return groups
 }
 
-/**
- * The server renders the approved plan into the `chapter-plan` context section
- * as `title`, summary lines, then `节拍：` and `- beat` lines. The studio shows
- * that section as structured read-only content, so the plan and the context
- * preview share one source of truth.
- */
-function parsePlanContent(content: string): ParsedPlan | null {
-  const lines = content
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-  if (lines.length === 0) return null
-
-  const [title, ...rest] = lines
-  const summary: string[] = []
-  const beats: string[] = []
-  let inBeats = false
-
-  for (const line of rest) {
-    if (line === '节拍：' || line === '节拍:') {
-      inBeats = true
-      continue
-    }
-    if (line.startsWith('- ')) {
-      beats.push(line.slice(2).trim())
-      continue
-    }
-    if (!inBeats) {
-      summary.push(line)
-    }
-  }
-
-  return { title, summary: summary.join('\n'), beats }
-}
-
 function actionForStatus(status: ChapterStatus): StudioAction {
   if (status === 'canon') return { kind: 'open', label: '打开定稿' }
   if (status === 'planned') return { kind: 'generate', label: '生成本章' }
@@ -143,9 +108,11 @@ function actionForStatus(status: ChapterStatus): StudioAction {
  * P05 chapter studio: the materialized chapter tree, the approved plan and
  * budgeted context, an optional instruction, and one generation at a time.
  *
- * The context preview is best-effort: a preview failure never blocks the list
- * or generation. A live generation is tied to the chapter it was started for,
- * so late snapshots cannot navigate to a different selection.
+ * The approved plan comes from the typed `chapters.get` view; the context
+ * preview is a separate best-effort request for the token inspector. Neither
+ * failure blocks the chapter list or generation. A live generation is tied to
+ * the chapter it was started for, so late snapshots cannot navigate to a
+ * different selection.
  */
 export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPageProps) {
   const [chaptersState, setChaptersState] = useState<ChaptersState>({ status: 'loading' })
@@ -153,6 +120,10 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [previewState, setPreviewState] = useState<PreviewState>({ status: 'loading' })
   const [previewAttempt, setPreviewAttempt] = useState(0)
+  const [chapterViewState, setChapterViewState] = useState<ChapterViewState>({
+    status: 'loading'
+  })
+  const [chapterViewAttempt, setChapterViewAttempt] = useState(0)
   const [instruction, setInstruction] = useState('')
   const [jobId, setJobId] = useState<string | null>(null)
   const [generationChapterId, setGenerationChapterId] = useState<string | null>(null)
@@ -181,6 +152,7 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
     setChaptersState({ status: 'loading' })
     setSelectedId(null)
     setPreviewState({ status: 'loading' })
+    setChapterViewState({ status: 'loading' })
 
     api.chapters
       .list()
@@ -229,6 +201,33 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
     }
   }, [api, selectedId, previewAttempt])
 
+  // The approved plan comes from the typed `chapters.get` view. It has its own
+  // error/retry state, so neither a context-preview failure nor a plan failure
+  // can take down the chapter list or block generation.
+  useEffect(() => {
+    if (selectedId === null) {
+      setChapterViewState({ status: 'loading' })
+      return
+    }
+
+    let active = true
+    setChapterViewState({ status: 'loading' })
+    api.chapters
+      .get({ chapterId: selectedId })
+      .then((view) => {
+        if (!active) return
+        setChapterViewState({ status: 'ready', view })
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setChapterViewState({ status: 'error', message: errorMessage(error) })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [api, selectedId, chapterViewAttempt])
+
   // Terminal job handling is idempotent and only navigates for the chapter the
   // job was started for. Cancelled jobs are ignored if a late snapshot arrives.
   useEffect(() => {
@@ -267,17 +266,11 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
       ? (chaptersState.chapters.find((chapter) => chapter.id === selectedId) ?? null)
       : null
 
-  const planSection =
-    previewState.status === 'ready'
-      ? previewState.preview.sections.find((section) => section.id === 'chapter-plan')
-      : undefined
-  const parsedPlan =
-    planSection !== undefined ? parsePlanContent(planSection.content) : null
-  const plan: ParsedPlan =
-    parsedPlan ??
-    (selectedChapter !== null
-      ? { title: selectedChapter.title, summary: '', beats: [] }
-      : { title: '', summary: '', beats: [] })
+  const plan = chapterViewState.status === 'ready' ? chapterViewState.view.plan : null
+  const beats =
+    plan !== null
+      ? plan.beats.map((beat) => beat.trim()).filter((beat) => beat.length > 0)
+      : []
 
   const jobRunning = jobId !== null && (job === null || LIVE_STATUSES.has(job.status))
   // A `done` snapshot still counts as live for one render until the effect
@@ -486,21 +479,41 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
                 <h2 id={planHeadingId} className="studio-section-title">
                   本章计划
                 </h2>
-                <h3 className="studio-plan-title">{plan.title}</h3>
-                {plan.summary.length > 0 ? (
+                {chapterViewState.status === 'error' ? (
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-body">
+                      <strong>计划载入失败</strong>
+                      <p>{chapterViewState.message}</p>
+                    </div>
+                    <Button
+                      size="sm"
+                      onClick={() => setChapterViewAttempt((value) => value + 1)}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                ) : null}
+                <h3 className="studio-plan-title">
+                  {plan !== null ? plan.title : selectedChapter.title}
+                </h3>
+                {plan !== null && plan.summary.trim().length > 0 ? (
                   <p className="studio-plan-summary">{plan.summary}</p>
                 ) : null}
-                {plan.beats.length > 0 ? (
+                {beats.length > 0 ? (
                   <>
                     <h4 className="studio-plan-beats-title">节拍</h4>
                     <ul className="studio-beats">
-                      {plan.beats.map((beat, index) => (
+                      {beats.map((beat, index) => (
                         <li key={`${beat}-${index}`}>{beat}</li>
                       ))}
                     </ul>
                   </>
-                ) : previewState.status === 'ready' ? (
+                ) : plan !== null ? (
                   <p className="studio-empty">这一章还没有可用的批准节拍。</p>
+                ) : chapterViewState.status === 'loading' ? (
+                  <p className="studio-empty" role="status">
+                    正在载入本章计划…
+                  </p>
                 ) : null}
               </section>
 
