@@ -1,0 +1,33 @@
+const MINUTE_MS = 60_000
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
+
+/** Chinese word-count label: “980 字”, “1.2 万字”. */
+export function formatWordCount(count: number): string {
+  const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+  if (safeCount >= 10_000) {
+    const wan = safeCount / 10_000
+    const digits = wan >= 100 ? String(Math.round(wan)) : String(Math.round(wan * 10) / 10)
+    return `${digits} 万字`
+  }
+  return `${safeCount} 字`
+}
+
+/** Chinese relative time for `lastOpenedAt`, with a stable fallback for null. */
+export function formatLastOpened(iso: string | null, now: number = Date.now()): string {
+  if (!iso) return '从未打开'
+  const time = new Date(iso).getTime()
+  if (Number.isNaN(time)) return '未知时间'
+
+  const elapsed = Math.max(0, now - time)
+  if (elapsed < MINUTE_MS) return '刚刚'
+  if (elapsed < HOUR_MS) return `${Math.floor(elapsed / MINUTE_MS)} 分钟前`
+  if (elapsed < DAY_MS) return `${Math.floor(elapsed / HOUR_MS)} 小时前`
+
+  const days = Math.floor(elapsed / DAY_MS)
+  if (days === 1) return '昨天'
+  if (days < 30) return `${days} 天前`
+
+  const date = new Date(time)
+  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`
+}

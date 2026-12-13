@@ -1,23 +1,113 @@
 import { APP_NAME } from '@novel-studio/core'
+import { useState } from 'react'
+import { AppShell } from './components/AppShell'
+import { Button } from './components/Button'
+import { Rail, type RailItem } from './components/Rail'
+import { Statusbar } from './components/Statusbar'
+import { Topbar } from './components/Topbar'
+import type { UiApi } from './lib/api'
+import { errorMessage } from './lib/errors'
+import { LibraryPage } from './pages/LibraryPage'
 
-export function App() {
+export type AppView = 'library' | 'new' | 'settings' | 'blueprint'
+
+const PLACEHOLDERS: Record<Exclude<AppView, 'library'>, { title: string; description: string }> =
+  {
+    new: {
+      title: '新建故事',
+      description: '创作向导将在这里展开：从一句话开始，确认 AI 的理解，再选择一个方向。'
+    },
+    settings: {
+      title: '设置',
+      description: 'AI 服务、预算与偏好设置将在这里配置。'
+    },
+    blueprint: {
+      title: '蓝图纸',
+      description: '项目已打开，蓝图纸审阅将在这里显示。'
+    }
+  }
+
+const BLUEPRINT_RAIL_ITEMS: RailItem[] = [{ id: 'blueprint', label: '蓝图纸', active: true }]
+
+export function App({ api }: { api: UiApi }) {
+  const [view, setView] = useState<AppView>('library')
+  const [banner, setBanner] = useState<string | null>(null)
+
+  function navigate(next: AppView) {
+    setBanner(null)
+    setView(next)
+  }
+
+  async function openProject(projectId: string) {
+    setBanner(null)
+    try {
+      await api.projects.open({ projectId })
+      setView('blueprint')
+    } catch (error) {
+      setBanner(`无法打开项目：${errorMessage(error)}`)
+    }
+  }
+
+  const bannerNode = banner ? (
+    <div className="app-banner" role="alert">
+      <span className="app-banner-text">{banner}</span>
+      <button
+        type="button"
+        className="app-banner-close"
+        onClick={() => setBanner(null)}
+        aria-label="关闭提示"
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+  ) : null
+
+  if (view === 'library') {
+    return (
+      <>
+        {bannerNode}
+        <LibraryPage
+          api={api}
+          onNew={() => navigate('new')}
+          onOpen={(projectId) => {
+            void openProject(projectId)
+          }}
+          onSettings={() => navigate('settings')}
+        />
+      </>
+    )
+  }
+
+  const placeholder = PLACEHOLDERS[view]
+
   return (
-    <main
-      style={{
-        minHeight: '100vh',
-        display: 'grid',
-        placeItems: 'center',
-        background: 'var(--bg)',
-        color: 'var(--ink)',
-        fontFamily: 'var(--font-ui)'
-      }}
-    >
-      <section style={{ textAlign: 'center' }}>
-        <h1 style={{ margin: 0, fontSize: 32, fontWeight: 600, letterSpacing: '0.02em' }}>
-          {APP_NAME}
-        </h1>
-        <p style={{ margin: '10px 0 0', color: 'var(--ink-muted)', fontSize: 14 }}>M1 地基</p>
-      </section>
-    </main>
+    <>
+      {bannerNode}
+      <AppShell
+        topbar={
+          <Topbar
+            title={APP_NAME}
+            subtitle={placeholder.title}
+            actions={
+              <Button variant="ghost" onClick={() => navigate('library')}>
+                返回书库
+              </Button>
+            }
+          />
+        }
+        rail={
+          view === 'blueprint' ? (
+            <Rail title="项目导航" items={BLUEPRINT_RAIL_ITEMS} />
+          ) : undefined
+        }
+        statusbar={<Statusbar>本地工作区 · 数据在本机</Statusbar>}
+      >
+        <section className="placeholder-page">
+          <p className="eyebrow">M1 地基</p>
+          <h1>{placeholder.title}</h1>
+          <p>{placeholder.description}</p>
+        </section>
+      </AppShell>
+    </>
   )
 }

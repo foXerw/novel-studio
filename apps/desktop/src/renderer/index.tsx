@@ -1,7 +1,6 @@
+import { App, createUiApi } from '@novel-studio/ui'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { App } from '@novel-studio/ui'
-import '@novel-studio/ui/styles/tokens.css'
 
 const container = document.getElementById('root')
 
@@ -9,8 +8,10 @@ if (!container) {
   throw new Error('Renderer root element #root was not found')
 }
 
+const api = createUiApi(window.novelStudio.invoke)
+
 createRoot(container).render(
   <StrictMode>
-    <App />
+    <App api={api} />
   </StrictMode>
 )
