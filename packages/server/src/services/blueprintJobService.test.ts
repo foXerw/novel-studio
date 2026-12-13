@@ -259,6 +259,30 @@ class HangingProvider implements AiProvider {
 }
 
 describe('BlueprintJobService intake', () => {
+  it('persists the original seed on the project row before the job runs', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = new FakeAiProvider()
+      provider.enqueue(intake, { inputTokens: 10, outputTokens: 5 })
+      const service = createService(fixture, provider)
+
+      const job = service.startIntake({ seed, projectId: fixture.projectId })
+
+      const row = fixture.projectSqlite
+        .prepare<[], { seed_text: string | null }>('SELECT seed_text FROM project')
+        .get()
+      expect(row?.seed_text).toBe(seed)
+
+      await waitForJob(fixture, job.id, 'done')
+      const after = fixture.projectSqlite
+        .prepare<[], { seed_text: string | null }>('SELECT seed_text FROM project')
+        .get()
+      expect(after?.seed_text).toBe(seed)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('runs intake in a job and records its usage', async () => {
     const fixture = createFixture()
     try {

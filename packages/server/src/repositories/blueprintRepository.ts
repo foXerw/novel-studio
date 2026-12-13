@@ -291,6 +291,27 @@ export class BlueprintRepository {
     return this.requireView()
   }
 
+  /**
+   * Persists the user's original story seed verbatim on the single project row.
+   * Intake runs from this content truth, so a failed or cancelled AI job never
+   * loses the author's words.
+   */
+  saveSeed(seed: string): void {
+    const projectRow = this.db.select({ id: projectTable.id }).from(projectTable).get()
+    if (projectRow === undefined) {
+      throw new AppError('NOT_FOUND', '项目不存在')
+    }
+
+    const updated = this.db
+      .update(projectTable)
+      .set({ seedText: seed, updatedAt: nowIso() })
+      .where(eq(projectTable.id, projectRow.id))
+      .run()
+    if (updated.changes === 0) {
+      throw new AppError('NOT_FOUND', '项目不存在')
+    }
+  }
+
   /** Returns the hydrated blueprint, or null before any draft has been saved. */
   get(): BlueprintView | null {
     const projectRow = this.db.select().from(projectTable).get()

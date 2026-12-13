@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { BlueprintIntake, BlueprintView, ProjectSummary } from '@novel-studio/core'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
   makeJob,
@@ -15,6 +15,8 @@ const configuredSettings = makeSettingsView({
   providers: [makeProviderView({ hasKey: true, keyMask: 'sk-…abcd' })],
   defaultProviderId: 'p1'
 })
+
+const DRAFT_STORAGE_KEY = 'novel-studio:new-project-draft'
 
 const intakeFixture: BlueprintIntake = {
   premise: '一座城市在午夜消失，只有守夜人记得它。',
@@ -150,6 +152,10 @@ async function chooseColdDirectionAndGenerate() {
 }
 
 describe('NewProjectPage', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
   it('keeps continue disabled until the seed has text', async () => {
     renderWizard()
 
@@ -219,6 +225,43 @@ describe('NewProjectPage', () => {
     expect(open).toHaveBeenCalledWith({ projectId: 'p-new' })
     expect(intake).toHaveBeenCalledWith({ seed: '城市在午夜消失' })
     expect(await screen.findByText('AI 正在理解你的故事')).toBeInTheDocument()
+  })
+
+  it('restores an unsaved seed draft after unmounting', async () => {
+    const first = renderWizard()
+    const seedInput = await screen.findByLabelText('你的故事')
+    fireEvent.change(screen.getByLabelText('书名（可选）'), { target: { value: '雾城' } })
+    fireEvent.change(seedInput, { target: { value: '城市在午夜消失' } })
+    first.unmount()
+
+    renderWizard()
+
+    expect(await screen.findByLabelText('你的故事')).toHaveValue('城市在午夜消失')
+    expect(screen.getByLabelText('书名（可选）')).toHaveValue('雾城')
+  })
+
+  it('clears the seed draft once the project is created and intake starts', async () => {
+    const create = vi.fn<UiApi['projects']['create']>(async (input) =>
+      makeProject({ id: 'p-new', name: input.title })
+    )
+    const open = vi.fn<UiApi['projects']['open']>(async ({ projectId }) =>
+      makeProject({ id: projectId })
+    )
+    const { intake, jobsGet } = runningIntakeApi()
+
+    renderWizard({ create, open, intake, jobsGet })
+    const seedInput = await screen.findByLabelText('你的故事')
+    fireEvent.change(seedInput, { target: { value: '城市在午夜消失' } })
+    await waitFor(() =>
+      expect(window.localStorage.getItem(DRAFT_STORAGE_KEY)).toContain('城市在午夜消失')
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '让 AI 理解我的故事' }))
+
+    await waitFor(() => expect(intake).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(window.localStorage.getItem(DRAFT_STORAGE_KEY)).toBeNull())
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to 未命名故事 when the book title is blank', async () => {

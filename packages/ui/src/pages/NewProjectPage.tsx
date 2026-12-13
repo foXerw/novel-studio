@@ -43,6 +43,54 @@ const STEP_LABELS: Record<NewProjectStep, string> = {
   generating: '第 3 步 · 生成蓝图'
 }
 
+const DRAFT_STORAGE_KEY = 'novel-studio:new-project-draft'
+
+interface NewProjectDraft {
+  title: string
+  seed: string
+}
+
+/**
+ * Local seed draft so navigating away or closing the window never loses the
+ * author's input. Storage can fail (private mode, quota), so every access is
+ * best-effort and must never break the wizard.
+ */
+function readDraft(): NewProjectDraft | null {
+  try {
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY)
+    if (raw === null) {
+      return null
+    }
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null
+    }
+    const record = parsed as Record<string, unknown>
+    return {
+      title: typeof record.title === 'string' ? record.title : '',
+      seed: typeof record.seed === 'string' ? record.seed : ''
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeDraft(draft: NewProjectDraft): void {
+  try {
+    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft))
+  } catch {
+    // Best-effort only; a storage failure must not block the wizard.
+  }
+}
+
+function clearDraft(): void {
+  try {
+    window.localStorage.removeItem(DRAFT_STORAGE_KEY)
+  } catch {
+    // Best-effort only; a storage failure must not block the wizard.
+  }
+}
+
 function parseJson(json: string | undefined): unknown {
   if (json === undefined) {
     return null
@@ -70,8 +118,9 @@ export function NewProjectPage({
   const [settings, setSettings] = useState<SettingsState>({ status: 'loading' })
   const [settingsAttempt, setSettingsAttempt] = useState(0)
   const [step, setStep] = useState<NewProjectStep>('seed')
-  const [title, setTitle] = useState('')
-  const [seed, setSeed] = useState('')
+  const [initialDraft] = useState(readDraft)
+  const [title, setTitle] = useState(initialDraft?.title ?? '')
+  const [seed, setSeed] = useState(initialDraft?.seed ?? '')
   const [projectId, setProjectId] = useState<string | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
   const [intake, setIntake] = useState<BlueprintIntake | null>(null)
@@ -94,6 +143,13 @@ export function NewProjectPage({
       fallbackTokenRef.current += 1
     }
   }, [])
+
+  // Autosave the seed step so navigating away or closing the app never drops
+  // the author's input. Once intake starts the seed lives in project.seed_text.
+  useEffect(() => {
+    if (step !== 'seed') return
+    writeDraft({ title, seed })
+  }, [step, title, seed])
 
   useEffect(() => {
     let active = true
@@ -237,6 +293,9 @@ export function NewProjectPage({
 
       try {
         const started = await api.blueprint.intake({ seed })
+        // The server persists the seed when intake starts; the draft is no
+        // longer the only copy.
+        clearDraft()
         setFailedOperation(null)
         handledJobRef.current = null
         setJobId(started.id)
@@ -269,6 +328,7 @@ export function NewProjectPage({
 
     try {
       const started = await api.blueprint.intake({ seed })
+      clearDraft()
       setFailedOperation(null)
       handledJobRef.current = null
       setJobId(started.id)

@@ -193,6 +193,54 @@ describe('BlueprintRepository.get', () => {
   })
 })
 
+describe('BlueprintRepository.saveSeed', () => {
+  it('persists the seed verbatim and keeps it after reopening the database', () => {
+    const fixture = createFixture()
+    try {
+      fixture.sqlite
+        .prepare<[string, string]>('UPDATE project SET updated_at = ? WHERE id = ?')
+        .run('2020-01-01T00:00:00.000Z', fixture.projectId)
+
+      const seed = '雨夜，失忆少年发现自己能听见影子的低语。'
+      fixture.repo.saveSeed(seed)
+
+      const row = fixture.sqlite
+        .prepare<[], { seed_text: string | null; updated_at: string }>(
+          'SELECT seed_text, updated_at FROM project'
+        )
+        .get()
+      expect(row?.seed_text).toBe(seed)
+      expect(row?.updated_at).not.toBe('2020-01-01T00:00:00.000Z')
+
+      fixture.sqlite.close()
+      const reopened = openSqlite(join(fixture.dir, 'project.db'))
+      try {
+        const persisted = reopened
+          .prepare<[], { seed_text: string | null }>('SELECT seed_text FROM project')
+          .get()
+        expect(persisted?.seed_text).toBe(seed)
+      } finally {
+        reopened.close()
+      }
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('throws NOT_FOUND when the project row is missing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-blueprint-repo-'))
+    const sqlite = openSqlite(join(dir, 'project.db'))
+    try {
+      applyProjectMigrations(sqlite)
+      const repo = new BlueprintRepository(sqlite)
+      expect(captureAppError(() => repo.saveSeed('种子')).code).toBe('NOT_FOUND')
+    } finally {
+      sqlite.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('BlueprintRepository.saveDraft', () => {
   it('persists entities, aliases, Bible entries, anchors, and the plan tree', () => {
     const fixture = createFixture()

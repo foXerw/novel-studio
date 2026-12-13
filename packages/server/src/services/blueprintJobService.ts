@@ -51,6 +51,10 @@ export class BlueprintJobService {
     const { seed, projectId } = input
     const jobInput = projectId === undefined ? { seed } : { seed, projectId }
 
+    // Persist the seed before the job starts so the author's original words
+    // survive a failed, cancelled, or interrupted intake.
+    this.repo.saveSeed(seed)
+
     return this.jobs.start(
       'blueprint',
       jobInput,
