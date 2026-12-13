@@ -1,0 +1,52 @@
+/*
+ * Novel Studio design tokens — minimal M1 placeholder.
+ * Source: docs/03-ui-design.md §2 (暖纸、墨色、朱砂).
+ * Task 10 extends this file with the full token set and theme handling.
+ */
+:root {
+  color-scheme: light;
+
+  /* Paper / ink / vermilion */
+  --bg: #f7f3ec;
+  --surface: #fffdf9;
+  --surface-raised: #ffffff;
+  --ink: #1e1b17;
+  --ink-muted: #6e665c;
+  --ink-faint: #9a9083;
+  --border: #e7dfd3;
+  --accent: #b4553c;
+  --accent-soft: #f3e1da;
+  --jade: #3e7c59;
+  --gold: #b7791f;
+  --blue: #3b6ea5;
+  --danger: #b5443a;
+  --shadow: rgba(30, 27, 23, 0.08);
+
+  /* Type */
+  --font-ui: Inter, 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
+  --font-body: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
