@@ -318,6 +318,39 @@ describe('ProjectRegistry.open', () => {
     }
   })
 
+  it('refuses a newer project schema, records last_error, and releases the lock', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      const database = openSqlite(join(created.folderPath, 'project.db'))
+      try {
+        database
+          .prepare<[number, string, string]>(
+            'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
+          )
+          .run(2, 'future', START)
+      } finally {
+        database.close()
+      }
+
+      const error = captureError(() => fixture.registry.open(created.id))
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect(libraryRow(fixture.library, created.id).last_error).toContain('版本 2')
+      expect(fixture.registry.getActive()).toBeNull()
+      expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+
+      // The lock was released, so a retry reaches the schema check again
+      // instead of failing with PROJECT_LOCKED.
+      const retry = captureError(() => fixture.registry.open(created.id))
+      expect(retry).toBeInstanceOf(AppError)
+      expect((retry as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('switches projects, closing the previous database and releasing its lock', () => {
     const fixture = createFixture()
     try {

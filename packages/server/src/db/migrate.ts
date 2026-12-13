@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { AppError } from '@novel-studio/core'
 import type { SqliteDatabase } from './sqlite'
 
 /**
@@ -97,6 +98,25 @@ export function applyMigrationList(
       )
     }
     seenVersions.add(migration.version)
+  }
+
+  // Refuse a database written by a newer app before touching any schema: an
+  // older build cannot understand (and must not corrupt) newer content.
+  const supportedVersion = ordered.reduce(
+    (highest, migration) => Math.max(highest, migration.version),
+    0
+  )
+  const appliedVersion =
+    db
+      .prepare<[], { version: number | null }>(
+        'SELECT MAX(version) AS version FROM schema_migrations'
+      )
+      .get()?.version ?? 0
+  if (appliedVersion > supportedVersion) {
+    throw new AppError(
+      'SCHEMA_TOO_NEW',
+      `[${label}] 数据库 schema 版本 ${appliedVersion} 高于当前应用支持的版本 ${supportedVersion}，请升级 Novel Studio 后再打开`
+    )
   }
 
   const appliedVersions = new Set(

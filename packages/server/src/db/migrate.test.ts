@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { AppError } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import { applyMigrations } from './migrate'
 import { openSqlite, type SqliteDatabase } from './sqlite'
@@ -97,6 +98,37 @@ describe('applyMigrations', () => {
       expect(migrationRows(db).map((row) => row.version)).toEqual([1])
       expect(tableNames(db)).toContain('first_table')
       expect(tableNames(db)).not.toContain('second_table')
+    })
+  })
+
+  it('refuses a database recorded by a newer schema before applying migrations', () => {
+    withTempDb((db, dir) => {
+      const migrationsDir = join(dir, 'migrations')
+      writeMigration(migrationsDir, '001_init.sql')
+      db.exec(
+        `CREATE TABLE schema_migrations (
+           version INTEGER PRIMARY KEY,
+           description TEXT NOT NULL,
+           applied_at TEXT NOT NULL
+         )`
+      )
+      db.prepare<[number, string, string]>(
+        'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
+      ).run(2, 'future', new Date().toISOString())
+
+      let error: unknown
+      try {
+        applyMigrations(db, migrationsDir, 'test')
+      } catch (caught) {
+        error = caught
+      }
+
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect((error as AppError).message).toContain('版本 2')
+      expect((error as AppError).message).toContain('版本 1')
+      expect(tableNames(db)).not.toContain('widget')
+      expect(migrationRows(db).map((row) => row.version)).toEqual([2])
     })
   })
 
