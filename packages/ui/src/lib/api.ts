@@ -72,6 +72,15 @@ export interface UiApi {
     commit(input: IpcInput<'chapters:commit'>): Promise<IpcOutput<'chapters:commit'>>
     analysis(input: IpcInput<'chapters:analysis'>): Promise<IpcOutput<'chapters:analysis'>>
     analyze(input: IpcInput<'chapters:analyze'>): Promise<IpcOutput<'chapters:analyze'>>
+    review(input: IpcInput<'chapters:review'>): Promise<IpcOutput<'chapters:review'>>
+    runReview(input: IpcInput<'chapters:runReview'>): Promise<IpcOutput<'chapters:runReview'>>
+  }
+  reviews: {
+    dismiss(input: IpcInput<'reviews:dismiss'>): Promise<IpcOutput<'reviews:dismiss'>>
+  }
+  candidates: {
+    accept(input: IpcInput<'candidates:accept'>): Promise<IpcOutput<'candidates:accept'>>
+    reject(input: IpcInput<'candidates:reject'>): Promise<IpcOutput<'candidates:reject'>>
   }
   jobs: {
     get(input: IpcInput<'jobs:get'>): Promise<IpcOutput<'jobs:get'>>
@@ -132,7 +141,16 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       updateDraft: (input) => call('chapters:updateDraft', input),
       commit: (input) => call('chapters:commit', input),
       analysis: (input) => call('chapters:analysis', input),
-      analyze: (input) => call('chapters:analyze', input)
+      analyze: (input) => call('chapters:analyze', input),
+      review: (input) => call('chapters:review', input),
+      runReview: (input) => call('chapters:runReview', input)
+    },
+    reviews: {
+      dismiss: (input) => call('reviews:dismiss', input)
+    },
+    candidates: {
+      accept: (input) => call('candidates:accept', input),
+      reject: (input) => call('candidates:reject', input)
     },
     jobs: {
       get: (input) => call('jobs:get', input),

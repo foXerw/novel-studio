@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { IpcChannels } from './ipc'
 import { IpcResultSchema } from './schemas'
 
-const CHANNEL_PREFIX = /^(app|projects|ai|blueprint|chapters|jobs):/
+const CHANNEL_PREFIX = /^(app|projects|ai|blueprint|chapters|candidates|reviews|jobs):/
 
 /** The full channel contract; extend this list only with new IPC tasks. */
 const EXPECTED_CHANNELS = [
@@ -35,6 +35,11 @@ const EXPECTED_CHANNELS = [
   'chapters:commit',
   'chapters:analysis',
   'chapters:analyze',
+  'chapters:review',
+  'chapters:runReview',
+  'reviews:dismiss',
+  'candidates:accept',
+  'candidates:reject',
   'jobs:get',
   'jobs:cancel'
 ] as const
@@ -56,9 +61,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 30-channel contract', () => {
-    expect(values).toHaveLength(30)
-    expect(EXPECTED_CHANNELS).toHaveLength(30)
+  it('exposes exactly the 35-channel contract', () => {
+    expect(values).toHaveLength(35)
+    expect(EXPECTED_CHANNELS).toHaveLength(35)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

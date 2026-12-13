@@ -972,6 +972,26 @@ export class ConsistencyRepository {
   }
 
   /**
+   * Chapter/revision a candidate belongs to, so a caller can rebuild that
+   * chapter's combined view after resolving it. Resolution rules themselves
+   * stay in `acceptCandidate`/`rejectCandidate`.
+   */
+  getCandidateScope(candidateId: string): { chapterId: string; revisionId: string } {
+    const row = this.db
+      .select({
+        chapterId: factCandidates.chapterId,
+        revisionId: factCandidates.revisionId
+      })
+      .from(factCandidates)
+      .where(eq(factCandidates.id, candidateId))
+      .get()
+    if (row === undefined) {
+      throw new AppError('NOT_FOUND', '候选不存在')
+    }
+    return { chapterId: row.chapterId, revisionId: row.revisionId }
+  }
+
+  /**
    * Accepts one candidate so Canon commit applies it even below the 0.8
    * auto-accept threshold. Only candidates of the chapter's current draft
    * revision may be resolved; a canon candidate is deferred to M5. Repeating

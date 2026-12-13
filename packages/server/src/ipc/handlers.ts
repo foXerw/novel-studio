@@ -9,6 +9,7 @@ import {
   ChapterAnalysisViewSchema,
   ChapterContextPreviewSchema,
   ChapterListItemSchema,
+  ChapterReviewViewSchema,
   ChapterViewSchema,
   IpcChannels,
   JobRecordSchema,
@@ -22,6 +23,7 @@ import {
   type ChapterAnalysisView,
   type ChapterContextPreview,
   type ChapterListItem,
+  type ChapterReviewView,
   type ChapterView,
   type IpcChannel,
   type IpcResult,
@@ -42,6 +44,8 @@ import { ChapterAnalysisJobService } from '../services/chapterAnalysisJobService
 import { ChapterAnalysisService } from '../services/chapterAnalysisService'
 import { ChapterContextService } from '../services/chapterContext'
 import { ChapterJobService } from '../services/chapterJobService'
+import { ChapterReviewJobService } from '../services/chapterReviewJobService'
+import { ChapterReviewService } from '../services/chapterReviewService'
 import { ChapterService } from '../services/chapterService'
 import { ExtractionService } from '../services/extractionService'
 
@@ -156,6 +160,15 @@ const ChapterCommitInput = z
 const ChapterAnalyzeInput = z
   .object({ chapterId: z.string().min(1), revisionId: z.string().min(1).optional() })
   .strict()
+const ChapterReviewInput = z.object({ chapterId: z.string().min(1) }).strict()
+const ChapterRunReviewInput = z
+  .object({ chapterId: z.string().min(1), revisionId: z.string().min(1).optional() })
+  .strict()
+// R16: deliberately no trim/min so the service's empty-reason error surfaces.
+const DismissReviewInput = z
+  .object({ issueId: z.string().min(1), reason: z.string().max(1000) })
+  .strict()
+const CandidateIdInput = z.object({ candidateId: z.string().min(1) }).strict()
 
 // ---------------------------------------------------------------------------
 // Output schemas (the response side of the main boundary)
@@ -179,6 +192,7 @@ const ChapterContextPreviewOutput: z.ZodType<ChapterContextPreview> =
   ChapterContextPreviewSchema
 const NullableChapterAnalysisOutput: z.ZodType<ChapterAnalysisView | null> =
   ChapterAnalysisViewSchema.nullable()
+const ChapterReviewViewOutput: z.ZodType<ChapterReviewView> = ChapterReviewViewSchema
 const NullableJobSchema: z.ZodType<JobRecord | null> = JobRecordSchema.nullable()
 const VoidOutput = z.void()
 
@@ -256,6 +270,8 @@ interface ProjectRuntime {
   chapterJobs: ChapterJobService
   analysis: ChapterAnalysisService
   analysisJobs: ChapterAnalysisJobService
+  review: ChapterReviewService
+  reviewJobs: ChapterReviewJobService
 }
 
 /**
@@ -321,6 +337,21 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       usage: deps.usage,
       resolveAi: () => deps.aiSettings.resolve()
     })
+    const review = new ChapterReviewService({
+      projectId: active.summary.id,
+      chapters,
+      blueprints: repo,
+      consistency,
+      usage: deps.usage
+    })
+    const reviewJobs = new ChapterReviewJobService({
+      projectId: active.summary.id,
+      review,
+      chapters: chapterService,
+      jobs,
+      usage: deps.usage,
+      resolveAi: () => deps.aiSettings.resolve()
+    })
     runtime = {
       projectId: active.summary.id,
       repo,
@@ -330,7 +361,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       chapterService,
       chapterJobs,
       analysis,
-      analysisJobs
+      analysisJobs,
+      review,
+      reviewJobs
     }
     return runtime
   }
@@ -516,6 +549,48 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
 
     [IpcChannels.chaptersAnalyze]: handle(ChapterAnalyzeInput, JobRecordSchema, (input) =>
       getRuntime().analysisJobs.startAnalyze(input)
+    ),
+
+    [IpcChannels.chaptersReview]: handle(
+      ChapterReviewInput,
+      ChapterReviewViewOutput,
+      (input) => getRuntime().review.getView(input.chapterId)
+    ),
+
+    [IpcChannels.chaptersRunReview]: handle(
+      ChapterRunReviewInput,
+      JobRecordSchema,
+      (input) => getRuntime().reviewJobs.startReview(input)
+    ),
+
+    [IpcChannels.reviewsDismiss]: handle(
+      DismissReviewInput,
+      ChapterReviewViewOutput,
+      (input) => getRuntime().review.dismissIssue(input.issueId, input.reason)
+    ),
+
+    [IpcChannels.candidatesAccept]: handle(
+      CandidateIdInput,
+      ChapterReviewViewOutput,
+      (input) => {
+        const project = getRuntime()
+        // R15: resolve the owning chapter before flipping the candidate so the
+        // response is the same combined view the panel already renders.
+        const scope = project.consistency.getCandidateScope(input.candidateId)
+        project.consistency.acceptCandidate(input.candidateId)
+        return project.review.getView(scope.chapterId)
+      }
+    ),
+
+    [IpcChannels.candidatesReject]: handle(
+      CandidateIdInput,
+      ChapterReviewViewOutput,
+      (input) => {
+        const project = getRuntime()
+        const scope = project.consistency.getCandidateScope(input.candidateId)
+        project.consistency.rejectCandidate(input.candidateId)
+        return project.review.getView(scope.chapterId)
+      }
     ),
 
     [IpcChannels.jobsGet]: handle(JobIdInput, NullableJobSchema, (input) =>

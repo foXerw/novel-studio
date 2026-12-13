@@ -11,7 +11,9 @@ import {
   type AiSettingsView,
   type BlueprintDraft,
   type ChapterContextPreview,
+  type ChapterReviewView,
   type JobRecord,
+  type L1IssuePayload,
   type ProjectCreateInput,
   type ProjectSummary
 } from '@novel-studio/core'
@@ -431,6 +433,145 @@ function markAnalysisReady(
     )
 }
 
+const REVIEW_CONTENT = '雨夜，林昼在钟楼下听见影说话。他握紧青铜钥匙。'
+const REVIEW_QUOTE = '林昼在钟楼下听见影说话'
+
+const CONTEXT_PREVIEW: ChapterContextPreview = {
+  sections: [
+    {
+      id: 'chapter-plan',
+      label: '本章规划',
+      content: '林昼进入钟楼。',
+      estimatedTokens: 12,
+      included: true
+    }
+  ],
+  totalEstimatedTokens: 12,
+  budgetTokens: 12000,
+  droppedFor: []
+}
+
+function makeL1Issue(overrides: Partial<L1IssuePayload> = {}): L1IssuePayload {
+  return {
+    severity: 'medium',
+    category: 'pacing',
+    title: '节奏偏慢',
+    description: '中段信息密度偏低。',
+    suggestion: '压缩过场描写。',
+    anchorQuote: REVIEW_QUOTE,
+    confidence: 0.7,
+    ...overrides
+  }
+}
+
+/** Seeds `/p1`'s chapter with one current draft and returns its revision id. */
+function seedReviewDraft(fixture: HandlerFixture, contextJson?: string): string {
+  fixture.seedChapter('p1')
+  const created = new ChapterRepository(fixture.activeDb).createDraft(
+    'p1',
+    { content: REVIEW_CONTENT, summary: '林昼在雨夜听见影说话。' },
+    contextJson === undefined ? DRAFT_META : { ...DRAFT_META, contextJson }
+  )
+  return created.revision!.id
+}
+
+interface ReviewIssueSeed {
+  chapterId: string
+  revisionId: string
+  layer: 'L0' | 'L1'
+  severity: 'blocker' | 'high' | 'medium' | 'low' | 'info'
+  title: string
+  status?: 'open' | 'dismissed'
+}
+
+/** Inserts a finished review run plus one issue, bypassing the AI services. */
+function insertReviewIssue(
+  sqlite: SqliteDatabase,
+  seed: ReviewIssueSeed
+): { runId: string; issueId: string } {
+  const now = nowIso()
+  const runId = newId()
+  sqlite
+    .prepare<[string, string, string, string, string, string, string]>(
+      `INSERT INTO review_runs (
+         id, scope, target_id, revision_id, layer, status, started_at, finished_at, created_at
+       ) VALUES (?, 'chapter', ?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(runId, seed.chapterId, seed.revisionId, seed.layer, now, now, now)
+
+  const issueId = newId()
+  sqlite
+    .prepare<[string, string, string, string, string, string, string]>(
+      `INSERT INTO review_issues (
+         id, run_id, severity, category, title, status, created_at, updated_at
+       ) VALUES (?, ?, ?, 'pacing', ?, ?, ?, ?)`
+    )
+    .run(issueId, runId, seed.severity, seed.title, seed.status ?? 'open', now, now)
+  return { runId, issueId }
+}
+
+/** Inserts a pending fact candidate for the given current draft revision. */
+function insertPendingCandidate(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string
+): string {
+  const now = nowIso()
+  const extractionRunId = newId()
+  sqlite
+    .prepare<[string, string, string, string, string, string]>(
+      `INSERT INTO extraction_runs (
+         id, chapter_id, revision_id, status, stats_json, started_at, finished_at
+       ) VALUES (?, ?, ?, 'done', ?, ?, ?)`
+    )
+    .run(
+      extractionRunId,
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 1,
+        pending: 1,
+        accepted: 0,
+        rejected: 0
+      }),
+      now,
+      now
+    )
+
+  const candidateId = newId()
+  sqlite
+    .prepare<[string, string, string, string, string, number, string, string]>(
+      `INSERT INTO fact_candidates (
+         id, extraction_run_id, chapter_id, revision_id, kind, payload_json,
+         confidence, source_quote, status, created_at
+       ) VALUES (?, ?, ?, ?, 'fact', ?, ?, ?, 'pending', ?)`
+    )
+    .run(
+      candidateId,
+      extractionRunId,
+      chapterId,
+      revisionId,
+      JSON.stringify({
+        subjectId: 'entity-1',
+        predicate: 'has_ability',
+        objectId: null,
+        value: '听见影子说话',
+        validFromTick: null,
+        validToTick: null,
+        timePrecision: 'unknown',
+        narrativeMode: 'reality',
+        truthStatus: 'true',
+        quote: REVIEW_QUOTE,
+        confidence: 0.9
+      }),
+      0.9,
+      REVIEW_QUOTE,
+      now
+    )
+  return candidateId
+}
+
 function rawJobTarget(db: SqliteDatabase, jobId: string) {
   return db
     .prepare<[string], { target_type: string | null; target_id: string | null }>(
@@ -472,9 +613,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 30 contracted channels', () => {
+  it('registers exactly the 35 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(30)
+    expect(channels).toHaveLength(35)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -598,6 +739,21 @@ describe('createIpcHandlers', () => {
       NO_ACTIVE_PROJECT
     )
     expect(await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'p1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.reviewsDismiss]({ issueId: 'i1', reason: '误报' })
+    ).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.candidatesAccept]({ candidateId: 'c1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.candidatesReject]({ candidateId: 'c1' })).toEqual(
       NO_ACTIVE_PROJECT
     )
   })
@@ -1229,5 +1385,393 @@ describe('createIpcHandlers', () => {
     expect(await fixture.handlers[IpcChannels.chaptersCommit]({ chapterId: 'p1' })).toEqual(
       INVALID_INPUT
     )
+  })
+
+  it('validates review, dismissal, and candidate inputs', async () => {
+    expect(await fixture.handlers[IpcChannels.chaptersReview]({})).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: '' })).toEqual(
+      INVALID_INPUT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1', extra: true })
+    ).toEqual(INVALID_INPUT)
+
+    expect(await fixture.handlers[IpcChannels.chaptersRunReview]({})).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: '' })).toEqual(
+      INVALID_INPUT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1', revisionId: '' })
+    ).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1', extra: true })
+    ).toEqual(INVALID_INPUT)
+
+    expect(await fixture.handlers[IpcChannels.reviewsDismiss]({})).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.reviewsDismiss]({ issueId: '', reason: '误报' })).toEqual(
+      INVALID_INPUT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.reviewsDismiss]({
+        issueId: 'i1',
+        reason: 'x'.repeat(1001)
+      })
+    ).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.reviewsDismiss]({
+        issueId: 'i1',
+        reason: '误报',
+        extra: true
+      })
+    ).toEqual(INVALID_INPUT)
+
+    expect(await fixture.handlers[IpcChannels.candidatesAccept]({})).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.candidatesAccept]({ candidateId: '' })
+    ).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.candidatesAccept]({ candidateId: 'c1', extra: true })
+    ).toEqual(INVALID_INPUT)
+
+    expect(await fixture.handlers[IpcChannels.candidatesReject]({})).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.candidatesReject]({ candidateId: '' })
+    ).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.candidatesReject]({ candidateId: 'c1', extra: true })
+    ).toEqual(INVALID_INPUT)
+  })
+
+  it('returns an empty review view with usage for a chapter without revisions', async () => {
+    fixture.seedChapter('p1')
+
+    const result = await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        chapterId: 'p1',
+        revisionId: null,
+        runs: [],
+        issues: [],
+        candidates: [],
+        context: null,
+        usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, byFeature: [] }
+      }
+    })
+
+    expect(await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'missing' })).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '章节不存在' }
+    })
+  })
+
+  it('returns stored context, runs, issues, candidates, and project usage in the review view', async () => {
+    const revisionId = seedReviewDraft(fixture, JSON.stringify(CONTEXT_PREVIEW))
+    const { runId, issueId } = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L1',
+      severity: 'medium',
+      title: '节奏偏慢'
+    })
+    const candidateId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId)
+    fixture.usage.record({
+      projectId: fixture.project.id,
+      feature: 'review_l1',
+      inputTokens: 30,
+      outputTokens: 10
+    })
+    // Usage is scoped to the active project only.
+    fixture.usage.record({
+      projectId: fixture.secondProject.id,
+      feature: 'review_l1',
+      inputTokens: 999,
+      outputTokens: 999
+    })
+
+    const result = await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })
+    if (!result.ok) {
+      throw new Error(`expected review view: ${JSON.stringify(result.error)}`)
+    }
+    const view = result.data as ChapterReviewView
+    expect(view).toMatchObject({
+      chapterId: 'p1',
+      revisionId,
+      context: CONTEXT_PREVIEW,
+      usage: {
+        inputTokens: 30,
+        outputTokens: 10,
+        cachedTokens: 0,
+        byFeature: [{ feature: 'review_l1', inputTokens: 30, outputTokens: 10 }]
+      }
+    })
+    expect(view.runs.map((run) => run.id)).toContain(runId)
+    expect(view.issues).toContainEqual(
+      expect.objectContaining({ id: issueId, status: 'open', layer: 'L1' })
+    )
+    expect(view.candidates).toContainEqual(
+      expect.objectContaining({ id: candidateId, status: 'pending', kind: 'fact' })
+    )
+  })
+
+  it('starts a review job, completes it, and ledgers review_l1 usage', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue({ issues: [makeL1Issue()] }, { inputTokens: 60, outputTokens: 20 })
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+    const revisionId = seedReviewDraft(fixture)
+
+    const started = await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1' })
+    if (!started.ok) {
+      throw new Error(`expected review job to start: ${JSON.stringify(started.error)}`)
+    }
+    const job = started.data as JobRecord
+    expect(job).toMatchObject({ type: 'review', status: 'queued' })
+    expect(JSON.parse(job.inputJson ?? 'null')).toEqual({
+      chapterId: 'p1',
+      revisionId
+    })
+    expect(rawJobTarget(fixture.activeDb, job.id)).toEqual({
+      target_type: 'chapter',
+      target_id: 'p1'
+    })
+
+    const done = await waitForJob(fixture.jobRepo, job.id, 'done')
+    const output = JSON.parse(done.outputJson ?? 'null') as {
+      chapterId: string
+      revisionId: string
+      runId: string
+    }
+    expect(output).toEqual({
+      chapterId: 'p1',
+      revisionId,
+      runId: expect.any(String)
+    })
+    expect(fixture.usage.list(fixture.project.id)).toContainEqual(
+      expect.objectContaining({
+        projectId: fixture.project.id,
+        feature: 'review_l1',
+        providerId: 'stub-provider',
+        model: 'stub-model',
+        inputTokens: 60,
+        outputTokens: 20
+      })
+    )
+
+    const review = await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })
+    expect(review).toMatchObject({
+      ok: true,
+      data: {
+        revisionId,
+        runs: [{ id: output.runId, layer: 'L1', status: 'done' }],
+        issues: [{ title: '节奏偏慢', status: 'open' }]
+      }
+    })
+  })
+
+  it('allows reviewing a canon chapter and rejects non-current or missing revisions', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue({ issues: [makeL1Issue({ anchorQuote: null })] })
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+    const revisionId = seedReviewDraft(fixture)
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    markAnalysisReady(fixture.activeDb, 'p1', revisionId)
+    chapterRepo.commit('p1', revisionId)
+
+    // Canon is advisory-reviewable: L1 never mutates the ledger.
+    const started = await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1' })
+    if (!started.ok) {
+      throw new Error(`expected canon review to start: ${JSON.stringify(started.error)}`)
+    }
+    const done = await waitForJob(fixture.jobRepo, (started.data as JobRecord).id, 'done')
+    expect(JSON.parse(done.outputJson ?? 'null')).toMatchObject({ revisionId })
+    const review = await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })
+    expect(review).toMatchObject({
+      ok: true,
+      data: {
+        revisionId,
+        issues: [{ title: '节奏偏慢', status: 'open' }]
+      }
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRunReview]({
+        chapterId: 'p1',
+        revisionId: 'other-revision'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能审阅当前版本' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(1)
+  })
+
+  it('rejects starting a review for a chapter without a revision', async () => {
+    fixture.seedChapter('p1')
+
+    expect(await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1' })).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '版本不存在' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+  })
+
+  it('dismisses an open L1 issue with a trimmed reason and returns the updated view', async () => {
+    const revisionId = seedReviewDraft(fixture)
+    const { issueId } = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L1',
+      severity: 'high',
+      title: '对白生硬'
+    })
+
+    const result = await fixture.handlers[IpcChannels.reviewsDismiss]({
+      issueId,
+      reason: '  已确认误报，保留原对白  '
+    })
+    if (!result.ok) {
+      throw new Error(`expected dismissal to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const view = result.data as ChapterReviewView
+    expect(view.chapterId).toBe('p1')
+    expect(view.revisionId).toBe(revisionId)
+    expect(view.issues).toContainEqual(
+      expect.objectContaining({
+        id: issueId,
+        status: 'dismissed',
+        resolutionReason: '已确认误报，保留原对白'
+      })
+    )
+  })
+
+  it('enforces dismissal rules for empty reasons, unknown issues, and L0 blockers', async () => {
+    const revisionId = seedReviewDraft(fixture)
+    const { issueId: blockerId } = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L0',
+      severity: 'blocker',
+      title: '能力冲突'
+    })
+
+    // R16: the schema admits the whitespace reason so the service error surfaces.
+    expect(
+      await fixture.handlers[IpcChannels.reviewsDismiss]({
+        issueId: 'missing-issue',
+        reason: '   '
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '驳回理由不能为空' }
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsDismiss]({
+        issueId: 'missing-issue',
+        reason: '误报'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '问题不存在' }
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsDismiss]({
+        issueId: blockerId,
+        reason: '例外放行'
+      })
+    ).toEqual({
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'L0 硬冲突不能驳回，请修复或走 M5 例外流程'
+      }
+    })
+
+    const review = await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })
+    expect(review).toMatchObject({
+      ok: true,
+      data: { issues: [{ id: blockerId, status: 'open' }] }
+    })
+  })
+
+  it('accepts and rejects pending candidates and returns the combined view', async () => {
+    const revisionId = seedReviewDraft(fixture)
+    const acceptId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId)
+    const rejectId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId)
+
+    const accepted = await fixture.handlers[IpcChannels.candidatesAccept]({
+      candidateId: acceptId
+    })
+    if (!accepted.ok) {
+      throw new Error(`expected accept to succeed: ${JSON.stringify(accepted.error)}`)
+    }
+    const acceptedView = accepted.data as ChapterReviewView
+    expect(acceptedView.chapterId).toBe('p1')
+    expect(acceptedView.revisionId).toBe(revisionId)
+    expect(acceptedView.candidates).toContainEqual(
+      expect.objectContaining({ id: acceptId, status: 'accepted' })
+    )
+    expect(acceptedView.candidates).toContainEqual(
+      expect.objectContaining({ id: rejectId, status: 'pending' })
+    )
+
+    const rejected = await fixture.handlers[IpcChannels.candidatesReject]({
+      candidateId: rejectId
+    })
+    if (!rejected.ok) {
+      throw new Error(`expected reject to succeed: ${JSON.stringify(rejected.error)}`)
+    }
+    const rejectedView = rejected.data as ChapterReviewView
+    expect(rejectedView.candidates).toContainEqual(
+      expect.objectContaining({ id: acceptId, status: 'accepted' })
+    )
+    expect(rejectedView.candidates).toContainEqual(
+      expect.objectContaining({ id: rejectId, status: 'rejected' })
+    )
+    expect(
+      fixture.activeDb
+        .prepare<[string], { status: string }>('SELECT status FROM fact_candidates WHERE id = ?')
+        .get(rejectId)
+    ).toEqual({ status: 'rejected' })
+  })
+
+  it('maps candidate resolution errors for unknown candidates and canon chapters', async () => {
+    expect(
+      await fixture.handlers[IpcChannels.candidatesAccept]({ candidateId: 'missing-candidate' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '候选不存在' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.candidatesReject]({ candidateId: 'missing-candidate' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '候选不存在' }
+    })
+
+    const revisionId = seedReviewDraft(fixture)
+    const candidateId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId)
+    markAnalysisReady(fixture.activeDb, 'p1', revisionId)
+    new ChapterRepository(fixture.activeDb).commit('p1', revisionId)
+
+    // R15: the scope lookup succeeds, then the repository's M5 gate fires.
+    for (const channel of [
+      IpcChannels.candidatesAccept,
+      IpcChannels.candidatesReject
+    ] as const) {
+      expect(await fixture.handlers[channel]({ candidateId })).toEqual({
+        ok: false,
+        error: {
+          code: 'INVALID_INPUT',
+          message: '已定稿章节的候选请在 M5 修正中处理'
+        }
+      })
+    }
+    expect(
+      fixture.activeDb
+        .prepare<[string], { status: string }>('SELECT status FROM fact_candidates WHERE id = ?')
+        .get(candidateId)
+    ).toEqual({ status: 'pending' })
   })
 })

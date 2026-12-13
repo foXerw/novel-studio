@@ -5,17 +5,23 @@ import type {
   AnchorRow,
   BibleEntryRow,
   BlueprintView,
+  CandidateView,
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterDetail,
   ChapterListItem,
   ChapterPlan,
+  ChapterReviewView,
   ChapterRevisionView,
   ChapterView,
   EntityRow,
+  ExtractionCandidate,
   JobRecord,
   PlanItemRow,
-  ProjectSummary
+  ProjectSummary,
+  ReviewIssueView,
+  ReviewRunView,
+  UsageSummary
 } from '@novel-studio/core'
 import type { UiApi } from '../lib/api'
 
@@ -322,6 +328,97 @@ export function makeChapterAnalysisView(
   }
 }
 
+/** Zeroed per-project usage; override the fields a test asserts on. */
+export function makeUsageSummary(overrides: Partial<UsageSummary> = {}): UsageSummary {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    byFeature: [],
+    ...overrides
+  }
+}
+
+export function makeReviewRunView(overrides: Partial<ReviewRunView> = {}): ReviewRunView {
+  return {
+    id: 'run-1',
+    layer: 'L1',
+    status: 'done',
+    model: 'test-model',
+    promptVersionId: 'chapter.reviewL1.v1',
+    inputTokens: 0,
+    outputTokens: 0,
+    createdAt: TIMESTAMP,
+    finishedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+export function makeReviewIssueView(overrides: Partial<ReviewIssueView> = {}): ReviewIssueView {
+  return {
+    id: 'issue-1',
+    runId: 'run-1',
+    layer: 'L1',
+    severity: 'medium',
+    category: 'pacing',
+    title: '测试问题',
+    description: '',
+    suggestion: '',
+    anchorQuote: null,
+    status: 'open',
+    dedupKey: 'l1:chapter-1:pacing:测试问题',
+    resolutionReason: null,
+    createdAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+/** A candidate with a schema-valid fact payload. */
+export function makeCandidateView(overrides: Partial<CandidateView> = {}): CandidateView {
+  const payload: ExtractionCandidate = {
+    kind: 'fact',
+    data: {
+      subjectId: 'entity-1',
+      predicate: 'has_ability',
+      objectId: null,
+      value: '听见影子说话',
+      validFromTick: null,
+      validToTick: null,
+      timePrecision: 'unknown',
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '他听见影子低语。',
+      confidence: 0.9
+    }
+  }
+  return {
+    id: 'candidate-1',
+    kind: 'fact',
+    payload,
+    confidence: 0.9,
+    sourceQuote: '他听见影子低语。',
+    status: 'pending',
+    createdAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+/** Empty review view for a chapter with a current revision; reuse in Task 6. */
+export function makeChapterReviewView(
+  overrides: Partial<ChapterReviewView> = {}
+): ChapterReviewView {
+  return {
+    chapterId: 'chapter-1',
+    revisionId: 'rev-1',
+    runs: [],
+    issues: [],
+    candidates: [],
+    context: null,
+    usage: makeUsageSummary(),
+    ...overrides
+  }
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -355,6 +452,17 @@ export interface MockChaptersOverrides {
   commit?: UiApi['chapters']['commit']
   analysis?: UiApi['chapters']['analysis']
   analyze?: UiApi['chapters']['analyze']
+  review?: UiApi['chapters']['review']
+  runReview?: UiApi['chapters']['runReview']
+}
+
+export interface MockReviewsOverrides {
+  dismiss?: UiApi['reviews']['dismiss']
+}
+
+export interface MockCandidatesOverrides {
+  accept?: UiApi['candidates']['accept']
+  reject?: UiApi['candidates']['reject']
 }
 
 export interface MockApiOverrides {
@@ -364,6 +472,8 @@ export interface MockApiOverrides {
   ai?: MockAiOverrides
   blueprint?: MockBlueprintOverrides
   chapters?: MockChaptersOverrides
+  reviews?: MockReviewsOverrides
+  candidates?: MockCandidatesOverrides
   jobs?: MockJobsOverrides
 }
 
@@ -377,6 +487,8 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const ai = overrides.ai ?? {}
   const blueprint = overrides.blueprint ?? {}
   const chapters = overrides.chapters ?? {}
+  const reviews = overrides.reviews ?? {}
+  const candidates = overrides.candidates ?? {}
   const jobs = overrides.jobs ?? {}
 
   const app: UiApi['app'] = {
@@ -447,7 +559,18 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     commit:
       chapters.commit ?? (async () => makeChapterView({ chapter: { status: 'canon' } })),
     analysis: chapters.analysis ?? (async () => makeChapterAnalysisView()),
-    analyze: chapters.analyze ?? (async () => makeJob({ id: 'job-analysis', type: 'extraction' }))
+    analyze: chapters.analyze ?? (async () => makeJob({ id: 'job-analysis', type: 'extraction' })),
+    review: chapters.review ?? (async () => makeChapterReviewView()),
+    runReview: chapters.runReview ?? (async () => makeJob({ id: 'job-review', type: 'review' }))
+  }
+
+  const reviewsApi: UiApi['reviews'] = {
+    dismiss: reviews.dismiss ?? (async () => makeChapterReviewView())
+  }
+
+  const candidatesApi: UiApi['candidates'] = {
+    accept: candidates.accept ?? (async () => makeChapterReviewView()),
+    reject: candidates.reject ?? (async () => makeChapterReviewView())
   }
 
   const jobsApi: UiApi['jobs'] = {
@@ -462,6 +585,8 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     ai: aiApi,
     blueprint: blueprintApi,
     chapters: chaptersApi,
+    reviews: reviewsApi,
+    candidates: candidatesApi,
     jobs: jobsApi
   }
 }

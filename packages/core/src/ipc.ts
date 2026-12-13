@@ -18,6 +18,7 @@ import type {
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterListItem,
+  ChapterReviewView,
   ChapterView,
   JobRecord,
   ProjectCreateInput,
@@ -62,6 +63,11 @@ export const IpcChannels = {
   chaptersCommit: 'chapters:commit',
   chaptersAnalysis: 'chapters:analysis',
   chaptersAnalyze: 'chapters:analyze',
+  chaptersReview: 'chapters:review',
+  chaptersRunReview: 'chapters:runReview',
+  reviewsDismiss: 'reviews:dismiss',
+  candidatesAccept: 'candidates:accept',
+  candidatesReject: 'candidates:reject',
   jobsGet: 'jobs:get',
   jobsCancel: 'jobs:cancel'
 } as const
@@ -119,6 +125,14 @@ export type IpcContract = {
   [IpcChannels.chaptersCommit]: IpcMethod<{ chapterId: string; revisionId: string }, ChapterView>
   [IpcChannels.chaptersAnalysis]: IpcMethod<{ chapterId: string }, ChapterAnalysisView | null>
   [IpcChannels.chaptersAnalyze]: IpcMethod<{ chapterId: string; revisionId?: string }, JobRecord>
+  [IpcChannels.chaptersReview]: IpcMethod<{ chapterId: string }, ChapterReviewView>
+  [IpcChannels.chaptersRunReview]: IpcMethod<
+    { chapterId: string; revisionId?: string },
+    JobRecord
+  >
+  [IpcChannels.reviewsDismiss]: IpcMethod<{ issueId: string; reason: string }, ChapterReviewView>
+  [IpcChannels.candidatesAccept]: IpcMethod<{ candidateId: string }, ChapterReviewView>
+  [IpcChannels.candidatesReject]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
   [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
 }

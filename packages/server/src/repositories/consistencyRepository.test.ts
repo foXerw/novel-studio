@@ -1412,6 +1412,36 @@ describe('ConsistencyRepository candidate views and resolution', () => {
     }
   })
 
+  it('resolves a candidate id to its chapter and revision scope', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+      const candidateId = fixture.repo.listCandidates('chapter-1')[0]!.id
+
+      expect(fixture.repo.getCandidateScope(candidateId)).toEqual({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1'
+      })
+
+      const missing = captureAppError(() => fixture.repo.getCandidateScope('missing-candidate'))
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('候选不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('rejects resolving a candidate from an older draft revision', () => {
     const fixture = createFixture()
     try {

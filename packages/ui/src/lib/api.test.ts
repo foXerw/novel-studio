@@ -226,6 +226,36 @@ const INVOCATIONS: Invocation[] = [
     payload: { chapterId: 'c1', revisionId: 'r1' }
   },
   {
+    name: 'chapters.review',
+    run: (api) => api.chapters.review({ chapterId: 'c1' }),
+    channel: 'chapters:review',
+    payload: { chapterId: 'c1' }
+  },
+  {
+    name: 'chapters.runReview',
+    run: (api) => api.chapters.runReview({ chapterId: 'c1', revisionId: 'r1' }),
+    channel: 'chapters:runReview',
+    payload: { chapterId: 'c1', revisionId: 'r1' }
+  },
+  {
+    name: 'reviews.dismiss',
+    run: (api) => api.reviews.dismiss({ issueId: 'i1', reason: '误报，已确认无冲突' }),
+    channel: 'reviews:dismiss',
+    payload: { issueId: 'i1', reason: '误报，已确认无冲突' }
+  },
+  {
+    name: 'candidates.accept',
+    run: (api) => api.candidates.accept({ candidateId: 'cand1' }),
+    channel: 'candidates:accept',
+    payload: { candidateId: 'cand1' }
+  },
+  {
+    name: 'candidates.reject',
+    run: (api) => api.candidates.reject({ candidateId: 'cand1' }),
+    channel: 'candidates:reject',
+    payload: { candidateId: 'cand1' }
+  },
+  {
     name: 'jobs.get',
     run: (api) => api.jobs.get({ jobId: 'j1' }),
     channel: 'jobs:get',
