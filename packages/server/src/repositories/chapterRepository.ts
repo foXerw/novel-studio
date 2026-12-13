@@ -58,6 +58,8 @@ function toRevisionView(row: ChapterRevisionRow): ChapterRevisionView {
     status: row.status,
     wordCount: row.wordCount,
     diffSummary: row.diffSummary,
+    analysisStatus: row.analysisStatus,
+    analysisError: row.analysisError,
     createdAt: row.createdAt,
     approvedAt: row.approvedAt
   }

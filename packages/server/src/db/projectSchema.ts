@@ -1,4 +1,5 @@
 import {
+  ANALYSIS_STATUSES,
   ANCHOR_HARDNESSES,
   ANCHOR_STATUSES,
   ANCHOR_TYPES,
@@ -11,13 +12,19 @@ import {
   DRAFT_BIBLE_KINDS,
   ENTITY_STATUSES,
   ENTITY_TYPES,
+  FACT_PREDICATES,
+  FORESHADOW_ACTIONS,
   JOB_STATUSES,
+  KNOWLEDGE_STATUSES,
+  L0_SEVERITIES,
+  NARRATIVE_MODES,
   PERMISSION_MODES,
   PLAN_ITEM_STATUSES,
   PLAN_LEVELS,
   REVIEW_PRESETS,
   SUMMARY_SCOPES,
   SUMMARY_STATUSES,
+  TRUTH_STATUSES,
   VOLUME_STATUSES
 } from '@novel-studio/core'
 import { sql } from 'drizzle-orm'
@@ -33,14 +40,15 @@ import {
 
 /**
  * Drizzle mirror of the `project.db` tables created by
- * `migrations/project/001_init.sql` (M1) and `002_chapters.sql` (M2); see
- * `docs/02-data-model.md` §3.2, §4.1, §4.2, §4.3, §4.5, §4.8.
+ * `migrations/project/001_init.sql` (M1), `002_chapters.sql` (M2), and
+ * `003_consistency.sql` (M3); see `docs/02-data-model.md` §3.2, §4.1, §4.2,
+ * §4.3, §4.4, §4.5, §4.6, §4.7, §4.8.
  *
  * The SQL migration owns the physical schema; these definitions provide typed
  * query building. `schema_migrations` is created by the migration runner and is
- * intentionally not mirrored here. `arcs`, `scenes`, `facts`, `reviews`,
- * `change_sets`, `style_profiles`, `foreshadows`, and `job_events` remain
- * deferred to M2+.
+ * intentionally not mirrored here. `arcs`, `scenes`, `fact_dependencies`,
+ * `fact_corrections`, `fact_overrides`, `change_sets`, `style_profiles`, and
+ * `job_events` remain deferred to M4+.
  */
 
 export const ENTITY_ALIAS_KINDS = ['name', 'nickname', 'title', 'pronoun', 'other'] as const
@@ -78,6 +86,71 @@ export type AuditAction = (typeof AUDIT_ACTIONS)[number]
 
 export const AUDIT_ACTORS = ['user', 'ai', 'system'] as const
 export type AuditActor = (typeof AUDIT_ACTORS)[number]
+
+// M3 consistency-table enums not shared with core domain types.
+export const TIME_PRECISIONS = ['exact', 'approx', 'unknown'] as const
+export type TimePrecision = (typeof TIME_PRECISIONS)[number]
+
+export const FACT_STATUSES = ['active', 'superseded', 'retconned'] as const
+export type FactStatus = (typeof FACT_STATUSES)[number]
+
+export const KNOWLEDGE_TARGET_TYPES = [
+  'fact',
+  'event',
+  'entity',
+  'secret',
+  'plan',
+  'other'
+] as const
+export type KnowledgeTargetType = (typeof KNOWLEDGE_TARGET_TYPES)[number]
+
+export const FORESHADOW_STATUSES = ['open', 'resolved', 'abandoned'] as const
+export type ForeshadowStatus = (typeof FORESHADOW_STATUSES)[number]
+
+export const FORESHADOW_IMPORTANCES = ['low', 'medium', 'high'] as const
+export type ForeshadowImportance = (typeof FORESHADOW_IMPORTANCES)[number]
+
+export const CANDIDATE_KINDS = ['fact', 'event', 'knowledge', 'foreshadow'] as const
+export type CandidateKind = (typeof CANDIDATE_KINDS)[number]
+
+export const CANDIDATE_STATUSES = ['pending', 'accepted', 'rejected', 'merged'] as const
+export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number]
+
+export const EXTRACTION_RUN_STATUSES = ['running', 'done', 'error', 'cancelled'] as const
+export type ExtractionRunStatus = (typeof EXTRACTION_RUN_STATUSES)[number]
+
+export const REVIEW_RUN_SCOPES = ['chapter', 'volume', 'arc', 'book'] as const
+export type ReviewRunScope = (typeof REVIEW_RUN_SCOPES)[number]
+
+export const REVIEW_LAYERS = ['L0', 'L1', 'L2', 'L3'] as const
+export type ReviewLayer = (typeof REVIEW_LAYERS)[number]
+
+export const REVIEW_RUN_STATUSES = ['queued', 'running', 'done', 'error', 'cancelled'] as const
+export type ReviewRunStatus = (typeof REVIEW_RUN_STATUSES)[number]
+
+export const REVIEW_ISSUE_CATEGORIES = [
+  'consistency',
+  'knowledge',
+  'timeline',
+  'foreshadow',
+  'plan',
+  'pacing',
+  'character',
+  'prose',
+  'continuity',
+  'style',
+  'safety'
+] as const
+export type ReviewIssueCategory = (typeof REVIEW_ISSUE_CATEGORIES)[number]
+
+export const REVIEW_ISSUE_STATUSES = [
+  'open',
+  'dismissed',
+  'fixed',
+  'converted',
+  'exception'
+] as const
+export type ReviewIssueStatus = (typeof REVIEW_ISSUE_STATUSES)[number]
 
 /** Single-row project metadata table (docs/02-data-model.md §3.2). */
 export const project = sqliteTable('project', {
@@ -344,6 +417,9 @@ export const chapterRevisions = sqliteTable(
     status: text('status', { enum: CHAPTER_REVISION_STATUSES }).notNull().default('draft'),
     wordCount: integer('word_count').notNull(),
     diffSummary: text('diff_summary'),
+    /** Extraction lifecycle added by migration v3; edits mark `ready` stale. */
+    analysisStatus: text('analysis_status', { enum: ANALYSIS_STATUSES }).notNull().default('none'),
+    analysisError: text('analysis_error'),
     createdAt: text('created_at').notNull(),
     approvedAt: text('approved_at')
   },
@@ -356,6 +432,281 @@ export const chapterRevisions = sqliteTable(
     index('idx_chapter_revisions_status').on(table.status),
     index('idx_chapter_revisions_parent_revision_id').on(table.parentRevisionId),
     index('idx_chapter_revisions_root_revision_id').on(table.rootRevisionId)
+  ]
+)
+
+// ---------------------------------------------------------------------------
+// Consistency ledger (M3, migration 003)
+// ---------------------------------------------------------------------------
+
+/** Append-only fact ledger (docs/02-data-model.md §4.4). */
+export const facts = sqliteTable(
+  'facts',
+  {
+    id: text('id').primaryKey(),
+    /** Null means a world-level fact. */
+    subjectId: text('subject_id').references(() => entities.id),
+    predicate: text('predicate', { enum: FACT_PREDICATES }).notNull(),
+    objectId: text('object_id').references(() => entities.id),
+    valueJson: text('value_json'),
+    validFromTick: integer('valid_from_tick'),
+    validToTick: integer('valid_to_tick'),
+    timePrecision: text('time_precision', { enum: TIME_PRECISIONS })
+      .notNull()
+      .default('unknown'),
+    revealedInChapterId: text('revealed_in_chapter_id'),
+    revealedInOrder: integer('revealed_in_order'),
+    assertedInChapterId: text('asserted_in_chapter_id'),
+    sourceRevisionId: text('source_revision_id').references(() => chapterRevisions.id),
+    sourceQuote: text('source_quote'),
+    narrativeMode: text('narrative_mode', { enum: NARRATIVE_MODES })
+      .notNull()
+      .default('reality'),
+    truthStatus: text('truth_status', { enum: TRUTH_STATUSES }).notNull().default('true'),
+    confidence: real('confidence').notNull(),
+    status: text('status', { enum: FACT_STATUSES }).notNull().default('active'),
+    supersededById: text('superseded_by_id').references((): AnySQLiteColumn => facts.id),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    index('idx_facts_subject_predicate_status').on(
+      table.subjectId,
+      table.predicate,
+      table.status
+    ),
+    index('idx_facts_object_predicate_status').on(
+      table.objectId,
+      table.predicate,
+      table.status
+    ),
+    index('idx_facts_validity').on(table.validFromTick, table.validToTick),
+    index('idx_facts_revealed_in_order').on(table.revealedInOrder),
+    index('idx_facts_asserted_in_chapter_id').on(table.assertedInChapterId),
+    index('idx_facts_status_truth_status').on(table.status, table.truthStatus)
+  ]
+)
+
+/** Narrative reveals that change a fact's truth/mode from some chapter order on. */
+export const factReveals = sqliteTable(
+  'fact_reveals',
+  {
+    id: text('id').primaryKey(),
+    factId: text('fact_id')
+      .notNull()
+      .references(() => facts.id),
+    chapterId: text('chapter_id')
+      .notNull()
+      .references(() => chapters.id),
+    order: integer('order').notNull(),
+    truthStatus: text('truth_status', { enum: TRUTH_STATUSES }).notNull(),
+    narrativeMode: text('narrative_mode', { enum: NARRATIVE_MODES }).notNull(),
+    note: text('note'),
+    sourceRevisionId: text('source_revision_id').references(() => chapterRevisions.id),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('uq_fact_reveals_fact_order').on(table.factId, table.order),
+    index('idx_fact_reveals_fact_id').on(table.factId),
+    index('idx_fact_reveals_order').on(table.order)
+  ]
+)
+
+/** What a character knows, believes, forgets, or suspects (§4.4). */
+export const knowledge = sqliteTable(
+  'knowledge',
+  {
+    id: text('id').primaryKey(),
+    characterId: text('character_id')
+      .notNull()
+      .references(() => entities.id),
+    targetType: text('target_type', { enum: KNOWLEDGE_TARGET_TYPES }).notNull(),
+    targetId: text('target_id'),
+    propositionText: text('proposition_text'),
+    learnedAtTick: integer('learned_at_tick'),
+    learnedInChapterId: text('learned_in_chapter_id'),
+    learnedInOrder: integer('learned_in_order'),
+    status: text('status', { enum: KNOWLEDGE_STATUSES }).notNull(),
+    confidence: real('confidence').notNull(),
+    sourceRevisionId: text('source_revision_id'),
+    sourceQuote: text('source_quote'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    index('idx_knowledge_character_id').on(table.characterId),
+    index('idx_knowledge_target').on(table.targetType, table.targetId),
+    index('idx_knowledge_learned_in_order').on(table.learnedInOrder),
+    index('idx_knowledge_status').on(table.status)
+  ]
+)
+
+/** What happened in a chapter, with story-time and participants (§4.4). */
+export const events = sqliteTable(
+  'events',
+  {
+    id: text('id').primaryKey(),
+    chapterId: text('chapter_id').notNull(),
+    revisionId: text('revision_id'),
+    sceneId: text('scene_id'),
+    orderInChapter: integer('order_in_chapter'),
+    storyTick: integer('story_tick'),
+    storyTimeLabel: text('story_time_label'),
+    title: text('title').notNull(),
+    description: text('description'),
+    participantIdsJson: text('participant_ids_json', { mode: 'json' }).$type<string[]>(),
+    locationId: text('location_id'),
+    povEntityId: text('pov_entity_id'),
+    narrativeMode: text('narrative_mode', { enum: NARRATIVE_MODES })
+      .notNull()
+      .default('reality'),
+    truthStatus: text('truth_status', { enum: TRUTH_STATUSES }).notNull().default('true'),
+    consequencesFactIdsJson: text('consequences_fact_ids_json', {
+      mode: 'json'
+    }).$type<string[]>(),
+    sourceQuote: text('source_quote'),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [
+    index('idx_events_chapter_id').on(table.chapterId),
+    index('idx_events_story_tick').on(table.storyTick),
+    index('idx_events_scene_id').on(table.sceneId)
+  ]
+)
+
+/** Open/resolved setup-payoff promises (§4.3). */
+export const foreshadows = sqliteTable(
+  'foreshadows',
+  {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    description: text('description'),
+    plantedChapterId: text('planted_chapter_id').references(() => chapters.id),
+    plantedSceneId: text('planted_scene_id'),
+    plannedPayoffChapterId: text('planned_payoff_chapter_id'),
+    dueByChapterId: text('due_by_chapter_id'),
+    resolvedChapterId: text('resolved_chapter_id'),
+    status: text('status', { enum: FORESHADOW_STATUSES }).notNull().default('open'),
+    importance: text('importance', { enum: FORESHADOW_IMPORTANCES }).notNull().default('medium'),
+    relatedEntityIdsJson: text('related_entity_ids_json', { mode: 'json' }).$type<string[]>(),
+    setupQuote: text('setup_quote'),
+    payoffQuote: text('payoff_quote'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    index('idx_foreshadows_status').on(table.status),
+    index('idx_foreshadows_planted_chapter_id').on(table.plantedChapterId),
+    index('idx_foreshadows_planned_payoff_chapter_id').on(table.plannedPayoffChapterId),
+    index('idx_foreshadows_due_by_chapter_id').on(table.dueByChapterId)
+  ]
+)
+
+/** Plant/mention/payoff links between a foreshadow and a chapter (§4.3). */
+export const foreshadowLinks = sqliteTable('foreshadow_links', {
+  id: text('id').primaryKey(),
+  foreshadowId: text('foreshadow_id').notNull(),
+  chapterId: text('chapter_id').notNull(),
+  sceneId: text('scene_id'),
+  kind: text('kind', { enum: FORESHADOW_ACTIONS }).notNull(),
+  quote: text('quote'),
+  createdAt: text('created_at').notNull()
+})
+
+/** One reproducible extraction attempt per revision (§4.7). */
+export const extractionRuns = sqliteTable(
+  'extraction_runs',
+  {
+    id: text('id').primaryKey(),
+    chapterId: text('chapter_id').notNull(),
+    revisionId: text('revision_id').notNull(),
+    model: text('model'),
+    promptVersionId: text('prompt_version_id'),
+    status: text('status', { enum: EXTRACTION_RUN_STATUSES }).notNull().default('running'),
+    statsJson: text('stats_json', { mode: 'json' }).$type<unknown>(),
+    startedAt: text('started_at'),
+    finishedAt: text('finished_at'),
+    error: text('error')
+  },
+  (table) => [
+    index('idx_extraction_runs_chapter_revision').on(table.chapterId, table.revisionId)
+  ]
+)
+
+/** Extracted items awaiting Canon commit; only high-confidence ones are applied (§4.7). */
+export const factCandidates = sqliteTable('fact_candidates', {
+  id: text('id').primaryKey(),
+  extractionRunId: text('extraction_run_id')
+    .notNull()
+    .references(() => extractionRuns.id),
+  chapterId: text('chapter_id').notNull(),
+  revisionId: text('revision_id').notNull(),
+  kind: text('kind', { enum: CANDIDATE_KINDS }).notNull(),
+  payloadJson: text('payload_json', { mode: 'json' }).$type<unknown>().notNull(),
+  confidence: real('confidence'),
+  sourceQuote: text('source_quote'),
+  status: text('status', { enum: CANDIDATE_STATUSES }).notNull().default('pending'),
+  createdAt: text('created_at').notNull(),
+  resolvedAt: text('resolved_at')
+})
+
+/** One review pass; M3 writes only L0 runs (§4.6). */
+export const reviewRuns = sqliteTable(
+  'review_runs',
+  {
+    id: text('id').primaryKey(),
+    scope: text('scope', { enum: REVIEW_RUN_SCOPES }).notNull(),
+    targetId: text('target_id').notNull(),
+    revisionId: text('revision_id'),
+    layer: text('layer', { enum: REVIEW_LAYERS }).notNull(),
+    preset: text('preset', { enum: REVIEW_PRESETS }),
+    status: text('status', { enum: REVIEW_RUN_STATUSES }).notNull().default('queued'),
+    model: text('model'),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    costEstimate: real('cost_estimate'),
+    startedAt: text('started_at'),
+    finishedAt: text('finished_at'),
+    error: text('error'),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [
+    index('idx_review_runs_target_id').on(table.targetId),
+    index('idx_review_runs_layer').on(table.layer),
+    index('idx_review_runs_status').on(table.status)
+  ]
+)
+
+/** Individual review findings; L0 issues are persisted here (§4.6). */
+export const reviewIssues = sqliteTable(
+  'review_issues',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => reviewRuns.id),
+    severity: text('severity', { enum: L0_SEVERITIES }).notNull(),
+    category: text('category', { enum: REVIEW_ISSUE_CATEGORIES }).notNull(),
+    title: text('title').notNull(),
+    description: text('description'),
+    suggestion: text('suggestion'),
+    anchorQuote: text('anchor_quote'),
+    anchorParaIndex: integer('anchor_para_index'),
+    anchorStart: integer('anchor_start'),
+    anchorEnd: integer('anchor_end'),
+    status: text('status', { enum: REVIEW_ISSUE_STATUSES }).notNull().default('open'),
+    dedupKey: text('dedup_key'),
+    exceptionId: text('exception_id'),
+    targetType: text('target_type'),
+    targetId: text('target_id'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    index('idx_review_issues_run_id').on(table.runId),
+    index('idx_review_issues_status').on(table.status),
+    index('idx_review_issues_severity').on(table.severity),
+    index('idx_review_issues_dedup_key').on(table.dedupKey)
   ]
 )
 
@@ -415,6 +766,16 @@ export const projectSchema = {
   summaries,
   chapters,
   chapterRevisions,
+  facts,
+  factReveals,
+  knowledge,
+  events,
+  foreshadows,
+  foreshadowLinks,
+  extractionRuns,
+  factCandidates,
+  reviewRuns,
+  reviewIssues,
   jobs,
   auditLog
 }

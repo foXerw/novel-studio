@@ -263,6 +263,8 @@ export function makeChapterRevision(
     status: 'draft',
     wordCount: 0,
     diffSummary: null,
+    analysisStatus: 'none',
+    analysisError: null,
     createdAt: TIMESTAMP,
     approvedAt: null,
     ...overrides

@@ -1,5 +1,6 @@
 import initSql from './migrations/project/001_init.sql?raw'
 import chaptersSql from './migrations/project/002_chapters.sql?raw'
+import consistencySql from './migrations/project/003_consistency.sql?raw'
 import { applyMigrationList, type SqlMigration } from './migrate'
 import type { SqliteDatabase } from './sqlite'
 
@@ -12,7 +13,8 @@ import type { SqliteDatabase } from './sqlite'
  */
 export const PROJECT_MIGRATIONS: readonly SqlMigration[] = [
   { version: 1, description: 'init', sql: initSql, name: '001_init.sql' },
-  { version: 2, description: 'chapters', sql: chaptersSql, name: '002_chapters.sql' }
+  { version: 2, description: 'chapters', sql: chaptersSql, name: '002_chapters.sql' },
+  { version: 3, description: 'consistency', sql: consistencySql, name: '003_consistency.sql' }
 ]
 
 /** Applies the bundled project DB migrations to `db` (forward-only, idempotent). */

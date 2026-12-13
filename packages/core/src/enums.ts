@@ -89,5 +89,70 @@ export type SummaryScope = (typeof SUMMARY_SCOPES)[number]
 export const SUMMARY_STATUSES = ['draft', 'active', 'superseded'] as const
 export type SummaryStatus = (typeof SUMMARY_STATUSES)[number]
 
+// ---------------------------------------------------------------------------
+// Consistency ledger (M3)
+// ---------------------------------------------------------------------------
+
+/** Per-revision extraction lifecycle. `stale` marks edits made after analysis. */
+export const ANALYSIS_STATUSES = ['none', 'running', 'ready', 'stale', 'error'] as const
+export type AnalysisStatus = (typeof ANALYSIS_STATUSES)[number]
+
+/**
+ * Fact predicates. Every physical/state fact is one predicate; the extraction
+ * prompt may only emit these values. `uses_ability`/`uses_item` describe an
+ * action that L0 checks against prior `has_ability`/`owns` facts.
+ */
+export const FACT_PREDICATES = [
+  'has_ability',
+  'owns',
+  'located_at',
+  'alive',
+  'status',
+  'relation',
+  'knows',
+  'member_of',
+  'goal',
+  'condition',
+  'uses_ability',
+  'uses_item'
+] as const
+export type FactPredicate = (typeof FACT_PREDICATES)[number]
+
+/** How a fact/event is narrated; only `reality`/`flashback` can enter world state. */
+export const NARRATIVE_MODES = [
+  'reality',
+  'flashback',
+  'dream',
+  'vision',
+  'hypothetical',
+  'in_world_fiction',
+  'unreliable'
+] as const
+export type NarrativeMode = (typeof NARRATIVE_MODES)[number]
+
+export const TRUTH_STATUSES = ['true', 'claim', 'belief', 'unknown', 'contradicted'] as const
+export type TruthStatus = (typeof TRUTH_STATUSES)[number]
+
+export const KNOWLEDGE_STATUSES = ['knows', 'forgets', 'false_belief', 'suspects'] as const
+export type KnowledgeStatus = (typeof KNOWLEDGE_STATUSES)[number]
+
+/** Extraction action for a foreshadow and the `foreshadow_links.kind` value. */
+export const FORESHADOW_ACTIONS = ['plant', 'mention', 'payoff'] as const
+export type ForeshadowAction = (typeof FORESHADOW_ACTIONS)[number]
+
+/** Categories the deterministic L0 engine can report (a subset of review issues). */
+export const L0_CATEGORIES = [
+  'consistency',
+  'knowledge',
+  'timeline',
+  'foreshadow',
+  'plan',
+  'continuity'
+] as const
+export type L0Category = (typeof L0_CATEGORIES)[number]
+
+export const L0_SEVERITIES = ['blocker', 'high', 'medium', 'low', 'info'] as const
+export type L0Severity = (typeof L0_SEVERITIES)[number]
+
 export const AI_PROTOCOLS = ['openai_compatible', 'anthropic'] as const
 export type AiProtocol = (typeof AI_PROTOCOLS)[number]

@@ -4,9 +4,14 @@ import type {
   BibleEntryRow,
   BlueprintDraft,
   BlueprintIntake,
+  ChapterAnalysisView,
   ChapterContextPreview,
   ChapterDraft,
+  ChapterExtraction,
+  ChapterRevisionView,
   ChapterView,
+  ExtractionCandidate,
+  L0Issue,
   ProjectCreateInput
 } from './types'
 import {
@@ -14,10 +19,14 @@ import {
   BibleEntryRowSchema,
   BlueprintDraftSchema,
   BlueprintIntakeSchema,
+  ChapterAnalysisViewSchema,
   ChapterContextPreviewSchema,
   ChapterDraftSchema,
+  ChapterExtractionSchema,
   ChapterViewSchema,
   DraftPlanItemSchema,
+  ExtractionCandidateSchema,
+  L0IssueSchema,
   ProjectCreateInputSchema
 } from './schemas'
 
@@ -175,10 +184,102 @@ const validChapterView: ChapterView = {
     status: 'draft',
     wordCount: 8,
     diffSummary: null,
+    analysisStatus: 'none',
+    analysisError: null,
     createdAt: '2026-01-01T00:00:00.000Z',
     approvedAt: null
   },
   summary: '守夜人发现钟声停了。'
+}
+
+const validExtraction: ChapterExtraction = {
+  facts: [
+    {
+      subjectId: 'entity-1',
+      predicate: 'has_ability',
+      objectId: 'entity-2',
+      value: null,
+      validFromTick: 10,
+      validToTick: null,
+      timePrecision: 'exact',
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '林澈觉醒了灵视。',
+      confidence: 0.95
+    },
+    {
+      subjectId: 'entity-1',
+      predicate: 'located_at',
+      objectId: 'entity-3',
+      value: null,
+      validFromTick: null,
+      validToTick: null,
+      timePrecision: 'unknown',
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '他站在雨里。',
+      confidence: 0.8
+    }
+  ],
+  events: [
+    {
+      title: '雨夜相遇',
+      description: '林澈在城墙上听见影子开口。',
+      participantIds: ['entity-1', 'entity-2'],
+      locationId: 'entity-3',
+      storyTick: 12,
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '影子第一次开口。',
+      confidence: 0.9
+    }
+  ],
+  knowledge: [
+    {
+      characterId: 'entity-1',
+      targetType: 'entity',
+      targetId: 'entity-2',
+      propositionText: null,
+      learnedAtTick: 12,
+      status: 'knows',
+      quote: '他知道了影子的名字。',
+      confidence: 0.85
+    }
+  ],
+  foreshadows: [
+    {
+      action: 'plant',
+      title: '停摆的钟声',
+      description: '钟楼在雨夜停摆。',
+      relatedEntityIds: ['entity-1'],
+      dueByChapterOrder: 5,
+      quote: '钟声在第十一下之后停了。',
+      confidence: 0.7
+    }
+  ],
+  chapterTime: { label: '第一年·秋', startTick: 10, endTick: 14 }
+}
+
+const validL0Issue: L0Issue = {
+  severity: 'blocker',
+  category: 'consistency',
+  title: '使用未习得的能力',
+  description: '林澈尚未习得灵视，却在正文中使用。',
+  suggestion: '补充习得事件，或将描写改为梦境。',
+  anchorQuote: '林澈睁开灵视。',
+  dedupKey: 'l0:ability:entity-1',
+  targetType: 'fact',
+  targetId: 'entity-1'
+}
+
+const validAnalysisView: ChapterAnalysisView = {
+  chapterId: 'chapter-1',
+  revisionId: 'revision-1',
+  status: 'ready',
+  extractionRunId: 'run-1',
+  candidates: { total: 4, pending: 1, accepted: 3, rejected: 0 },
+  issues: [validL0Issue],
+  chapterTime: { label: '第一年·秋', startTick: 10, endTick: 14 }
 }
 
 const validContextPreview: ChapterContextPreview = {
@@ -333,6 +434,128 @@ describe('ChapterDraftSchema', () => {
 describe('ChapterViewSchema', () => {
   it('accepts a hydrated chapter view', () => {
     expect(ChapterViewSchema.parse(validChapterView)).toEqual(validChapterView)
+  })
+
+  it('requires revision analysis status fields', () => {
+    const revision = validChapterView.revision!
+    const withoutStatus: Partial<ChapterRevisionView> = { ...revision }
+    delete withoutStatus.analysisStatus
+    const withoutError: Partial<ChapterRevisionView> = { ...revision }
+    delete withoutError.analysisError
+    expect(
+      ChapterViewSchema.safeParse({ ...validChapterView, revision: withoutStatus }).success
+    ).toBe(false)
+    expect(
+      ChapterViewSchema.safeParse({ ...validChapterView, revision: withoutError }).success
+    ).toBe(false)
+  })
+})
+
+describe('ChapterExtractionSchema', () => {
+  function cloneExtraction(): ChapterExtraction {
+    return JSON.parse(JSON.stringify(validExtraction)) as ChapterExtraction
+  }
+
+  it('accepts a valid extraction', () => {
+    expect(ChapterExtractionSchema.parse(validExtraction)).toEqual(validExtraction)
+  })
+
+  it('rejects a 301-character quote', () => {
+    const extraction = cloneExtraction()
+    extraction.facts[0]!.quote = '长'.repeat(301)
+    expect(ChapterExtractionSchema.safeParse(extraction).success).toBe(false)
+  })
+
+  it('rejects an empty quote', () => {
+    const extraction = cloneExtraction()
+    extraction.knowledge[0]!.quote = ''
+    expect(ChapterExtractionSchema.safeParse(extraction).success).toBe(false)
+  })
+
+  it('rejects an unknown predicate and out-of-range confidence', () => {
+    const badPredicate = cloneExtraction()
+    badPredicate.facts[0]!.predicate = 'teleports' as never
+    expect(ChapterExtractionSchema.safeParse(badPredicate).success).toBe(false)
+
+    const badConfidence = cloneExtraction()
+    badConfidence.events[0]!.confidence = 1.5
+    expect(ChapterExtractionSchema.safeParse(badConfidence).success).toBe(false)
+  })
+
+  it('rejects unknown item fields', () => {
+    const extraction = cloneExtraction() as ChapterExtraction & {
+      facts: Array<ChapterExtraction['facts'][number] & { extra: string }>
+    }
+    extraction.facts[0]!.extra = 'not allowed'
+    expect(ChapterExtractionSchema.safeParse(extraction).success).toBe(false)
+  })
+})
+
+describe('ExtractionCandidateSchema', () => {
+  it('accepts the four candidate kinds', () => {
+    const candidates: ExtractionCandidate[] = [
+      { kind: 'fact', data: validExtraction.facts[0]! },
+      { kind: 'event', data: validExtraction.events[0]! },
+      { kind: 'knowledge', data: validExtraction.knowledge[0]! },
+      { kind: 'foreshadow', data: validExtraction.foreshadows[0]! }
+    ]
+    for (const candidate of candidates) {
+      expect(ExtractionCandidateSchema.parse(candidate)).toEqual(candidate)
+    }
+  })
+
+  it('rejects an unknown kind', () => {
+    expect(
+      ExtractionCandidateSchema.safeParse({ kind: 'chapter', data: validExtraction.events[0] })
+        .success
+    ).toBe(false)
+  })
+})
+
+describe('L0IssueSchema', () => {
+  it('accepts a valid issue', () => {
+    expect(L0IssueSchema.parse(validL0Issue)).toEqual(validL0Issue)
+  })
+
+  it('rejects an unknown severity or category', () => {
+    expect(
+      L0IssueSchema.safeParse({ ...validL0Issue, severity: 'fatal' }).success
+    ).toBe(false)
+    expect(
+      L0IssueSchema.safeParse({ ...validL0Issue, category: 'nonsense' }).success
+    ).toBe(false)
+  })
+
+  it('rejects a missing dedup key', () => {
+    const withoutKey: Partial<L0Issue> = { ...validL0Issue }
+    delete withoutKey.dedupKey
+    expect(L0IssueSchema.safeParse(withoutKey).success).toBe(false)
+  })
+})
+
+describe('ChapterAnalysisViewSchema', () => {
+  it('accepts a ready analysis view', () => {
+    expect(ChapterAnalysisViewSchema.parse(validAnalysisView)).toEqual(validAnalysisView)
+  })
+
+  it('accepts a null chapter time before analysis', () => {
+    expect(
+      ChapterAnalysisViewSchema.safeParse({
+        ...validAnalysisView,
+        status: 'none',
+        extractionRunId: null,
+        chapterTime: null
+      }).success
+    ).toBe(true)
+  })
+
+  it('rejects negative candidate counts', () => {
+    expect(
+      ChapterAnalysisViewSchema.safeParse({
+        ...validAnalysisView,
+        candidates: { total: -1, pending: 0, accepted: 0, rejected: 0 }
+      }).success
+    ).toBe(false)
   })
 })
 

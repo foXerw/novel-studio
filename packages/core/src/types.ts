@@ -1,5 +1,6 @@
 import type {
   AiProtocol,
+  AnalysisStatus,
   AnchorHardness,
   AnchorStatus,
   AnchorType,
@@ -12,12 +13,19 @@ import type {
   DraftBibleKind,
   EntityStatus,
   EntityType,
+  FactPredicate,
+  ForeshadowAction,
   JobStatus,
+  KnowledgeStatus,
+  L0Category,
+  L0Severity,
+  NarrativeMode,
   PermissionMode,
   PlanItemStatus,
   PlanLevel,
   ProjectStatus,
-  ReviewPreset
+  ReviewPreset,
+  TruthStatus
 } from './enums'
 
 export interface ProjectCreateInput {
@@ -233,6 +241,9 @@ export interface ChapterRevisionView {
   status: ChapterRevisionStatus
   wordCount: number
   diffSummary: string | null
+  /** Extraction state for this revision; edits mark a ready analysis `stale`. */
+  analysisStatus: AnalysisStatus
+  analysisError: string | null
   createdAt: string
   approvedAt: string | null
 }
@@ -307,6 +318,113 @@ export interface ChapterUpdateDraftInput {
 export interface ChapterCommitInput {
   chapterId: string
   revisionId: string
+}
+
+// ---------------------------------------------------------------------------
+// Consistency extraction (M3)
+// ---------------------------------------------------------------------------
+
+/** One extracted fact, validated against the revision text before persistence. */
+export interface ExtractedFact {
+  subjectId: string
+  predicate: FactPredicate
+  objectId: string | null
+  value: string | null
+  validFromTick: number | null
+  validToTick: number | null
+  timePrecision: 'exact' | 'approx' | 'unknown'
+  narrativeMode: NarrativeMode
+  truthStatus: TruthStatus
+  quote: string
+  confidence: number
+}
+
+/** One extracted event tied to the chapter's story time. */
+export interface ExtractedEvent {
+  title: string
+  description: string
+  participantIds: string[]
+  locationId: string | null
+  storyTick: number | null
+  narrativeMode: NarrativeMode
+  truthStatus: TruthStatus
+  quote: string
+  confidence: number
+}
+
+/** One character-knowledge assertion (what a character knows/believes). */
+export interface ExtractedKnowledge {
+  characterId: string
+  targetType: 'entity' | 'secret' | 'other'
+  targetId: string | null
+  propositionText: string | null
+  learnedAtTick: number | null
+  status: KnowledgeStatus
+  quote: string
+  confidence: number
+}
+
+/** One foreshadow plant/mention/payoff extracted from the chapter. */
+export interface ExtractedForeshadow {
+  action: ForeshadowAction
+  title: string
+  description: string
+  relatedEntityIds: string[]
+  dueByChapterOrder: number | null
+  quote: string
+  confidence: number
+}
+
+/** Story-time span the chapter covers; every bound is optional before analysis. */
+export interface ChapterTime {
+  label: string | null
+  startTick: number | null
+  endTick: number | null
+}
+
+/** Structured extraction for one chapter revision. */
+export interface ChapterExtraction {
+  facts: ExtractedFact[]
+  events: ExtractedEvent[]
+  knowledge: ExtractedKnowledge[]
+  foreshadows: ExtractedForeshadow[]
+  chapterTime: ChapterTime
+}
+
+/** Persisted candidate wrapper: `kind` selects the payload shape. */
+export type ExtractionCandidate =
+  | { kind: 'fact'; data: ExtractedFact }
+  | { kind: 'event'; data: ExtractedEvent }
+  | { kind: 'knowledge'; data: ExtractedKnowledge }
+  | { kind: 'foreshadow'; data: ExtractedForeshadow }
+
+/** Deterministic L0 issue shown before Canon commit. */
+export interface L0Issue {
+  severity: L0Severity
+  category: L0Category
+  title: string
+  description: string
+  suggestion: string
+  anchorQuote: string | null
+  dedupKey: string
+  targetType: 'fact' | 'event' | 'knowledge' | 'foreshadow' | 'chapter'
+  targetId: string | null
+}
+
+/** Analysis panel state for one chapter's current revision. */
+export interface ChapterAnalysisView {
+  chapterId: string
+  revisionId: string
+  status: AnalysisStatus
+  extractionRunId: string | null
+  candidates: {
+    total: number
+    pending: number
+    accepted: number
+    rejected: number
+  }
+  issues: L0Issue[]
+  chapterTime: ChapterTime | null
 }
 
 /** Input for saving an AI provider. The plaintext key never leaves the main process. */

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   AI_PROTOCOLS,
+  ANALYSIS_STATUSES,
   ANCHOR_HARDNESSES,
   ANCHOR_STATUSES,
   ANCHOR_TYPES,
@@ -13,13 +14,20 @@ import {
   DRAFT_BIBLE_KINDS,
   ENTITY_STATUSES,
   ENTITY_TYPES,
+  FACT_PREDICATES,
+  FORESHADOW_ACTIONS,
   JOB_STATUSES,
+  KNOWLEDGE_STATUSES,
+  L0_CATEGORIES,
+  L0_SEVERITIES,
+  NARRATIVE_MODES,
   PERMISSION_MODES,
   PLAN_ITEM_STATUSES,
   PLAN_LEVELS,
   PROJECT_STATUSES,
   REVIEW_PRESETS,
-  SUMMARY_STATUSES
+  SUMMARY_STATUSES,
+  TRUTH_STATUSES
 } from './enums'
 import type {
   AiProviderInput,
@@ -31,20 +39,29 @@ import type {
   BlueprintDraft,
   BlueprintIntake,
   BlueprintView,
+  ChapterAnalysisView,
   ChapterContextPreview,
   ChapterContextSection,
   ChapterDetail,
   ChapterDraft,
+  ChapterExtraction,
   ChapterListItem,
   ChapterPlan,
   ChapterRevisionView,
+  ChapterTime,
   ChapterView,
   DraftAnchor,
   DraftBibleEntry,
   DraftEntity,
   DraftPlanItem,
   EntityRow,
+  ExtractedEvent,
+  ExtractedFact,
+  ExtractedForeshadow,
+  ExtractedKnowledge,
+  ExtractionCandidate,
   JobRecord,
+  L0Issue,
   PlanItemRow,
   ProjectCreateInput,
   ProjectManifest,
@@ -76,6 +93,14 @@ export const ChapterConsistencyStatusSchema = z.enum(CHAPTER_CONSISTENCY_STATUSE
 export const ChapterNarratorTypeSchema = z.enum(CHAPTER_NARRATOR_TYPES)
 export const SummaryStatusSchema = z.enum(SUMMARY_STATUSES)
 export const AiProtocolSchema = z.enum(AI_PROTOCOLS)
+export const AnalysisStatusSchema = z.enum(ANALYSIS_STATUSES)
+export const FactPredicateSchema = z.enum(FACT_PREDICATES)
+export const NarrativeModeSchema = z.enum(NARRATIVE_MODES)
+export const TruthStatusSchema = z.enum(TRUTH_STATUSES)
+export const KnowledgeStatusSchema = z.enum(KNOWLEDGE_STATUSES)
+export const ForeshadowActionSchema = z.enum(FORESHADOW_ACTIONS)
+export const L0CategorySchema = z.enum(L0_CATEGORIES)
+export const L0SeveritySchema = z.enum(L0_SEVERITIES)
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -402,6 +427,8 @@ export const ChapterRevisionViewSchema: z.ZodType<ChapterRevisionView> = z
     status: ChapterRevisionStatusSchema,
     wordCount: z.number().int().nonnegative(),
     diffSummary: z.string().nullable(),
+    analysisStatus: AnalysisStatusSchema,
+    analysisError: z.string().nullable(),
     createdAt: z.string(),
     approvedAt: z.string().nullable()
   })
@@ -465,6 +492,134 @@ export const ChapterContextPreviewSchema: z.ZodType<ChapterContextPreview> = z
     totalEstimatedTokens: z.number().int().nonnegative(),
     budgetTokens: z.number().int().positive(),
     droppedFor: z.array(z.string())
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Consistency extraction (M3)
+// ---------------------------------------------------------------------------
+
+/** Every extracted item carries a short verbatim quote from the revision. */
+const ExtractionQuoteSchema = z.string().min(1).max(300)
+const ConfidenceSchema = z.number().min(0).max(1)
+const TimePrecisionSchema = z.enum(['exact', 'approx', 'unknown'])
+const ExtractionIdSchema = z.string().min(1)
+
+export const ChapterTimeSchema: z.ZodType<ChapterTime> = z
+  .object({
+    label: z.string().nullable(),
+    startTick: z.number().int().nullable(),
+    endTick: z.number().int().nullable()
+  })
+  .strict()
+
+export const ExtractedFactSchema: z.ZodType<ExtractedFact> = z
+  .object({
+    subjectId: ExtractionIdSchema,
+    predicate: FactPredicateSchema,
+    objectId: ExtractionIdSchema.nullable(),
+    value: z.string().nullable(),
+    validFromTick: z.number().int().nullable(),
+    validToTick: z.number().int().nullable(),
+    timePrecision: TimePrecisionSchema,
+    narrativeMode: NarrativeModeSchema,
+    truthStatus: TruthStatusSchema,
+    quote: ExtractionQuoteSchema,
+    confidence: ConfidenceSchema
+  })
+  .strict()
+
+export const ExtractedEventSchema: z.ZodType<ExtractedEvent> = z
+  .object({
+    title: z.string().min(1),
+    description: z.string(),
+    participantIds: z.array(ExtractionIdSchema),
+    locationId: ExtractionIdSchema.nullable(),
+    storyTick: z.number().int().nullable(),
+    narrativeMode: NarrativeModeSchema,
+    truthStatus: TruthStatusSchema,
+    quote: ExtractionQuoteSchema,
+    confidence: ConfidenceSchema
+  })
+  .strict()
+
+export const ExtractedKnowledgeSchema: z.ZodType<ExtractedKnowledge> = z
+  .object({
+    characterId: ExtractionIdSchema,
+    targetType: z.enum(['entity', 'secret', 'other']),
+    targetId: ExtractionIdSchema.nullable(),
+    propositionText: z.string().nullable(),
+    learnedAtTick: z.number().int().nullable(),
+    status: KnowledgeStatusSchema,
+    quote: ExtractionQuoteSchema,
+    confidence: ConfidenceSchema
+  })
+  .strict()
+
+export const ExtractedForeshadowSchema: z.ZodType<ExtractedForeshadow> = z
+  .object({
+    action: ForeshadowActionSchema,
+    title: z.string().min(1),
+    description: z.string(),
+    relatedEntityIds: z.array(ExtractionIdSchema),
+    dueByChapterOrder: z.number().int().nullable(),
+    quote: ExtractionQuoteSchema,
+    confidence: ConfidenceSchema
+  })
+  .strict()
+
+/** Strict structured-output contract for one chapter extraction call. */
+export const ChapterExtractionSchema: z.ZodType<ChapterExtraction> = z
+  .object({
+    facts: z.array(ExtractedFactSchema),
+    events: z.array(ExtractedEventSchema),
+    knowledge: z.array(ExtractedKnowledgeSchema),
+    foreshadows: z.array(ExtractedForeshadowSchema),
+    chapterTime: ChapterTimeSchema
+  })
+  .strict()
+
+/** Persisted candidate: the `kind` discriminator selects the payload schema. */
+export const ExtractionCandidateSchema: z.ZodType<ExtractionCandidate> = z.discriminatedUnion(
+  'kind',
+  [
+    z.object({ kind: z.literal('fact'), data: ExtractedFactSchema }).strict(),
+    z.object({ kind: z.literal('event'), data: ExtractedEventSchema }).strict(),
+    z.object({ kind: z.literal('knowledge'), data: ExtractedKnowledgeSchema }).strict(),
+    z.object({ kind: z.literal('foreshadow'), data: ExtractedForeshadowSchema }).strict()
+  ]
+)
+
+export const L0IssueSchema: z.ZodType<L0Issue> = z
+  .object({
+    severity: L0SeveritySchema,
+    category: L0CategorySchema,
+    title: z.string().min(1),
+    description: z.string(),
+    suggestion: z.string(),
+    anchorQuote: z.string().nullable(),
+    dedupKey: z.string().min(1),
+    targetType: z.enum(['fact', 'event', 'knowledge', 'foreshadow', 'chapter']),
+    targetId: ExtractionIdSchema.nullable()
+  })
+  .strict()
+
+export const ChapterAnalysisViewSchema: z.ZodType<ChapterAnalysisView> = z
+  .object({
+    chapterId: ExtractionIdSchema,
+    revisionId: ExtractionIdSchema,
+    status: AnalysisStatusSchema,
+    extractionRunId: ExtractionIdSchema.nullable(),
+    candidates: z
+      .object({
+        total: z.number().int().nonnegative(),
+        pending: z.number().int().nonnegative(),
+        accepted: z.number().int().nonnegative(),
+        rejected: z.number().int().nonnegative()
+      })
+      .strict(),
+    issues: z.array(L0IssueSchema),
+    chapterTime: ChapterTimeSchema.nullable()
   })
   .strict()
 
