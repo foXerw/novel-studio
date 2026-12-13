@@ -261,10 +261,11 @@ export class ChapterContextService {
 
     sections.push(makeSection('anchors', LABELS.anchors, formatAnchors(blueprint.anchors)))
 
-    // Only active summaries (canon chapters) reach this list; restrict to
-    // earlier chapters so neither the target nor a later chapter can leak in.
+    // Only active summaries (canon chapters) reach this list. The repository
+    // applies the "earlier chapter" bound before the limit so out-of-order
+    // canon does not starve the window; the filter keeps the target out too.
     const summaries = this.chapters
-      .listRecentSummaries(RECENT_SUMMARY_LIMIT)
+      .listRecentSummaries(RECENT_SUMMARY_LIMIT, view.chapter.order)
       .filter(
         (summary) =>
           summary.chapterId !== view.chapter.id && summary.chapterOrder < view.chapter.order

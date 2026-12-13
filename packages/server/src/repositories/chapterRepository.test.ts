@@ -537,6 +537,45 @@ describe('ChapterRepository context sources', () => {
     }
   })
 
+  it('bounds the summary window to chapters earlier than the target order', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second, third] = fixture.chapters.list()
+      for (const chapter of [first!, second!, third!]) {
+        const draft = fixture.chapters.createDraft(
+          chapter.id,
+          { content: `${chapter.title}正文。`, summary: `${chapter.title}摘要。` },
+          draftMeta
+        )
+        fixture.chapters.commit(chapter.id, draft.revision!.id)
+      }
+
+      const summaryFor = (id: string, order: number, title: string) => ({
+        chapterId: id,
+        chapterOrder: order,
+        chapterTitle: title,
+        content: `${title}摘要。`
+      })
+
+      // Default behavior is unchanged: the latest N active summaries.
+      expect(fixture.chapters.listRecentSummaries(2)).toEqual([
+        summaryFor(second!.id, 2, '第二章 无光之城'),
+        summaryFor(third!.id, 3, '第三章 守光会')
+      ])
+      // The bound keeps earlier chapters eligible when writing out of order.
+      expect(fixture.chapters.listRecentSummaries(2, 3)).toEqual([
+        summaryFor(first!.id, 1, '第一章 雨夜'),
+        summaryFor(second!.id, 2, '第二章 无光之城')
+      ])
+      expect(fixture.chapters.listRecentSummaries(1, 2)).toEqual([
+        summaryFor(first!.id, 1, '第一章 雨夜')
+      ])
+      expect(fixture.chapters.listRecentSummaries(3, 1)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('caps recent summaries to the latest canon chapters in narrative order', () => {
     const fixture = createMaterializedFixture()
     try {

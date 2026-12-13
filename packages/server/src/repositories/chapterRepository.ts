@@ -638,11 +638,25 @@ export class ChapterRepository {
   /**
    * Returns the latest active chapter summaries in narrative order. Only
    * `active` L1 chapter summaries qualify, so staged drafts from uncommitted
-   * chapters never leak into another chapter's generation context.
+   * chapters never leak into another chapter's generation context. An optional
+   * `beforeChapterOrder` bound applies before the limit, so canonizing chapters
+   * out of order cannot exhaust the window with later chapters and starve the
+   * earlier ones.
    */
-  listRecentSummaries(limit: number): RecentChapterSummary[] {
+  listRecentSummaries(
+    limit: number,
+    beforeChapterOrder?: number
+  ): RecentChapterSummary[] {
     if (limit <= 0) {
       return []
+    }
+    const conditions = [
+      eq(summaries.scope, 'chapter'),
+      eq(summaries.level, 1),
+      eq(summaries.status, 'active')
+    ]
+    if (beforeChapterOrder !== undefined) {
+      conditions.push(lt(chapters.order, beforeChapterOrder))
     }
     const rows = this.db
       .select({
@@ -653,13 +667,7 @@ export class ChapterRepository {
       })
       .from(summaries)
       .innerJoin(chapters, eq(chapters.id, summaries.targetId))
-      .where(
-        and(
-          eq(summaries.scope, 'chapter'),
-          eq(summaries.level, 1),
-          eq(summaries.status, 'active')
-        )
-      )
+      .where(and(...conditions))
       // Pick the most recent chapters first, then restore narrative order.
       .orderBy(desc(chapters.order))
       .limit(limit)

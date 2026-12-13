@@ -35,6 +35,8 @@ interface ContextFixtureOptions {
   longBible?: boolean
   emptySupplemental?: boolean
   blueprintStatus?: 'approved' | 'proposed' | 'missing'
+  /** Extra chapter plan items appended after the default three. */
+  extraChapters?: number
 }
 
 interface ContextFixture {
@@ -58,6 +60,44 @@ afterEach(() => {
 
 function makeDraft(options: ContextFixtureOptions): BlueprintDraft {
   const supplemental = options.emptySupplemental !== true
+  const planChapters: BlueprintDraft['plan'][number]['children'] = [
+    {
+      key: 'v1c1',
+      level: 'chapter',
+      title: '第一章 雨夜',
+      summary: '少年第一次听见影子说话。',
+      beats: ['雨夜相遇', '影子开口'],
+      children: []
+    },
+    {
+      key: 'v1c2',
+      level: 'chapter',
+      title: '第二章 无光之城',
+      summary: '少年跟随影子进入被抹去的城市。',
+      beats: ['踏入城门', '影子开口'],
+      children: []
+    },
+    {
+      key: 'v1c3',
+      level: 'chapter',
+      title: '第三章 守光会',
+      summary: '少年直面守光会的秘密。',
+      beats: ['会面', '真相'],
+      children: []
+    }
+  ]
+  for (let index = 0; index < (options.extraChapters ?? 0); index += 1) {
+    const chapterNumber = 4 + index
+    planChapters.push({
+      key: `v1c${chapterNumber}`,
+      level: 'chapter',
+      title: `第${chapterNumber}章 补章`,
+      summary: `补充章节 ${chapterNumber}。`,
+      beats: [],
+      children: []
+    })
+  }
+
   return {
     premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
     storyContract: {
@@ -122,32 +162,7 @@ function makeDraft(options: ContextFixtureOptions): BlueprintDraft {
         title: '第一卷 雨夜启程',
         summary: '少年发现自己能与影子对话。',
         beats: [],
-        children: [
-          {
-            key: 'v1c1',
-            level: 'chapter',
-            title: '第一章 雨夜',
-            summary: '少年第一次听见影子说话。',
-            beats: ['雨夜相遇', '影子开口'],
-            children: []
-          },
-          {
-            key: 'v1c2',
-            level: 'chapter',
-            title: '第二章 无光之城',
-            summary: '少年跟随影子进入被抹去的城市。',
-            beats: ['踏入城门', '影子开口'],
-            children: []
-          },
-          {
-            key: 'v1c3',
-            level: 'chapter',
-            title: '第三章 守光会',
-            summary: '少年直面守光会的秘密。',
-            beats: ['会面', '真相'],
-            children: []
-          }
-        ]
+        children: planChapters
       }
     ]
   }
@@ -458,6 +473,28 @@ describe('ChapterContextService.preview', () => {
     const preview = fixture.context.preview(fixture.chapterIds[0]!)
 
     expect(preview.sections.some((section) => section.id.startsWith('summary:'))).toBe(false)
+  })
+
+  it('bounds the summary window before filtering so later canon cannot starve earlier chapters', () => {
+    const fixture = createContextFixture({ extraChapters: 2 })
+    const [first, second, third, fourth, fifth] = fixture.chapterIds
+
+    // Commit three chapters after the target: a global "latest 3" window would
+    // return only these and drop the earlier first chapter.
+    for (const chapterId of [third!, fourth!, fifth!]) {
+      const draft = fixture.chapters.createDraft(
+        chapterId,
+        { content: `${chapterId} 正文。`, summary: `${chapterId} 摘要。` },
+        draftMeta
+      )
+      fixture.chapters.commit(chapterId, draft.revision!.id)
+    }
+
+    const preview = fixture.context.preview(second!)
+    const summarySections = preview.sections.filter((section) =>
+      section.id.startsWith('summary:')
+    )
+    expect(summarySections.map((section) => section.id)).toEqual([`summary:${first}`])
   })
 
   it('is read-only and never materializes chapters', () => {
