@@ -1093,7 +1093,8 @@ M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态
 - **候选**：`fact_candidates.kind` 区分 `fact`/`event`/`knowledge`/`foreshadow`，
   `payload_json` 保存对应类型的完整载荷，`confidence`/`source_quote` 提升为列。抽取后所有
   有效候选以 `pending` 写入；重新分析同一 revision 时旧 `pending` 行置 `rejected` 后再插入
-  新行，不会留下两批待定候选。M3 不写 `facts`/`events`/`knowledge`/`foreshadows`。
+  新行，不会留下两批待定候选。抽取/分析阶段不写 `facts`/`events`/`knowledge`/
+  `foreshadows`；这些账本行只在 Canon 定稿事务中按高置信度候选应用（见下文“定稿应用”）。
 - **L0 审阅运行**：每次分析写一条已完成的 `review_runs`（`layer='L0'`、`scope='chapter'`、
   `model=NULL`）及其 `review_issues`。M3 的阻断规则是：矛盾的世界事实、使用未习得能力、
   使用未持有物品、已死亡角色行动、时间区间倒置/事件超出本章时间、伏笔回收缺少埋设；

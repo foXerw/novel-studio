@@ -179,6 +179,10 @@ interface M3Flow {
   rowCount(table: CountableTable): number
   /** `fact_reveals."order"` values in insertion order. */
   factRevealOrders(): number[]
+  /** `foreshadow_links.kind` values in insertion order. */
+  foreshadowLinkKinds(): string[]
+  /** `review_issues.status` values in insertion order. */
+  reviewIssueStatuses(): string[]
   /** `audit_log.action` rows recorded for one chapter. */
   chapterAuditActions(chapterId: string): string[]
   /** Bounded poll until the persisted job reaches a terminal state. */
@@ -427,6 +431,16 @@ function createM3Flow(): M3Flow {
           )
           .all()
           .map((row) => row.sort_order),
+      foreshadowLinkKinds: () =>
+        db
+          .prepare<[], { kind: string }>('SELECT kind FROM foreshadow_links ORDER BY rowid')
+          .all()
+          .map((row) => row.kind),
+      reviewIssueStatuses: () =>
+        db
+          .prepare<[], { status: string }>('SELECT status FROM review_issues ORDER BY rowid')
+          .all()
+          .map((row) => row.status),
       chapterAuditActions: (chapterId) =>
         db
           .prepare<[string], { action: string }>(
@@ -565,6 +579,7 @@ describe('M3 consistency end-to-end flow with a fake provider', () => {
       expect(flow.rowCount('knowledge')).toBe(1)
       expect(flow.rowCount('foreshadows')).toBe(1)
       expect(flow.rowCount('foreshadow_links')).toBe(1)
+      expect(flow.foreshadowLinkKinds()).toEqual(['plant'])
 
       const committedCandidates = flow.consistency.listCandidates(chapter1.id, revisionId)
       expect(committedCandidates.map((row) => [row.kind, row.confidence, row.status])).toEqual([
@@ -756,6 +771,7 @@ describe('M3 consistency end-to-end flow with a fake provider', () => {
           .map((row) => [row.kind, row.confidence, row.status])
       ).toEqual([['fact', 0.95, 'pending']])
       expect(flow.rowCount('review_issues')).toBe(1)
+      expect(flow.reviewIssueStatuses()).toEqual(['open'])
     } finally {
       flow.dispose()
     }
