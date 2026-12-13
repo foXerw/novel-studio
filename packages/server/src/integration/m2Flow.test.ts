@@ -176,7 +176,7 @@ function createM2Flow(): M2Flow {
     const chapters = new ChapterRepository(db)
     const consistency = new ConsistencyRepository(db)
     const context = new ChapterContextService({ blueprint, chapters, consistency })
-    const chapterService = new ChapterService({ chapters, context })
+    const chapterService = new ChapterService({ chapters, consistency, context })
     const analysis = new ChapterAnalysisService({
       chapters,
       consistency,

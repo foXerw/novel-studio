@@ -541,8 +541,9 @@ export class ChapterRepository {
   /**
    * Commits one draft revision to canon in a single transaction. The revision
    * must be analysis-`ready` and have no open L0 blocker; the latest completed
-   * extraction run then applies its high-confidence candidates (facts/reveals,
-   * events, knowledge, foreshadows) and supplies the chapter's story time.
+   * extraction run then applies its high-confidence and author-accepted
+   * candidates (facts/reveals, events, knowledge, foreshadows) and supplies the
+   * chapter's story time.
    * The chapter's previous canon revision and active summary are superseded,
    * this revision and its staged summary are promoted, the project ledger is
    * bumped, and a `chapter`/`approve` audit row is recorded. A failing apply
@@ -889,10 +890,11 @@ export class ChapterRepository {
   }
 
   /**
-   * Applies the pending high-confidence candidates produced by one completed
-   * extraction run. Low-confidence candidates and unmatched mentions stay
-   * `pending`; accepted rows are resolved only after every apply succeeds, so
-   * a throw rolls the entire candidate batch back with the Canon transaction.
+   * Applies the candidates produced by one completed extraction run that are
+   * either high-confidence or were explicitly accepted by the author. Rejected
+   * rows are never applied, and low-confidence rows nobody accepted stay
+   * `pending`; resolved rows are written only after every apply succeeds, so a
+   * throw rolls the entire candidate batch back with the Canon transaction.
    */
   private applyCommitCandidates(
     tx: CommitTransaction,
@@ -908,11 +910,12 @@ export class ChapterRepository {
       .orderBy(sql`fact_candidates.rowid asc`)
       .all()
 
-    const acceptedIds: string[] = []
+    const appliedIds = new Set<string>()
     const foreshadowItems: { rowId: string; data: ExtractedForeshadow }[] = []
 
     for (const row of rows) {
-      if (row.status !== 'pending') {
+      // An author's rejection wins over confidence and is never applied.
+      if (row.status === 'rejected') {
         continue
       }
       let candidate: ExtractionCandidate
@@ -929,21 +932,22 @@ export class ChapterRepository {
       // The candidate row owns confidence; the payload value is only a fallback
       // for rows written outside `ConsistencyRepository.saveCandidates`.
       const confidence = row.confidence ?? candidate.data.confidence
-      if (!isHighConfidence(confidence)) {
+      // Explicit accept bypasses the 0.8 auto-accept threshold.
+      if (row.status !== 'accepted' && !isHighConfidence(confidence)) {
         continue
       }
       switch (candidate.kind) {
         case 'fact':
           this.applyFactCandidate(tx, chapter, revisionId, candidate.data, confidence, now)
-          acceptedIds.push(row.id)
+          appliedIds.add(row.id)
           break
         case 'event':
           this.applyEventCandidate(tx, chapter, revisionId, candidate.data, now)
-          acceptedIds.push(row.id)
+          appliedIds.add(row.id)
           break
         case 'knowledge':
           this.applyKnowledgeCandidate(tx, chapter, revisionId, candidate.data, confidence, now)
-          acceptedIds.push(row.id)
+          appliedIds.add(row.id)
           break
         case 'foreshadow':
           // Deferred: every plant must exist before a mention/payoff is matched,
@@ -958,7 +962,7 @@ export class ChapterRepository {
         continue
       }
       this.applyForeshadowPlant(tx, chapter, item.data, now)
-      acceptedIds.push(item.rowId)
+      appliedIds.add(item.rowId)
     }
 
     for (const item of foreshadowItems) {
@@ -974,7 +978,7 @@ export class ChapterRepository {
           continue
         }
         this.insertForeshadowLink(tx, match.id, chapter.id, 'mention', item.data.quote, now)
-        acceptedIds.push(item.rowId)
+        appliedIds.add(item.rowId)
         continue
       }
       const match = this.findOpenForeshadowByTitle(tx, item.data.title)
@@ -993,21 +997,34 @@ export class ChapterRepository {
         .where(eq(foreshadows.id, match.id))
         .run()
       this.insertForeshadowLink(tx, match.id, chapter.id, 'payoff', item.data.quote, now)
-      acceptedIds.push(item.rowId)
+      appliedIds.add(item.rowId)
     }
 
-    if (acceptedIds.length > 0) {
+    // Only pending rows transition here; an author-accepted row keeps the
+    // `resolved_at` recorded when it was accepted.
+    const newlyAcceptedIds = rows
+      .filter((row) => row.status === 'pending' && appliedIds.has(row.id))
+      .map((row) => row.id)
+    if (newlyAcceptedIds.length > 0) {
       tx.update(factCandidates)
         .set({ status: 'accepted', resolvedAt: now })
-        .where(and(inArray(factCandidates.id, acceptedIds), eq(factCandidates.status, 'pending')))
+        .where(
+          and(
+            inArray(factCandidates.id, newlyAcceptedIds),
+            eq(factCandidates.status, 'pending')
+          )
+        )
         .run()
     }
 
-    const accepted = new Set(acceptedIds)
     return {
       total: rows.length,
-      pending: rows.filter((row) => row.status === 'pending' && !accepted.has(row.id)).length,
-      accepted: acceptedIds.length,
+      pending: rows.filter((row) => row.status === 'pending' && !appliedIds.has(row.id)).length,
+      // Pre-accepted rows count even when the ledger apply skipped them (for
+      // example an unmatched mention); applied pendings become accepted.
+      accepted: rows.filter(
+        (row) => row.status === 'accepted' || appliedIds.has(row.id)
+      ).length,
       rejected: rows.filter((row) => row.status === 'rejected').length
     }
   }

@@ -1602,6 +1602,138 @@ describe('ChapterRepository.commit candidate application', () => {
     }
   })
 
+  it('applies accepted low-confidence candidates and never applies rejected ones', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const ids = candidateEntityIds(fixture)
+      const candidates: ExtractionCandidate[] = [
+        mixedConfidenceCandidates(ids)[0]!,
+        {
+          kind: 'fact',
+          data: {
+            subjectId: ids.city,
+            predicate: 'relation',
+            objectId: null,
+            value: '守夜人',
+            validFromTick: null,
+            validToTick: null,
+            timePrecision: 'unknown',
+            narrativeMode: 'reality',
+            truthStatus: 'true',
+            quote: '低置信事实被接受。',
+            confidence: 0.4
+          }
+        },
+        {
+          kind: 'event',
+          data: {
+            title: '被拒绝的高置信事件',
+            description: '作者拒绝的事件。',
+            participantIds: [],
+            locationId: null,
+            storyTick: null,
+            narrativeMode: 'reality',
+            truthStatus: 'true',
+            quote: '被拒绝的高置信事件。',
+            confidence: 0.9
+          }
+        },
+        {
+          kind: 'knowledge',
+          data: {
+            characterId: ids.hero,
+            targetType: 'entity',
+            targetId: ids.city,
+            propositionText: null,
+            learnedAtTick: 10,
+            status: 'knows',
+            quote: '低置信认知被接受。',
+            confidence: 0.6
+          }
+        },
+        {
+          kind: 'foreshadow',
+          data: {
+            action: 'plant',
+            title: '未决的低置信伏笔',
+            description: '仍待作者确认。',
+            relatedEntityIds: [],
+            dueByChapterOrder: null,
+            quote: '未决的低置信伏笔。',
+            confidence: 0.7
+          }
+        }
+      ]
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, { candidates })
+
+      // Resolve before Canon: one low-confidence fact and knowledge accepted,
+      // one high-confidence event rejected.
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      const views = consistency.listCandidates(fixture.chapterId)
+      const lowFact = views.find(
+        (view) => view.kind === 'fact' && view.confidence === 0.4
+      )!
+      const highEvent = views.find((view) => view.kind === 'event')!
+      const knowledge = views.find((view) => view.kind === 'knowledge')!
+      consistency.acceptCandidate(lowFact.id)
+      consistency.acceptCandidate(knowledge.id)
+      consistency.rejectCandidate(highEvent.id)
+
+      // Resolution itself never writes the ledger; only Canon commit applies.
+      expect(countTableRows(fixture.sqlite, 'facts')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'knowledge')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'events')).toBe(0)
+
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      const factRows = fixture.sqlite
+        .prepare<[], { confidence: number; status: string }>(
+          'SELECT confidence, status FROM facts ORDER BY confidence'
+        )
+        .all()
+      expect(factRows).toEqual([
+        { confidence: 0.4, status: 'active' },
+        { confidence: 0.92, status: 'active' }
+      ])
+      const knowledgeRows = fixture.sqlite
+        .prepare<[], { confidence: number; status: string }>(
+          'SELECT confidence, status FROM knowledge'
+        )
+        .all()
+      expect(knowledgeRows).toEqual([{ confidence: 0.6, status: 'knows' }])
+      expect(countTableRows(fixture.sqlite, 'events')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'foreshadows')).toBe(0)
+
+      const candidateRows = fixture.sqlite
+        .prepare<[], { kind: string; status: string; resolved_at: string | null }>(
+          'SELECT kind, status, resolved_at FROM fact_candidates ORDER BY rowid'
+        )
+        .all()
+      expect(candidateRows.map((row) => [row.kind, row.status])).toEqual([
+        ['fact', 'accepted'],
+        ['fact', 'accepted'],
+        ['event', 'rejected'],
+        ['knowledge', 'accepted'],
+        ['foreshadow', 'pending']
+      ])
+      expect(candidateRows[4]?.resolved_at).toBeNull()
+
+      const runRow = fixture.sqlite
+        .prepare<[], { stats_json: string | null }>(
+          'SELECT stats_json FROM extraction_runs ORDER BY rowid DESC LIMIT 1'
+        )
+        .get()
+      expect(JSON.parse(runRow!.stats_json!)).toMatchObject({
+        total: 5,
+        pending: 1,
+        accepted: 3,
+        rejected: 1
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('plants, mentions by normalized title, and leaves an unmatched mention pending', () => {
     const fixture = createDraftFixture({ analyze: false })
     try {

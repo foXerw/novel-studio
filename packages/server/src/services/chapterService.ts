@@ -1,6 +1,7 @@
 import {
   AppError,
   ChapterDraftSchema,
+  type CandidateView,
   type ChapterCommitInput,
   type ChapterContextPreview,
   type ChapterListItem,
@@ -10,12 +11,13 @@ import {
 import { CHAPTER_PROMPT_VERSION_ID, CHAPTER_SYSTEM, buildChapterPrompt } from '../ai/prompts'
 import { generateStructured } from '../ai/structured'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
-import type { ChapterRepository } from '../repositories'
+import type { ChapterRepository, ConsistencyRepository } from '../repositories'
 import type { ChapterContextService } from './chapterContext'
 
 /** Repository and context dependencies for `ChapterService`. */
 export interface ChapterServiceDeps {
   chapters: ChapterRepository
+  consistency: ConsistencyRepository
   context: ChapterContextService
 }
 
@@ -48,10 +50,12 @@ export interface ChapterGenerateDraftInput {
  */
 export class ChapterService {
   private readonly chapters: ChapterRepository
+  private readonly consistency: ConsistencyRepository
   private readonly context: ChapterContextService
 
   constructor(deps: ChapterServiceDeps) {
     this.chapters = deps.chapters
+    this.consistency = deps.consistency
     this.context = deps.context
   }
 
@@ -103,6 +107,21 @@ export class ChapterService {
 
   updateDraft(input: ChapterUpdateDraftInput): ChapterView {
     return this.chapters.updateDraft(input.chapterId, input.revisionId, input.content)
+  }
+
+  /** Current-revision extraction candidates, newest first. */
+  listCandidates(chapterId: string, revisionId?: string): CandidateView[] {
+    return this.consistency.listCandidates(chapterId, revisionId)
+  }
+
+  /** Accepts a current-draft candidate for application at Canon commit. */
+  acceptCandidate(candidateId: string): CandidateView {
+    return this.consistency.acceptCandidate(candidateId)
+  }
+
+  /** Rejects a current-draft candidate so commit never applies it. */
+  rejectCandidate(candidateId: string): CandidateView {
+    return this.consistency.rejectCandidate(candidateId)
   }
 
   commit(input: ChapterCommitInput): ChapterView {

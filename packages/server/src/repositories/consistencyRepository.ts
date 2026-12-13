@@ -6,6 +6,7 @@ import {
   nowIso,
   type AnalysisStatus,
   type CandidateStatus,
+  type CandidateView,
   type ChapterAnalysisView,
   type ChapterTime,
   type ExtractedEvent,
@@ -153,10 +154,17 @@ type AnalysisWriteTransaction = Parameters<
 >[0]
 
 function toCandidateRow(row: FactCandidateDbRow): CandidateRow {
-  const candidate = ExtractionCandidateSchema.parse({
-    kind: row.kind,
-    data: row.payloadJson
-  })
+  let candidate: ExtractionCandidate
+  try {
+    candidate = ExtractionCandidateSchema.parse({
+      kind: row.kind,
+      data: row.payloadJson
+    })
+  } catch {
+    // A corrupt payload is an author-facing recovery case, not an internal
+    // Zod crash: surface the same typed error Canon commit uses.
+    throw new AppError('INVALID_INPUT', '抽取候选数据损坏，请重新分析')
+  }
   const base: CandidateRowBase = {
     id: row.id,
     extractionRunId: row.extractionRunId,
@@ -180,6 +188,43 @@ function toCandidateRow(row: FactCandidateDbRow): CandidateRow {
   }
 }
 
+/**
+ * Effective confidence shown to the author: the wrapper column when present,
+ * otherwise the payload's own value. The DB CHECK already bounds the column,
+ * but the view contract also requires 0..1, so clamp defensively.
+ */
+function effectiveConfidence(wrapper: number | null, payload: number): number {
+  const value = wrapper ?? payload
+  return Math.min(1, Math.max(0, value))
+}
+
+/** Rebuilds the `{ kind, data }` union without widening the discriminated row. */
+function candidatePayload(row: CandidateRow): ExtractionCandidate {
+  switch (row.kind) {
+    case 'fact':
+      return { kind: 'fact', data: row.data }
+    case 'event':
+      return { kind: 'event', data: row.data }
+    case 'knowledge':
+      return { kind: 'knowledge', data: row.data }
+    case 'foreshadow':
+      return { kind: 'foreshadow', data: row.data }
+  }
+}
+
+/** Maps a parsed candidate row onto the renderer-facing review view. */
+function toCandidateView(row: CandidateRow): CandidateView {
+  return {
+    id: row.id,
+    kind: row.kind,
+    payload: candidatePayload(row),
+    confidence: effectiveConfidence(row.confidence, row.data.confidence),
+    sourceQuote: row.sourceQuote,
+    status: row.status,
+    createdAt: row.createdAt
+  }
+}
+
 /** Maps a persisted review issue onto the L0 issue contract. */
 function toL0Issue(row: StoredL0IssueRow): L0Issue {
   return {
@@ -199,9 +244,10 @@ function toL0Issue(row: StoredL0IssueRow): L0Issue {
  * M3 consistency persistence: extraction runs, draft candidates, per-revision
  * analysis status, L0 review runs/issues, and the chapter-N state slice.
  *
- * Drafts are not Canon here: candidates are stored as `pending` and this
- * repository never writes `facts`/`events`/`knowledge`/`foreshadows`. Canon
- * commit owns ledger application.
+ * Drafts are not Canon here: candidates start as `pending`, resolution only
+ * flips their status, and this repository never writes
+ * `facts`/`events`/`knowledge`/`foreshadows`. Canon commit owns ledger
+ * application.
  */
 export class ConsistencyRepository {
   private readonly db: BetterSQLite3Database
@@ -516,20 +562,153 @@ export class ConsistencyRepository {
     return this.openL0Issues(chapterId, revisionId, true)
   }
 
-  /** Every stored candidate for the revision (all statuses), oldest first. */
-  listCandidates(chapterId: string, revisionId: string): CandidateRow[] {
+  /**
+   * Every candidate (pending, accepted, rejected) for the chapter's current
+   * revision, newest first. The current revision is the canon revision once
+   * committed, otherwise the latest draft revision; a supplied `revisionId`
+   * must match it. Resolution itself is draft-only and enforced by
+   * `acceptCandidate`/`rejectCandidate`.
+   */
+  listCandidates(chapterId: string, revisionId?: string): CandidateView[] {
+    const chapter = this.db
+      .select({ canonRevisionId: chapters.canonRevisionId })
+      .from(chapters)
+      .where(eq(chapters.id, chapterId))
+      .get()
+    if (chapter === undefined) {
+      throw new AppError('NOT_FOUND', '章节不存在')
+    }
+
+    const current = this.currentRevision(chapterId, chapter.canonRevisionId)
+    if (revisionId !== undefined && (current === undefined || current.id !== revisionId)) {
+      const requested = this.db
+        .select({ chapterId: chapterRevisions.chapterId })
+        .from(chapterRevisions)
+        .where(eq(chapterRevisions.id, revisionId))
+        .get()
+      if (requested === undefined) {
+        throw new AppError('NOT_FOUND', '版本不存在')
+      }
+      if (requested.chapterId !== chapterId) {
+        throw new AppError('INVALID_INPUT', '版本不属于该章节')
+      }
+      throw new AppError('INVALID_INPUT', '只能查看当前版本的候选')
+    }
+    if (current === undefined) {
+      return []
+    }
+
     return this.db
       .select()
       .from(factCandidates)
       .where(
-        and(
-          eq(factCandidates.chapterId, chapterId),
-          eq(factCandidates.revisionId, revisionId)
-        )
+        and(eq(factCandidates.chapterId, chapterId), eq(factCandidates.revisionId, current.id))
       )
-      .orderBy(sql`rowid asc`)
+      // Newest batch first; rows written in one batch share `created_at`, so
+      // insertion order is reversed as the deterministic tie-break.
+      .orderBy(desc(factCandidates.createdAt), sql`fact_candidates.rowid desc`)
       .all()
       .map(toCandidateRow)
+      .map(toCandidateView)
+  }
+
+  /**
+   * Accepts one candidate so Canon commit applies it even below the 0.8
+   * auto-accept threshold. Only candidates of the chapter's current draft
+   * revision may be resolved; a canon candidate is deferred to M5. Repeating
+   * the same resolution is idempotent, but flipping an already resolved
+   * candidate is rejected.
+   */
+  acceptCandidate(candidateId: string): CandidateView {
+    return this.resolveCandidate(candidateId, 'accepted')
+  }
+
+  /** Rejects one current-draft candidate; commit never applies it. */
+  rejectCandidate(candidateId: string): CandidateView {
+    return this.resolveCandidate(candidateId, 'rejected')
+  }
+
+  /** Shared accept/reject path: draft/current-revision gate, then status write. */
+  private resolveCandidate(
+    candidateId: string,
+    status: 'accepted' | 'rejected'
+  ): CandidateView {
+    return this.db.transaction((tx) => {
+      const row = tx
+        .select()
+        .from(factCandidates)
+        .where(eq(factCandidates.id, candidateId))
+        .get()
+      if (row === undefined) {
+        throw new AppError('NOT_FOUND', '候选不存在')
+      }
+
+      const chapter = tx
+        .select({ status: chapters.status })
+        .from(chapters)
+        .where(eq(chapters.id, row.chapterId))
+        .get()
+      if (chapter === undefined) {
+        throw new AppError('NOT_FOUND', '章节不存在')
+      }
+      if (chapter.status === 'canon') {
+        throw new AppError('INVALID_INPUT', '已定稿章节的候选请在 M5 修正中处理')
+      }
+
+      const revision = tx
+        .select({ status: chapterRevisions.status })
+        .from(chapterRevisions)
+        .where(eq(chapterRevisions.id, row.revisionId))
+        .get()
+      if (revision === undefined) {
+        throw new AppError('NOT_FOUND', '版本不存在')
+      }
+      if (revision.status !== 'draft') {
+        throw new AppError('INVALID_INPUT', '已定稿章节的候选请在 M5 修正中处理')
+      }
+
+      // Re-analysis creates a new draft revision; candidates from an older
+      // draft must not be resolved because commit only applies the current one.
+      const currentDraft = tx
+        .select({ id: chapterRevisions.id })
+        .from(chapterRevisions)
+        .where(
+          and(
+            eq(chapterRevisions.chapterId, row.chapterId),
+            eq(chapterRevisions.status, 'draft')
+          )
+        )
+        .orderBy(desc(chapterRevisions.revisionNo))
+        .limit(1)
+        .get()
+      if (currentDraft === undefined || currentDraft.id !== row.revisionId) {
+        throw new AppError('INVALID_INPUT', '只能处理当前草稿版本的候选')
+      }
+
+      // Validate the payload before any write so a corrupt row stays pending.
+      const candidate = toCandidateRow(row)
+      if (row.status === status) {
+        return toCandidateView(candidate)
+      }
+      if (row.status !== 'pending') {
+        throw new AppError('INVALID_INPUT', '候选已处理，无法更改')
+      }
+
+      const now = nowIso()
+      tx.update(factCandidates)
+        .set({ status, resolvedAt: now })
+        .where(and(eq(factCandidates.id, candidateId), eq(factCandidates.status, 'pending')))
+        .run()
+      const updated = tx
+        .select()
+        .from(factCandidates)
+        .where(eq(factCandidates.id, candidateId))
+        .get()
+      if (updated === undefined) {
+        throw new AppError('NOT_FOUND', '候选不存在')
+      }
+      return toCandidateView(toCandidateRow(updated))
+    })
   }
 
   /**

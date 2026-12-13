@@ -8,7 +8,8 @@ import {
   newId,
   nowIso,
   type BlueprintDraft,
-  type ChapterContextPreview
+  type ChapterContextPreview,
+  type ExtractionCandidate
 } from '@novel-studio/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -184,6 +185,7 @@ interface ServiceFixture {
   sqlite: SqliteDatabase
   blueprint: BlueprintRepository
   chapters: ChapterRepository
+  consistency: ConsistencyRepository
   context: ChapterContextService
   service: ChapterService
   /** Materialized chapter ids in narrative order. */
@@ -272,12 +274,13 @@ function createServiceFixture(options: ServiceFixtureOptions = {}): ServiceFixtu
 
     const consistency = new ConsistencyRepository(sqlite)
     const context = new ChapterContextService({ blueprint, chapters, consistency })
-    const service = new ChapterService({ chapters, context })
+    const service = new ChapterService({ chapters, consistency, context })
     const fixture: ServiceFixture = {
       dir,
       sqlite,
       blueprint,
       chapters,
+      consistency,
       context,
       service,
       chapterIds,
@@ -587,5 +590,97 @@ describe('ChapterService', () => {
       status: 'canon'
     })
     expect(committed.summary).toBe('待定稿摘要。')
+  })
+})
+
+describe('ChapterService candidate resolution', () => {
+  function draftFactCandidate(): ExtractionCandidate {
+    return {
+      kind: 'fact',
+      data: {
+        subjectId: 'entity-hero',
+        predicate: 'has_ability',
+        objectId: null,
+        value: '影语',
+        validFromTick: null,
+        validToTick: null,
+        timePrecision: 'unknown',
+        narrativeMode: 'reality',
+        truthStatus: 'true',
+        quote: '他听见影子低语。',
+        confidence: 0.5
+      }
+    }
+  }
+
+  function seedCandidate(
+    fixture: ServiceFixture,
+    chapterId: string,
+    revisionId: string
+  ): void {
+    const runId = fixture.consistency.startExtractionRun({
+      chapterId,
+      revisionId,
+      model: null,
+      promptVersionId: null
+    })
+    fixture.consistency.saveCandidates(runId, chapterId, revisionId, [draftFactCandidate()])
+  }
+
+  it('delegates listing, accepting, and rejecting current draft candidates', () => {
+    const fixture = createServiceFixture()
+    const chapterId = fixture.chapterIds[0]!
+    const created = fixture.chapters.createDraft(
+      chapterId,
+      { content: '待确认草稿。', summary: '待确认摘要。' },
+      draftMeta
+    )
+    const revisionId = created.revision!.id
+    seedCandidate(fixture, chapterId, revisionId)
+
+    const listed = fixture.service.listCandidates(chapterId)
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({
+      kind: 'fact',
+      status: 'pending',
+      confidence: 0.5,
+      payload: { kind: 'fact' }
+    })
+
+    const accepted = fixture.service.acceptCandidate(listed[0]!.id)
+    expect(accepted.status).toBe('accepted')
+
+    seedCandidate(fixture, chapterId, revisionId)
+    const repending = fixture.service.listCandidates(chapterId).find(
+      (view) => view.status === 'pending'
+    )!
+    const rejected = fixture.service.rejectCandidate(repending.id)
+    expect(rejected.status).toBe('rejected')
+    expect(fixture.service.listCandidates(chapterId).map((view) => view.status)).toEqual([
+      'rejected',
+      'accepted'
+    ])
+  })
+
+  it('surfaces the M5 typed error when resolving canon candidates', () => {
+    const fixture = createServiceFixture()
+    const chapterId = fixture.commitFirstChapter()
+    const revisionId = fixture.chapters.get(chapterId).revision!.id
+    seedCandidate(fixture, chapterId, revisionId)
+
+    const candidateId = fixture.service.listCandidates(chapterId)[0]!.id
+    for (const action of [
+      () => fixture.service.acceptCandidate(candidateId),
+      () => fixture.service.rejectCandidate(candidateId)
+    ]) {
+      try {
+        action()
+        throw new Error('预期抛出 AppError，但没有抛出')
+      } catch (error) {
+        expect(error).toBeInstanceOf(AppError)
+        expect((error as AppError).code).toBe('INVALID_INPUT')
+        expect((error as AppError).message).toBe('已定稿章节的候选请在 M5 修正中处理')
+      }
+    }
   })
 })

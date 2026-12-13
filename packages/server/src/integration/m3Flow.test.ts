@@ -385,7 +385,7 @@ function createM3Flow(): M3Flow {
     const chapters = new ChapterRepository(db)
     const consistency = new ConsistencyRepository(db)
     const context = new ChapterContextService({ blueprint, chapters, consistency })
-    const chapterService = new ChapterService({ chapters, context })
+    const chapterService = new ChapterService({ chapters, consistency, context })
     const analysis = new ChapterAnalysisService({
       chapters,
       consistency,
@@ -518,14 +518,16 @@ describe('M3 consistency end-to-end flow with a fake provider', () => {
       expect(flow.rowCount('review_runs')).toBe(1)
       expect(flow.rowCount('review_issues')).toBe(0)
 
+      // Candidate views are newest first; one analysis batch shares a
+      // timestamp, so the extraction order is reversed.
       const pendingCandidates = flow.consistency.listCandidates(chapter1.id, revisionId)
       expect(pendingCandidates.map((row) => [row.kind, row.confidence, row.status])).toEqual([
-        ['fact', 0.95, 'pending'],
-        ['fact', 0.5, 'pending'],
-        ['fact', 0.9, 'pending'],
-        ['event', 0.9, 'pending'],
+        ['foreshadow', 0.9, 'pending'],
         ['knowledge', 0.9, 'pending'],
-        ['foreshadow', 0.9, 'pending']
+        ['event', 0.9, 'pending'],
+        ['fact', 0.9, 'pending'],
+        ['fact', 0.5, 'pending'],
+        ['fact', 0.95, 'pending']
       ])
 
       // Nothing entered the ledger or the state slice before Canon commit.
@@ -586,14 +588,14 @@ describe('M3 consistency end-to-end flow with a fake provider', () => {
 
       const committedCandidates = flow.consistency.listCandidates(chapter1.id, revisionId)
       expect(committedCandidates.map((row) => [row.kind, row.confidence, row.status])).toEqual([
-        ['fact', 0.95, 'accepted'],
-        ['fact', 0.5, 'pending'],
-        ['fact', 0.9, 'accepted'],
-        ['event', 0.9, 'accepted'],
+        ['foreshadow', 0.9, 'accepted'],
         ['knowledge', 0.9, 'accepted'],
-        ['foreshadow', 0.9, 'accepted']
+        ['event', 0.9, 'accepted'],
+        ['fact', 0.9, 'accepted'],
+        ['fact', 0.5, 'pending'],
+        ['fact', 0.95, 'accepted']
       ])
-      expect(committedCandidates[1]!.resolvedAt).toBeNull()
+      expect(committedCandidates[4]!.status).toBe('pending')
       expect(flow.consistency.getAnalysis(chapter1.id)).toMatchObject({
         status: 'ready',
         candidates: { total: 6, pending: 1, accepted: 5, rejected: 0 }

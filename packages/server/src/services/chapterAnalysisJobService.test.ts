@@ -292,6 +292,7 @@ function createFixture(): AnalysisJobFixture {
   })
   const chapterService = new ChapterService({
     chapters,
+    consistency,
     context: new ChapterContextService({ blueprint: blueprints, chapters, consistency })
   })
   const runner = new JobRunner(projectSqlite)

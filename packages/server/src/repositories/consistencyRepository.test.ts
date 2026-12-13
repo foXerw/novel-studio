@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  AppError,
+  CandidateViewSchema,
   newId,
   nowIso,
   type ExtractionCandidate,
@@ -202,6 +204,49 @@ function factCandidate(subjectId: string): ExtractionCandidate {
   }
 }
 
+function eventCandidate(confidence = 0.81): ExtractionCandidate {
+  return {
+    kind: 'event',
+    data: {
+      title: '雨夜相遇',
+      description: '林昼在雨夜听见影子开口。',
+      participantIds: ['entity-hero'],
+      locationId: null,
+      storyTick: 10,
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '雨夜里，影子第一次开口。',
+      confidence
+    }
+  }
+}
+
+function knowledgeCandidate(confidence = 0.86): ExtractionCandidate {
+  return {
+    kind: 'knowledge',
+    data: {
+      characterId: 'entity-hero',
+      targetType: 'entity',
+      targetId: 'entity-city',
+      propositionText: null,
+      learnedAtTick: 10,
+      status: 'knows',
+      quote: '他想起了无光之城。',
+      confidence
+    }
+  }
+}
+
+function captureAppError(action: () => unknown): AppError {
+  try {
+    action()
+  } catch (error) {
+    expect(error).toBeInstanceOf(AppError)
+    return error as AppError
+  }
+  throw new Error('预期抛出 AppError，但没有抛出')
+}
+
 function blockerIssue(overrides: Partial<L0Issue> = {}): L0Issue {
   return {
     severity: 'blocker',
@@ -309,11 +354,19 @@ describe('ConsistencyRepository extraction runs and candidates', () => {
         '断剑插在雨中。'
       ])
 
+      // The view lists the newest candidate first; one analysis batch shares a
+      // timestamp, so insertion order is reversed.
       const listed = fixture.repo.listCandidates('chapter-1', 'revision-1')
       expect(listed).toHaveLength(4)
-      expect(listed.map((row) => row.kind)).toEqual(['fact', 'event', 'knowledge', 'foreshadow'])
-      expect(listed[0].data).toEqual(candidates[0].data)
-      expect(listed[1].data).toEqual(candidates[1].data)
+      expect(listed.map((view) => view.kind)).toEqual([
+        'foreshadow',
+        'knowledge',
+        'event',
+        'fact'
+      ])
+      expect(listed[3].payload.data).toEqual(candidates[0].data)
+      expect(listed[2].payload.data).toEqual(candidates[1].data)
+      expect(listed.every((view) => CandidateViewSchema.safeParse(view).success)).toBe(true)
 
       for (const table of ['facts', 'events', 'knowledge', 'foreshadows', 'foreshadow_links']) {
         expect(countRows(fixture.sqlite, table)).toBe(0)
@@ -1114,6 +1167,318 @@ describe('ConsistencyRepository.completeAnalysis', () => {
           .prepare<[], { status: string }>('SELECT status FROM extraction_runs')
           .get()
       ).toEqual({ status: 'error' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ConsistencyRepository candidate views and resolution', () => {
+  it('lists the current revision candidates newest first with parsed payloads', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertEntity(fixture.sqlite, 'entity-city')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const firstRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(firstRun, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero'),
+        eventCandidate()
+      ])
+
+      const secondRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(secondRun, 'chapter-1', 'revision-1', [knowledgeCandidate()])
+
+      const views = fixture.repo.listCandidates('chapter-1')
+      expect(views.map((view) => [view.kind, view.status])).toEqual([
+        ['knowledge', 'pending'],
+        ['event', 'rejected'],
+        ['fact', 'rejected']
+      ])
+      expect(views[0]).toMatchObject({
+        kind: 'knowledge',
+        payload: {
+          kind: 'knowledge',
+          data: {
+            characterId: 'entity-hero',
+            targetId: 'entity-city',
+            quote: '他想起了无光之城。'
+          }
+        },
+        confidence: 0.86,
+        sourceQuote: '他想起了无光之城。',
+        status: 'pending'
+      })
+      expect(views[0]?.id).toEqual(expect.any(String))
+      expect(views[0]?.createdAt).toEqual(expect.any(String))
+      expect(views.every((view) => CandidateViewSchema.safeParse(view).success)).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('falls back to the payload confidence when the wrapper column is null', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+
+      fixture.sqlite.prepare('UPDATE fact_candidates SET confidence = NULL').run()
+      expect(fixture.repo.listCandidates('chapter-1')[0]?.confidence).toBe(0.92)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('scopes the list to the current revision and validates a supplied revision', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertChapter(fixture.sqlite, 'chapter-2', 2)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-2', 'chapter-1', 2)
+      insertRevision(fixture.sqlite, 'revision-3', 'chapter-2', 1)
+
+      const firstRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(firstRun, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+      const currentRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-2',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(currentRun, 'chapter-1', 'revision-2', [eventCandidate()])
+      const foreignRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-2',
+        revisionId: 'revision-3',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(foreignRun, 'chapter-2', 'revision-3', [knowledgeCandidate()])
+
+      expect(fixture.repo.listCandidates('chapter-1').map((view) => view.kind)).toEqual(['event'])
+      expect(
+        fixture.repo.listCandidates('chapter-1', 'revision-2').map((view) => view.kind)
+      ).toEqual(['event'])
+
+      const stale = captureAppError(() =>
+        fixture.repo.listCandidates('chapter-1', 'revision-1')
+      )
+      expect(stale.code).toBe('INVALID_INPUT')
+      expect(stale.message).toBe('只能查看当前版本的候选')
+
+      const foreign = captureAppError(() =>
+        fixture.repo.listCandidates('chapter-1', 'revision-3')
+      )
+      expect(foreign.code).toBe('INVALID_INPUT')
+      expect(foreign.message).toBe('版本不属于该章节')
+
+      const missingChapter = captureAppError(() => fixture.repo.listCandidates('missing'))
+      expect(missingChapter.code).toBe('NOT_FOUND')
+      expect(missingChapter.message).toBe('章节不存在')
+
+      const missingRevision = captureAppError(() =>
+        fixture.repo.listCandidates('chapter-1', 'missing-revision')
+      )
+      expect(missingRevision.code).toBe('NOT_FOUND')
+      expect(missingRevision.message).toBe('版本不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('lists canon revision candidates but rejects resolving them until M5', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1', 1, 'canon')
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE chapters SET status = 'canon', canon_revision_id = ? WHERE id = 'chapter-1'"
+        )
+        .run('revision-1')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+
+      const views = fixture.repo.listCandidates('chapter-1')
+      expect(views).toHaveLength(1)
+
+      for (const action of [
+        () => fixture.repo.acceptCandidate(views[0]!.id),
+        () => fixture.repo.rejectCandidate(views[0]!.id)
+      ]) {
+        const error = captureAppError(action)
+        expect(error.code).toBe('INVALID_INPUT')
+        expect(error.message).toBe('已定稿章节的候选请在 M5 修正中处理')
+      }
+      expect(fixture.repo.listCandidates('chapter-1')[0]?.status).toBe('pending')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('accepts and rejects pending candidates idempotently and blocks status flips', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero'),
+        factCandidate('entity-hero'),
+        factCandidate('entity-hero')
+      ])
+      const views = fixture.repo.listCandidates('chapter-1')
+      const [first, second] = views
+
+      const accepted = fixture.repo.acceptCandidate(first!.id)
+      expect(accepted).toMatchObject({ id: first!.id, status: 'accepted' })
+      expect(CandidateViewSchema.safeParse(accepted).success).toBe(true)
+      const acceptedResolvedAt = fixture.sqlite
+        .prepare<[string], { resolved_at: string | null }>(
+          'SELECT resolved_at FROM fact_candidates WHERE id = ?'
+        )
+        .get(first!.id)?.resolved_at
+      expect(acceptedResolvedAt).not.toBeNull()
+
+      // Repeating the same resolution is a no-op.
+      const acceptedAgain = fixture.repo.acceptCandidate(first!.id)
+      expect(acceptedAgain.status).toBe('accepted')
+      expect(
+        fixture.sqlite
+          .prepare<[string], { resolved_at: string | null }>(
+            'SELECT resolved_at FROM fact_candidates WHERE id = ?'
+          )
+          .get(first!.id)?.resolved_at
+      ).toBe(acceptedResolvedAt)
+
+      const rejected = fixture.repo.rejectCandidate(second!.id)
+      expect(rejected).toMatchObject({ id: second!.id, status: 'rejected' })
+      expect(fixture.repo.rejectCandidate(second!.id).status).toBe('rejected')
+
+      const flip = captureAppError(() => fixture.repo.acceptCandidate(second!.id))
+      expect(flip.code).toBe('INVALID_INPUT')
+      expect(flip.message).toBe('候选已处理，无法更改')
+
+      const missing = captureAppError(() => fixture.repo.acceptCandidate('missing-candidate'))
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('候选不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects resolving a candidate from an older draft revision', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-2', 'chapter-1', 2)
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+      const candidateId = fixture.sqlite
+        .prepare<[], { id: string }>('SELECT id FROM fact_candidates')
+        .get()!.id
+
+      const error = captureAppError(() => fixture.repo.acceptCandidate(candidateId))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('只能处理当前草稿版本的候选')
+      expect(
+        fixture.sqlite
+          .prepare<[], { status: string }>('SELECT status FROM fact_candidates')
+          .get()
+      ).toEqual({ status: 'pending' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('surfaces corrupt payloads as typed errors instead of ZodError', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+      fixture.sqlite
+        .prepare<[string]>('UPDATE fact_candidates SET payload_json = ?')
+        .run(JSON.stringify({ subjectId: 42 }))
+
+      const listError = captureAppError(() => fixture.repo.listCandidates('chapter-1'))
+      expect(listError.code).toBe('INVALID_INPUT')
+      expect(listError.message).toBe('抽取候选数据损坏，请重新分析')
+
+      const candidateId = fixture.sqlite
+        .prepare<[], { id: string }>('SELECT id FROM fact_candidates')
+        .get()!.id
+      const acceptError = captureAppError(() => fixture.repo.acceptCandidate(candidateId))
+      expect(acceptError.code).toBe('INVALID_INPUT')
+      expect(acceptError.message).toBe('抽取候选数据损坏，请重新分析')
+      expect(
+        fixture.sqlite
+          .prepare<[], { status: string }>('SELECT status FROM fact_candidates')
+          .get()
+      ).toEqual({ status: 'pending' })
     } finally {
       dispose(fixture)
     }
