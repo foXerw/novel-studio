@@ -6,7 +6,7 @@ import { makeProject, mockApi } from './test/mockApi'
 const EMPTY_COPY = '你脑子里那个故事，可以从一句话开始'
 
 describe('App', () => {
-  it('navigates between the library and the new/settings placeholders', async () => {
+  it('navigates between the library, new-story placeholder, and AI settings', async () => {
     render(<App api={mockApi()} />)
 
     expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument()
@@ -18,7 +18,11 @@ describe('App', () => {
     expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
-    expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'AI 服务' })).toBeInTheDocument()
+    expect(await screen.findByText('先配置 AI')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '返回书库' }))
+    expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument()
   })
 
   it('opens a project through the API and shows the blueprint placeholder', async () => {

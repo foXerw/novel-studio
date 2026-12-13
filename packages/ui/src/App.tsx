@@ -8,24 +8,23 @@ import { Topbar } from './components/Topbar'
 import type { UiApi } from './lib/api'
 import { errorMessage } from './lib/errors'
 import { LibraryPage } from './pages/LibraryPage'
+import { SettingsPage } from './pages/SettingsPage'
 
 export type AppView = 'library' | 'new' | 'settings' | 'blueprint'
 
-const PLACEHOLDERS: Record<Exclude<AppView, 'library'>, { title: string; description: string }> =
-  {
-    new: {
-      title: '新建故事',
-      description: '创作向导将在这里展开：从一句话开始，确认 AI 的理解，再选择一个方向。'
-    },
-    settings: {
-      title: '设置',
-      description: 'AI 服务、预算与偏好设置将在这里配置。'
-    },
-    blueprint: {
-      title: '蓝图纸',
-      description: '项目已打开，蓝图纸审阅将在这里显示。'
-    }
+const PLACEHOLDERS: Record<
+  Exclude<AppView, 'library' | 'settings'>,
+  { title: string; description: string }
+> = {
+  new: {
+    title: '新建故事',
+    description: '创作向导将在这里展开：从一句话开始，确认 AI 的理解，再选择一个方向。'
+  },
+  blueprint: {
+    title: '蓝图纸',
+    description: '项目已打开，蓝图纸审阅将在这里显示。'
   }
+}
 
 const BLUEPRINT_RAIL_ITEMS: RailItem[] = [{ id: 'blueprint', label: '蓝图纸', active: true }]
 
@@ -74,6 +73,15 @@ export function App({ api }: { api: UiApi }) {
           }}
           onSettings={() => navigate('settings')}
         />
+      </>
+    )
+  }
+
+  if (view === 'settings') {
+    return (
+      <>
+        {bannerNode}
+        <SettingsPage api={api} onBack={() => navigate('library')} />
       </>
     )
   }
