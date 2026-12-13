@@ -472,9 +472,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 28 contracted channels', () => {
+  it('registers exactly the 30 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(28)
+    expect(channels).toHaveLength(30)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -592,6 +592,12 @@ describe('createIpcHandlers', () => {
       NO_ACTIVE_PROJECT
     )
     expect(await fixture.handlers[IpcChannels.chaptersGet]({ chapterId: 'p1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'p1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'p1' })).toEqual(
       NO_ACTIVE_PROJECT
     )
   })
@@ -789,6 +795,179 @@ describe('createIpcHandlers', () => {
       ok: false,
       error: { code: 'NOT_FOUND', message: '章节不存在' }
     })
+  })
+
+  it('returns null analysis before a chapter has a revision', async () => {
+    fixture.seedChapter('p1')
+
+    expect(await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'p1' })).toEqual({
+      ok: true,
+      data: null
+    })
+    // An unknown chapter also has no analysis rather than a NOT_FOUND error.
+    expect(await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'missing' })).toEqual({
+      ok: true,
+      data: null
+    })
+    expect(await fixture.handlers[IpcChannels.chaptersAnalysis]({})).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: '' })).toEqual(
+      INVALID_INPUT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'p1', extra: true })
+    ).toEqual(INVALID_INPUT)
+  })
+
+  it('returns the analysis view for the current revision', async () => {
+    fixture.seedChapter('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    const created = chapterRepo.createDraft(
+      'p1',
+      { content: '初稿正文。', summary: '初稿摘要。' },
+      DRAFT_META
+    )
+    const revisionId = created.revision!.id
+
+    const fresh = await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'p1' })
+    expect(fresh).toEqual({
+      ok: true,
+      data: {
+        chapterId: 'p1',
+        revisionId,
+        status: 'none',
+        extractionRunId: null,
+        candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 },
+        issues: [],
+        chapterTime: null
+      }
+    })
+
+    markAnalysisReady(fixture.activeDb, 'p1', revisionId)
+    const ready = await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'p1' })
+    expect(ready).toMatchObject({
+      ok: true,
+      data: {
+        chapterId: 'p1',
+        revisionId,
+        status: 'ready',
+        extractionRunId: expect.any(String)
+      }
+    })
+  })
+
+  it('starts an analysis job and reports the resulting analysis view', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue(
+      {
+        facts: [],
+        events: [],
+        knowledge: [],
+        foreshadows: [],
+        chapterTime: { label: null, startTick: null, endTick: null }
+      },
+      { inputTokens: 25, outputTokens: 5 }
+    )
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+    fixture.seedChapter('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    const created = chapterRepo.createDraft(
+      'p1',
+      { content: '初稿正文。', summary: '初稿摘要。' },
+      DRAFT_META
+    )
+    const revisionId = created.revision!.id
+
+    const started = await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'p1' })
+    if (!started.ok) {
+      throw new Error(`expected analysis to start: ${JSON.stringify(started.error)}`)
+    }
+    const job = started.data as JobRecord
+    expect(job).toMatchObject({ type: 'extraction', status: 'queued' })
+    // The job input carries only chapter/revision ids: no AI provider or key
+    // material can cross the IPC boundary.
+    expect(JSON.parse(job.inputJson ?? 'null')).toEqual({ chapterId: 'p1', revisionId })
+    expect(JSON.stringify(started)).not.toContain('sk-')
+    expect(rawJobTarget(fixture.activeDb, job.id)).toEqual({
+      target_type: 'chapter',
+      target_id: 'p1'
+    })
+
+    const done = await waitForJob(fixture.jobRepo, job.id, 'done')
+    expect(JSON.parse(done.outputJson ?? 'null')).toEqual({ chapterId: 'p1', revisionId })
+
+    const analysis = await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'p1' })
+    expect(analysis).toMatchObject({
+      ok: true,
+      data: {
+        chapterId: 'p1',
+        revisionId,
+        status: 'ready',
+        candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 }
+      }
+    })
+    expect(fixture.usage.list(fixture.project.id)).toContainEqual(
+      expect.objectContaining({
+        projectId: fixture.project.id,
+        feature: 'extraction',
+        providerId: 'stub-provider',
+        model: 'stub-model',
+        inputTokens: 25
+      })
+    )
+  })
+
+  it('validates analysis job inputs and rejects a non-current revision', async () => {
+    fixture.seedChapter('p1')
+
+    expect(await fixture.handlers[IpcChannels.chaptersAnalyze]({})).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: '' })).toEqual(
+      INVALID_INPUT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'p1', revisionId: '' })
+    ).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'p1', extra: true })
+    ).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'p1' })).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '版本不存在' }
+    })
+    expect(await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'missing' })).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '章节不存在' }
+    })
+
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    chapterRepo.createDraft('p1', { content: '初稿正文。', summary: '初稿摘要。' }, DRAFT_META)
+    expect(
+      await fixture.handlers[IpcChannels.chaptersAnalyze]({
+        chapterId: 'p1',
+        revisionId: 'other-revision'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能分析当前草稿版本' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+  })
+
+  it('rejects analyzing a canon chapter through IPC', async () => {
+    fixture.seedChapter('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    const draft = chapterRepo.createDraft(
+      'p1',
+      { content: '初稿正文。', summary: '初稿摘要。' },
+      DRAFT_META
+    )
+    markAnalysisReady(fixture.activeDb, 'p1', draft.revision!.id)
+    chapterRepo.commit('p1', draft.revision!.id)
+
+    expect(await fixture.handlers[IpcChannels.chaptersAnalyze]({ chapterId: 'p1' })).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '已定稿章节不能分析' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(0)
   })
 
   it('returns a context preview with the trimmed instruction', async () => {

@@ -33,6 +33,8 @@ const EXPECTED_CHANNELS = [
   'chapters:generate',
   'chapters:updateDraft',
   'chapters:commit',
+  'chapters:analysis',
+  'chapters:analyze',
   'jobs:get',
   'jobs:cancel'
 ] as const
@@ -54,9 +56,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 28-channel contract', () => {
-    expect(values).toHaveLength(28)
-    expect(EXPECTED_CHANNELS).toHaveLength(28)
+  it('exposes exactly the 30-channel contract', () => {
+    expect(values).toHaveLength(30)
+    expect(EXPECTED_CHANNELS).toHaveLength(30)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

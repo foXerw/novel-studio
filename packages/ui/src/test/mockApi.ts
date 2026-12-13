@@ -5,6 +5,7 @@ import type {
   AnchorRow,
   BibleEntryRow,
   BlueprintView,
+  ChapterAnalysisView,
   ChapterContextPreview,
   ChapterDetail,
   ChapterListItem,
@@ -306,6 +307,21 @@ export function makeChapterContextPreview(
   }
 }
 
+export function makeChapterAnalysisView(
+  overrides: Partial<ChapterAnalysisView> = {}
+): ChapterAnalysisView {
+  return {
+    chapterId: 'chapter-1',
+    revisionId: 'rev-1',
+    status: 'none',
+    extractionRunId: null,
+    candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 },
+    issues: [],
+    chapterTime: null,
+    ...overrides
+  }
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -337,6 +353,8 @@ export interface MockChaptersOverrides {
   generate?: UiApi['chapters']['generate']
   updateDraft?: UiApi['chapters']['updateDraft']
   commit?: UiApi['chapters']['commit']
+  analysis?: UiApi['chapters']['analysis']
+  analyze?: UiApi['chapters']['analyze']
 }
 
 export interface MockApiOverrides {
@@ -408,7 +426,9 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       (async () => makeJob({ id: 'job-chapter', type: 'generation' })),
     updateDraft: chapters.updateDraft ?? (async () => makeChapterView()),
     commit:
-      chapters.commit ?? (async () => makeChapterView({ chapter: { status: 'canon' } }))
+      chapters.commit ?? (async () => makeChapterView({ chapter: { status: 'canon' } })),
+    analysis: chapters.analysis ?? (async () => makeChapterAnalysisView()),
+    analyze: chapters.analyze ?? (async () => makeJob({ id: 'job-analysis', type: 'extraction' }))
   }
 
   const jobsApi: UiApi['jobs'] = {

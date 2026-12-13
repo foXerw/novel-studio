@@ -70,6 +70,8 @@ export interface UiApi {
       input: IpcInput<'chapters:updateDraft'>
     ): Promise<IpcOutput<'chapters:updateDraft'>>
     commit(input: IpcInput<'chapters:commit'>): Promise<IpcOutput<'chapters:commit'>>
+    analysis(input: IpcInput<'chapters:analysis'>): Promise<IpcOutput<'chapters:analysis'>>
+    analyze(input: IpcInput<'chapters:analyze'>): Promise<IpcOutput<'chapters:analyze'>>
   }
   jobs: {
     get(input: IpcInput<'jobs:get'>): Promise<IpcOutput<'jobs:get'>>
@@ -128,7 +130,9 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       previewContext: (input) => call('chapters:previewContext', input),
       generate: (input) => call('chapters:generate', input),
       updateDraft: (input) => call('chapters:updateDraft', input),
-      commit: (input) => call('chapters:commit', input)
+      commit: (input) => call('chapters:commit', input),
+      analysis: (input) => call('chapters:analysis', input),
+      analyze: (input) => call('chapters:analyze', input)
     },
     jobs: {
       get: (input) => call('jobs:get', input),

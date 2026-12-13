@@ -15,6 +15,7 @@ import type {
   BlueprintDirection,
   BlueprintIntake,
   BlueprintView,
+  ChapterAnalysisView,
   ChapterContextPreview,
   ChapterListItem,
   ChapterView,
@@ -59,6 +60,8 @@ export const IpcChannels = {
   chaptersGenerate: 'chapters:generate',
   chaptersUpdateDraft: 'chapters:updateDraft',
   chaptersCommit: 'chapters:commit',
+  chaptersAnalysis: 'chapters:analysis',
+  chaptersAnalyze: 'chapters:analyze',
   jobsGet: 'jobs:get',
   jobsCancel: 'jobs:cancel'
 } as const
@@ -114,6 +117,8 @@ export type IpcContract = {
     ChapterView
   >
   [IpcChannels.chaptersCommit]: IpcMethod<{ chapterId: string; revisionId: string }, ChapterView>
+  [IpcChannels.chaptersAnalysis]: IpcMethod<{ chapterId: string }, ChapterAnalysisView | null>
+  [IpcChannels.chaptersAnalyze]: IpcMethod<{ chapterId: string; revisionId?: string }, JobRecord>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
   [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
 }

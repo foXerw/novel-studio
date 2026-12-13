@@ -6,6 +6,7 @@ import {
   BlueprintDirectionSchema,
   BlueprintIntakeSchema,
   BlueprintViewSchema,
+  ChapterAnalysisViewSchema,
   ChapterContextPreviewSchema,
   ChapterListItemSchema,
   ChapterViewSchema,
@@ -18,6 +19,7 @@ import {
   type AiSettingsView,
   type AppInfo,
   type BlueprintView,
+  type ChapterAnalysisView,
   type ChapterContextPreview,
   type ChapterListItem,
   type ChapterView,
@@ -151,6 +153,9 @@ const ChapterUpdateDraftInput = z
 const ChapterCommitInput = z
   .object({ chapterId: z.string().min(1), revisionId: z.string().min(1) })
   .strict()
+const ChapterAnalyzeInput = z
+  .object({ chapterId: z.string().min(1), revisionId: z.string().min(1).optional() })
+  .strict()
 
 // ---------------------------------------------------------------------------
 // Output schemas (the response side of the main boundary)
@@ -172,6 +177,8 @@ const ChapterListOutput: z.ZodType<ChapterListItem[]> = z.array(ChapterListItemS
 const ChapterViewOutput: z.ZodType<ChapterView> = ChapterViewSchema
 const ChapterContextPreviewOutput: z.ZodType<ChapterContextPreview> =
   ChapterContextPreviewSchema
+const NullableChapterAnalysisOutput: z.ZodType<ChapterAnalysisView | null> =
+  ChapterAnalysisViewSchema.nullable()
 const NullableJobSchema: z.ZodType<JobRecord | null> = JobRecordSchema.nullable()
 const VoidOutput = z.void()
 
@@ -496,6 +503,14 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
 
     [IpcChannels.chaptersCommit]: handle(ChapterCommitInput, ChapterViewOutput, (input) =>
       getRuntime().chapterService.commit(input)
+    ),
+
+    [IpcChannels.chaptersAnalysis]: handle(ChapterIdInput, NullableChapterAnalysisOutput, (input) =>
+      getRuntime().analysis.getAnalysis(input.chapterId)
+    ),
+
+    [IpcChannels.chaptersAnalyze]: handle(ChapterAnalyzeInput, JobRecordSchema, (input) =>
+      getRuntime().analysisJobs.startAnalyze(input)
     ),
 
     [IpcChannels.jobsGet]: handle(JobIdInput, NullableJobSchema, (input) =>

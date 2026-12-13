@@ -214,6 +214,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { chapterId: 'c1', revisionId: 'r1' }
   },
   {
+    name: 'chapters.analysis',
+    run: (api) => api.chapters.analysis({ chapterId: 'c1' }),
+    channel: 'chapters:analysis',
+    payload: { chapterId: 'c1' }
+  },
+  {
+    name: 'chapters.analyze',
+    run: (api) => api.chapters.analyze({ chapterId: 'c1', revisionId: 'r1' }),
+    channel: 'chapters:analyze',
+    payload: { chapterId: 'c1', revisionId: 'r1' }
+  },
+  {
     name: 'jobs.get',
     run: (api) => api.jobs.get({ jobId: 'j1' }),
     channel: 'jobs:get',
@@ -269,6 +281,7 @@ describe('createUiApi', () => {
     const api = createUiApi(invoke)
     await expect(api.blueprint.get()).resolves.toBeNull()
     await expect(api.jobs.get({ jobId: 'missing' })).resolves.toBeNull()
+    await expect(api.chapters.analysis({ chapterId: 'missing' })).resolves.toBeNull()
   })
 
   for (const invocation of INVOCATIONS) {
