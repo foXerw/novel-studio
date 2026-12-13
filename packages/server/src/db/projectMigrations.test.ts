@@ -3,17 +3,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { eq } from 'drizzle-orm'
-import { newId, nowIso } from '@novel-studio/core'
+import { AppError, newId, nowIso } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import { applyMigrationList } from './migrate'
 import { PROJECT_MIGRATIONS, applyProjectMigrations } from './projectMigrations'
 import {
   bibleEntries,
+  chapterRevisions,
   entities,
   entityAliases,
   planItems,
   planRevisions,
-  project
+  project,
+  reviewIssues,
+  reviewRuns
 } from './projectSchema'
 import { openSqlite, type SqliteDatabase } from './sqlite'
 
@@ -58,7 +61,7 @@ function migrationRows(db: SqliteDatabase): MigrationRow[] {
     .all()
 }
 
-const V3_PROJECT_TABLES = [
+const PROJECT_TABLES = [
   'anchors',
   'audit_log',
   'bible_entries',
@@ -115,15 +118,15 @@ function indexNames(db: SqliteDatabase): string[] {
 }
 
 describe('applyProjectMigrations', () => {
-  it('creates exactly the v3 project tables from bundled SQL', () => {
+  it('creates exactly the v4 project tables from bundled SQL', () => {
     const fixture = createFixture()
     try {
-      expect(tableNames(fixture.sqlite)).toEqual(V3_PROJECT_TABLES)
+      expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V3_CONSISTENCY_TABLES))
 
       // The migration SQL is imported as a string by Vite (`?raw`), not read from
       // a filesystem path that would be missing under electron-vite's `out/`.
-      expect(PROJECT_MIGRATIONS).toHaveLength(3)
+      expect(PROJECT_MIGRATIONS).toHaveLength(4)
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE entities')
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE jobs')
       expect(PROJECT_MIGRATIONS[0]!.sql).not.toContain('CREATE TABLE chapters')
@@ -146,23 +149,59 @@ describe('applyProjectMigrations', () => {
       expect(PROJECT_MIGRATIONS[2]!.sql).not.toContain('CREATE TABLE fact_dependencies')
       expect(PROJECT_MIGRATIONS[2]!.sql).not.toContain('CREATE TABLE fact_corrections')
       expect(PROJECT_MIGRATIONS[2]!.sql).not.toContain('CREATE TABLE fact_overrides')
+      expect(PROJECT_MIGRATIONS[3]).toMatchObject({
+        version: 4,
+        description: 'review',
+        name: '004_review.sql'
+      })
+      // v4 only adds nullable columns; it creates no new tables.
+      expect(PROJECT_MIGRATIONS[3]!.sql).toContain(
+        'ALTER TABLE chapter_revisions ADD COLUMN context_json TEXT'
+      )
+      expect(PROJECT_MIGRATIONS[3]!.sql).toContain(
+        'ALTER TABLE review_issues ADD COLUMN resolution_reason TEXT'
+      )
+      expect(PROJECT_MIGRATIONS[3]!.sql).not.toContain('CREATE TABLE')
 
       const rows = migrationRows(fixture.sqlite)
-      expect(rows).toHaveLength(3)
+      expect(rows).toHaveLength(4)
       expect(rows[0]).toMatchObject({ version: 1, description: 'init' })
       expect(rows[1]).toMatchObject({ version: 2, description: 'chapters' })
       expect(rows[2]).toMatchObject({ version: 3, description: 'consistency' })
+      expect(rows[3]).toMatchObject({ version: 4, description: 'review' })
       expect(Number.isFinite(Date.parse(rows[0]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[1]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[2]!.applied_at))).toBe(true)
+      expect(Number.isFinite(Date.parse(rows[3]!.applied_at))).toBe(true)
     } finally {
       dispose(fixture)
     }
   })
 
-  it('creates the v3 consistency tables with the documented columns', () => {
+  it('creates the v4 consistency tables with the documented columns', () => {
     const fixture = createFixture()
     try {
+      expect(columnNames(fixture.sqlite, 'chapter_revisions')).toEqual([
+        'id',
+        'chapter_id',
+        'revision_no',
+        'parent_revision_id',
+        'root_revision_id',
+        'content_text',
+        'content_json',
+        'format',
+        'source',
+        'model',
+        'prompt_version_id',
+        'status',
+        'word_count',
+        'diff_summary',
+        'created_at',
+        'approved_at',
+        'analysis_status',
+        'analysis_error',
+        'context_json'
+      ])
       expect(columnNames(fixture.sqlite, 'facts')).toEqual([
         'id',
         'subject_id',
@@ -317,7 +356,8 @@ describe('applyProjectMigrations', () => {
         'target_type',
         'target_id',
         'created_at',
-        'updated_at'
+        'updated_at',
+        'resolution_reason'
       ])
     } finally {
       dispose(fixture)
@@ -455,7 +495,7 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('migrates v1 to v3 with chapter, volume, revision, summary, and consistency tables', () => {
+  it('migrates v1 to v4 with chapter, volume, revision, summary, and consistency tables', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v2-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -487,7 +527,7 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 3 })
+      ).toEqual({ version: 4 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -527,14 +567,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 3 })
+      ).toEqual({ version: 4 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v2 database to v3 without losing data', () => {
+  it('upgrades an existing v2 database to v4 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v3-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -555,7 +595,7 @@ describe('applyProjectMigrations', () => {
 
       applyProjectMigrations(db)
 
-      expect(tableNames(db)).toEqual(V3_PROJECT_TABLES)
+      expect(tableNames(db)).toEqual(PROJECT_TABLES)
       expect(db.prepare('SELECT title FROM project WHERE id = ?').get('project-1')).toEqual({
         title: '旧项目'
       })
@@ -578,10 +618,155 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 3 })
+      ).toEqual({ version: 4 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('upgrades an existing v3 database to v4 without losing data', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v4-upgrade-'))
+    const db = openSqlite(join(dir, 'project.db'))
+    try {
+      applyMigrationList(db, PROJECT_MIGRATIONS.slice(0, 3), 'project')
+      const now = nowIso()
+      db.prepare<[string, string, number, string, string, string, string]>(
+        'INSERT INTO plan_items (id, level, "order", title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('chapter-1', 'chapter', 1, '第一章 雨夜', 'approved', now, now)
+      db.prepare<[string, number, string, string, string]>(
+        'INSERT INTO chapters (id, "order", title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+      ).run('chapter-1', 1, '第一章 雨夜', now, now)
+      db.prepare<[string, string, number, string, string, string, number, string]>(
+        'INSERT INTO chapter_revisions (id, chapter_id, revision_no, content_text, source, status, word_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run('revision-1', 'chapter-1', 1, '旧正文。', 'human', 'draft', 4, now)
+      db.prepare<[string, string, string, string, string, string]>(
+        'INSERT INTO review_runs (id, scope, target_id, layer, status, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run('run-1', 'chapter', 'chapter-1', 'L0', 'done', now)
+      db.prepare<[string, string, string, string, string, string, string, string]>(
+        'INSERT INTO review_issues (id, run_id, severity, category, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run('issue-1', 'run-1', 'blocker', 'consistency', '冲突', 'open', now, now)
+
+      applyProjectMigrations(db)
+
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4])
+      expect(
+        db
+          .prepare<
+            [string],
+            { content_text: string; status: string; context_json: string | null }
+          >('SELECT content_text, status, context_json FROM chapter_revisions WHERE id = ?')
+          .get('revision-1')
+      ).toEqual({ content_text: '旧正文。', status: 'draft', context_json: null })
+      expect(
+        db
+          .prepare<[string], { title: string; resolution_reason: string | null }>(
+            'SELECT title, resolution_reason FROM review_issues WHERE id = ?'
+          )
+          .get('issue-1')
+      ).toEqual({ title: '冲突', resolution_reason: null })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a project database written by a newer schema', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-too-new-'))
+    const db = openSqlite(join(dir, 'project.db'))
+    try {
+      applyProjectMigrations(db)
+      db.prepare<[number, string, string]>(
+        'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
+      ).run(5, 'future', nowIso())
+
+      let error: unknown
+      try {
+        applyProjectMigrations(db)
+      } catch (caught) {
+        error = caught
+      }
+
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect((error as AppError).message).toContain('版本 5')
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5])
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('mirrors context_json and resolution_reason in the Drizzle schema', () => {
+    const fixture = createFixture()
+    try {
+      const now = nowIso()
+      fixture.sqlite
+        .prepare<[string, string, number, string, string, string, string]>(
+          'INSERT INTO plan_items (id, level, "order", title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run('chapter-1', 'chapter', 1, '第一章 雨夜', 'approved', now, now)
+      fixture.sqlite
+        .prepare<[string, number, string, string, string]>(
+          'INSERT INTO chapters (id, "order", title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('chapter-1', 1, '第一章 雨夜', now, now)
+
+      fixture.db
+        .insert(chapterRevisions)
+        .values({
+          id: 'revision-1',
+          chapterId: 'chapter-1',
+          revisionNo: 1,
+          contentText: '正文',
+          source: 'human',
+          wordCount: 2,
+          contextJson: '{"sections":[]}',
+          createdAt: now
+        })
+        .run()
+      fixture.db
+        .insert(reviewRuns)
+        .values({
+          id: 'run-1',
+          scope: 'chapter',
+          targetId: 'chapter-1',
+          layer: 'L1',
+          status: 'done',
+          createdAt: now
+        })
+        .run()
+      fixture.db
+        .insert(reviewIssues)
+        .values({
+          id: 'issue-1',
+          runId: 'run-1',
+          severity: 'high',
+          category: 'pacing',
+          title: '节奏偏慢',
+          status: 'dismissed',
+          resolutionReason: '接受现状',
+          createdAt: now,
+          updatedAt: now
+        })
+        .run()
+
+      expect(
+        fixture.db
+          .select({ contextJson: chapterRevisions.contextJson })
+          .from(chapterRevisions)
+          .where(eq(chapterRevisions.id, 'revision-1'))
+          .get()
+      ).toEqual({ contextJson: '{"sections":[]}' })
+      expect(
+        fixture.db
+          .select({ resolutionReason: reviewIssues.resolutionReason })
+          .from(reviewIssues)
+          .where(eq(reviewIssues.id, 'issue-1'))
+          .get()
+      ).toEqual({ resolutionReason: '接受现状' })
+    } finally {
+      dispose(fixture)
     }
   })
 
@@ -601,8 +786,8 @@ describe('applyProjectMigrations', () => {
         .run()
 
       expect(() => applyProjectMigrations(fixture.sqlite)).not.toThrow()
-      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3])
-      expect(tableNames(fixture.sqlite)).toEqual(V3_PROJECT_TABLES)
+      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4])
+      expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(fixture.db.select().from(entities).all()).toHaveLength(1)
     } finally {
       dispose(fixture)
@@ -872,14 +1057,14 @@ describe('applyProjectMigrations', () => {
           'project'
         )
 
-      apply(4, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
+      apply(5, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
       expect(tableNames(fixture.sqlite)).toContain('bundled_ok')
 
       expect(() =>
-        apply(5, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
-      ).toThrow(/005_test\.sql/)
+        apply(6, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
+      ).toThrow(/006_test\.sql/)
       expect(tableNames(fixture.sqlite)).not.toContain('bundled_bad')
-      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4])
+      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4, 5])
     } finally {
       dispose(fixture)
     }

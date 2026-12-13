@@ -1,3 +1,4 @@
+import { USAGE_FEATURES } from '@novel-studio/core'
 import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 
 /**
@@ -11,20 +12,6 @@ import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core
 
 const PROJECT_STATUSES = ['active', 'archived', 'trash'] as const
 const AI_PROTOCOLS = ['openai_compatible', 'anthropic', 'google', 'ollama'] as const
-export const USAGE_FEATURES = [
-  'blueprint',
-  'plan',
-  'generation',
-  'extraction',
-  'review_l1',
-  'review_l2',
-  'review_l3',
-  'summary',
-  'impact',
-  'import',
-  'other'
-] as const
-export type UsageFeature = (typeof USAGE_FEATURES)[number]
 
 export const BACKUP_REASONS = [
   'auto_open',

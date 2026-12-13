@@ -4,30 +4,44 @@ import type {
   BibleEntryRow,
   BlueprintDraft,
   BlueprintIntake,
+  CandidateView,
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterDraft,
   ChapterExtraction,
+  ChapterReviewView,
   ChapterRevisionView,
   ChapterView,
   ExtractionCandidate,
   L0Issue,
-  ProjectCreateInput
+  L1IssuePayload,
+  L1Review,
+  ProjectCreateInput,
+  ReviewIssueView,
+  ReviewRunView,
+  UsageSummary
 } from './types'
 import {
   AiSettingsInputSchema,
   BibleEntryRowSchema,
   BlueprintDraftSchema,
   BlueprintIntakeSchema,
+  CandidateViewSchema,
   ChapterAnalysisViewSchema,
   ChapterContextPreviewSchema,
   ChapterDraftSchema,
   ChapterExtractionSchema,
+  ChapterReviewViewSchema,
   ChapterViewSchema,
   DraftPlanItemSchema,
   ExtractionCandidateSchema,
   L0IssueSchema,
-  ProjectCreateInputSchema
+  L1IssuePayloadSchema,
+  L1ReviewSchema,
+  ProjectCreateInputSchema,
+  ReviewIssueViewSchema,
+  ReviewRunViewSchema,
+  UsageSummarySchema
 } from './schemas'
 
 const validProject: ProjectCreateInput = {
@@ -311,6 +325,76 @@ const validContextPreview: ChapterContextPreview = {
   droppedFor: ['实体']
 }
 
+const validL1Issue: L1IssuePayload = {
+  severity: 'medium',
+  category: 'pacing',
+  title: '开篇节奏偏慢',
+  description: '前两段环境描写过长，冲突出现得太晚。',
+  suggestion: '压缩环境描写，提前引入冲突。',
+  anchorQuote: '雨水顺着屋檐滴落，一滴，两滴，三滴。',
+  confidence: 0.72
+}
+
+const validL1Review: L1Review = { issues: [validL1Issue] }
+
+const validReviewIssueView: ReviewIssueView = {
+  id: 'issue-1',
+  runId: 'review-run-1',
+  layer: 'L1',
+  severity: 'medium',
+  category: 'pacing',
+  title: '开篇节奏偏慢',
+  description: '前两段环境描写过长，冲突出现得太晚。',
+  suggestion: '压缩环境描写，提前引入冲突。',
+  anchorQuote: '雨水顺着屋檐滴落，一滴，两滴，三滴。',
+  status: 'open',
+  dedupKey: 'l1:chapter-1:pacing:雨水顺着屋檐滴落',
+  resolutionReason: null,
+  createdAt: '2026-01-01T00:00:00.000Z'
+}
+
+const validReviewRunView: ReviewRunView = {
+  id: 'review-run-1',
+  layer: 'L1',
+  status: 'done',
+  model: 'test-model',
+  promptVersionId: 'chapter.reviewL1.v1',
+  inputTokens: 16000,
+  outputTokens: 2000,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  finishedAt: '2026-01-01T00:00:05.000Z'
+}
+
+const validCandidateView: CandidateView = {
+  id: 'candidate-1',
+  kind: 'fact',
+  payload: { kind: 'fact', data: validExtraction.facts[0]! },
+  confidence: 0.95,
+  sourceQuote: '林澈觉醒了灵视。',
+  status: 'pending',
+  createdAt: '2026-01-01T00:00:00.000Z'
+}
+
+const validUsageSummary: UsageSummary = {
+  inputTokens: 16000,
+  outputTokens: 2000,
+  cachedTokens: 3000,
+  byFeature: [
+    { feature: 'review_l1', inputTokens: 16000, outputTokens: 2000 },
+    { feature: 'generation', inputTokens: 8000, outputTokens: 4000 }
+  ]
+}
+
+const validChapterReviewView: ChapterReviewView = {
+  chapterId: 'chapter-1',
+  revisionId: 'revision-1',
+  runs: [validReviewRunView],
+  issues: [validReviewIssueView],
+  candidates: [validCandidateView],
+  context: validContextPreview,
+  usage: validUsageSummary
+}
+
 const validAiSettings: AiSettingsInput = {
   provider: {
     id: 'provider-1',
@@ -568,6 +652,186 @@ describe('ChapterAnalysisViewSchema', () => {
 describe('ChapterContextPreviewSchema', () => {
   it('accepts a budgeted context preview', () => {
     expect(ChapterContextPreviewSchema.parse(validContextPreview)).toEqual(validContextPreview)
+  })
+})
+
+describe('L1IssuePayloadSchema', () => {
+  it('accepts a valid L1 issue', () => {
+    expect(L1IssuePayloadSchema.parse(validL1Issue)).toEqual(validL1Issue)
+  })
+
+  it('accepts a null anchor quote', () => {
+    expect(L1IssuePayloadSchema.parse({ ...validL1Issue, anchorQuote: null })).toMatchObject({
+      anchorQuote: null
+    })
+  })
+
+  it('rejects blocker severity and the safety category', () => {
+    expect(
+      L1IssuePayloadSchema.safeParse({ ...validL1Issue, severity: 'blocker' }).success
+    ).toBe(false)
+    expect(
+      L1IssuePayloadSchema.safeParse({ ...validL1Issue, category: 'safety' }).success
+    ).toBe(false)
+  })
+
+  it('rejects a quote longer than 300 characters and out-of-range confidence', () => {
+    expect(
+      L1IssuePayloadSchema.safeParse({ ...validL1Issue, anchorQuote: '长'.repeat(301) }).success
+    ).toBe(false)
+    expect(L1IssuePayloadSchema.safeParse({ ...validL1Issue, confidence: 1.5 }).success).toBe(
+      false
+    )
+    expect(L1IssuePayloadSchema.safeParse({ ...validL1Issue, confidence: -0.1 }).success).toBe(
+      false
+    )
+  })
+
+  it('rejects unknown fields', () => {
+    expect(
+      L1IssuePayloadSchema.safeParse({ ...validL1Issue, dedupKey: 'not-part-of-payload' }).success
+    ).toBe(false)
+  })
+})
+
+describe('L1ReviewSchema', () => {
+  it('accepts a review with issues', () => {
+    expect(L1ReviewSchema.parse(validL1Review)).toEqual(validL1Review)
+  })
+
+  it('rejects an unknown top-level field', () => {
+    expect(L1ReviewSchema.safeParse({ ...validL1Review, model: 'extra' }).success).toBe(false)
+  })
+
+  it('rejects an invalid nested issue', () => {
+    expect(
+      L1ReviewSchema.safeParse({
+        issues: [{ ...validL1Issue, severity: 'blocker' }]
+      }).success
+    ).toBe(false)
+  })
+})
+
+describe('ReviewIssueViewSchema', () => {
+  it('accepts both L0 blockers and L1 issues', () => {
+    const l0Blocker: ReviewIssueView = {
+      ...validReviewIssueView,
+      id: 'issue-l0',
+      layer: 'L0',
+      severity: 'blocker',
+      category: 'consistency',
+      dedupKey: 'l0:ability:entity-1',
+      resolutionReason: null
+    }
+    expect(ReviewIssueViewSchema.parse(validReviewIssueView)).toEqual(validReviewIssueView)
+    expect(ReviewIssueViewSchema.parse(l0Blocker)).toEqual(l0Blocker)
+  })
+
+  it('rejects deferred L2 layers', () => {
+    expect(
+      ReviewIssueViewSchema.safeParse({ ...validReviewIssueView, layer: 'L2' }).success
+    ).toBe(false)
+  })
+
+  it('accepts a dismissal reason', () => {
+    const dismissed: ReviewIssueView = {
+      ...validReviewIssueView,
+      status: 'dismissed',
+      resolutionReason: '作者有意为之'
+    }
+    expect(ReviewIssueViewSchema.parse(dismissed)).toEqual(dismissed)
+  })
+})
+
+describe('ReviewRunViewSchema', () => {
+  it('accepts a completed L1 run', () => {
+    expect(ReviewRunViewSchema.parse(validReviewRunView)).toEqual(validReviewRunView)
+  })
+
+  it('rejects negative tokens and unknown statuses', () => {
+    expect(ReviewRunViewSchema.safeParse({ ...validReviewRunView, inputTokens: -1 }).success).toBe(
+      false
+    )
+    expect(ReviewRunViewSchema.safeParse({ ...validReviewRunView, status: 'ok' }).success).toBe(
+      false
+    )
+  })
+})
+
+describe('CandidateViewSchema', () => {
+  it('accepts every candidate kind', () => {
+    const views: CandidateView[] = [
+      validCandidateView,
+      {
+        ...validCandidateView,
+        id: 'candidate-event',
+        kind: 'event',
+        payload: { kind: 'event', data: validExtraction.events[0]! },
+        sourceQuote: validExtraction.events[0]!.quote
+      },
+      {
+        ...validCandidateView,
+        id: 'candidate-knowledge',
+        kind: 'knowledge',
+        payload: { kind: 'knowledge', data: validExtraction.knowledge[0]! },
+        sourceQuote: validExtraction.knowledge[0]!.quote
+      },
+      {
+        ...validCandidateView,
+        id: 'candidate-foreshadow',
+        kind: 'foreshadow',
+        payload: { kind: 'foreshadow', data: validExtraction.foreshadows[0]! },
+        sourceQuote: validExtraction.foreshadows[0]!.quote
+      }
+    ]
+    for (const view of views) {
+      expect(CandidateViewSchema.parse(view)).toEqual(view)
+    }
+  })
+
+  it('accepts a null source quote and rejects an unknown status', () => {
+    expect(
+      CandidateViewSchema.safeParse({ ...validCandidateView, sourceQuote: null }).success
+    ).toBe(true)
+    expect(
+      CandidateViewSchema.safeParse({ ...validCandidateView, status: 'applied' }).success
+    ).toBe(false)
+  })
+})
+
+describe('UsageSummarySchema', () => {
+  it('accepts token totals with per-feature rows', () => {
+    expect(UsageSummarySchema.parse(validUsageSummary)).toEqual(validUsageSummary)
+  })
+
+  it('rejects negative totals and unknown features', () => {
+    expect(UsageSummarySchema.safeParse({ ...validUsageSummary, cachedTokens: -1 }).success).toBe(
+      false
+    )
+    expect(
+      UsageSummarySchema.safeParse({
+        ...validUsageSummary,
+        byFeature: [{ feature: 'billing', inputTokens: 1, outputTokens: 2 }]
+      }).success
+    ).toBe(false)
+  })
+})
+
+describe('ChapterReviewViewSchema', () => {
+  it('accepts a full chapter review view', () => {
+    expect(ChapterReviewViewSchema.parse(validChapterReviewView)).toEqual(validChapterReviewView)
+  })
+
+  it('accepts a null context snapshot', () => {
+    expect(
+      ChapterReviewViewSchema.safeParse({ ...validChapterReviewView, context: null }).success
+    ).toBe(true)
+  })
+
+  it('rejects a view without usage', () => {
+    const withoutUsage: Partial<ChapterReviewView> = { ...validChapterReviewView }
+    delete withoutUsage.usage
+    expect(ChapterReviewViewSchema.safeParse(withoutUsage).success).toBe(false)
   })
 })
 

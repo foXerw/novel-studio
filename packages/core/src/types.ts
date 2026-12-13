@@ -5,6 +5,8 @@ import type {
   AnchorStatus,
   AnchorType,
   BibleEntryStatus,
+  CandidateKind,
+  CandidateStatus,
   ChapterConsistencyStatus,
   ChapterNarratorType,
   ChapterRevisionSource,
@@ -19,13 +21,22 @@ import type {
   KnowledgeStatus,
   L0Category,
   L0Severity,
+  L1Category,
+  L1Severity,
   NarrativeMode,
   PermissionMode,
   PlanItemStatus,
   PlanLevel,
   ProjectStatus,
+  ReviewIssueCategory,
+  ReviewIssueLayer,
+  ReviewIssueSeverity,
+  ReviewIssueStatus,
+  ReviewLayer,
   ReviewPreset,
-  TruthStatus
+  ReviewRunStatus,
+  TruthStatus,
+  UsageFeature
 } from './enums'
 
 export interface ProjectCreateInput {
@@ -425,6 +436,96 @@ export interface ChapterAnalysisView {
   }
   issues: L0Issue[]
   chapterTime: ChapterTime | null
+}
+
+// ---------------------------------------------------------------------------
+// Chapter review and candidate resolution (M4)
+// ---------------------------------------------------------------------------
+
+/** Advisory issue returned by the L1 review model; never blocks Canon. */
+export interface L1IssuePayload {
+  severity: L1Severity
+  category: L1Category
+  title: string
+  description: string
+  suggestion: string
+  anchorQuote: string | null
+  confidence: number
+}
+
+/** Strict structured-output contract for one chapter-level L1 review call. */
+export interface L1Review {
+  issues: L1IssuePayload[]
+}
+
+/** Persisted L0/L1 issue prepared for the chapter review panel. */
+export interface ReviewIssueView {
+  id: string
+  runId: string
+  layer: ReviewIssueLayer
+  severity: ReviewIssueSeverity
+  category: ReviewIssueCategory
+  title: string
+  description: string
+  suggestion: string
+  anchorQuote: string | null
+  status: ReviewIssueStatus
+  dedupKey: string
+  resolutionReason: string | null
+  createdAt: string
+}
+
+/** One persisted review run shown with the chapter review panel. */
+export interface ReviewRunView {
+  id: string
+  layer: ReviewLayer
+  status: ReviewRunStatus
+  model: string | null
+  promptVersionId: string | null
+  inputTokens: number
+  outputTokens: number
+  createdAt: string
+  finishedAt: string | null
+}
+
+/** Pending or resolved extraction candidate for the current revision. */
+export interface CandidateView {
+  id: string
+  kind: CandidateKind
+  /** Discriminated payload preserving the `{ kind, data }` shape. */
+  payload: ExtractionCandidate
+  /** Effective confidence: the wrapper value, falling back to the payload's. */
+  confidence: number
+  sourceQuote: string | null
+  status: CandidateStatus
+  createdAt: string
+}
+
+/** One feature's token totals inside a project usage summary. */
+export interface UsageFeatureSummary {
+  feature: UsageFeature
+  inputTokens: number
+  outputTokens: number
+}
+
+/** Token usage attributed to the active project; M4 shows tokens, not currency. */
+export interface UsageSummary {
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  byFeature: UsageFeatureSummary[]
+}
+
+/** Single read model behind the chapter inspector's review panel. */
+export interface ChapterReviewView {
+  chapterId: string
+  /** Current revision, or null when the chapter has no revision yet. */
+  revisionId: string | null
+  runs: ReviewRunView[]
+  issues: ReviewIssueView[]
+  candidates: CandidateView[]
+  context: ChapterContextPreview | null
+  usage: UsageSummary
 }
 
 /** Input for saving an AI provider. The plaintext key never leaves the main process. */

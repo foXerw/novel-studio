@@ -306,7 +306,12 @@ describe('ProjectRegistry.open', () => {
       expect(tables).toEqual(expect.arrayContaining(['project', 'entities', 'schema_migrations']))
       expect(
         active?.db.prepare<[], { version: number }>('SELECT version FROM schema_migrations').all()
-      ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }])
+      ).toEqual([
+        { version: 1 },
+        { version: 2 },
+        { version: 3 },
+        { version: 4 }
+      ])
 
       expect(readLock(created.folderPath)).toMatchObject({
         pid: process.pid,
@@ -328,7 +333,7 @@ describe('ProjectRegistry.open', () => {
           .prepare<[number, string, string]>(
             'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
           )
-          .run(4, 'future', START)
+          .run(5, 'future', START)
       } finally {
         database.close()
       }
@@ -336,7 +341,7 @@ describe('ProjectRegistry.open', () => {
       const error = captureError(() => fixture.registry.open(created.id))
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect(libraryRow(fixture.library, created.id).last_error).toContain('版本 4')
+      expect(libraryRow(fixture.library, created.id).last_error).toContain('版本 5')
       expect(fixture.registry.getActive()).toBeNull()
       expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
 
@@ -712,7 +717,12 @@ describe('backupProjectDatabase', () => {
       try {
         expect(
           copy.prepare<[], { version: number }>('SELECT version FROM schema_migrations').all()
-        ).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }])
+        ).toEqual([
+          { version: 1 },
+          { version: 2 },
+          { version: 3 },
+          { version: 4 }
+        ])
         // VACUUM INTO takes a WAL-consistent snapshot, including committed writes.
         expect(copy.prepare<[], { name: string }>('SELECT name FROM entities').all()).toEqual([
           { name: '林澈' }
@@ -727,7 +737,7 @@ describe('backupProjectDatabase', () => {
         project_id: created.id,
         path: backupPath,
         reason: 'manual',
-        schema_version: 3,
+        schema_version: 4,
         size_bytes: statSync(backupPath).size
       })
       expect(Number.isFinite(Date.parse(rows[0].created_at))).toBe(true)

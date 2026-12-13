@@ -1,5 +1,4 @@
-import { newId, nowIso } from '@novel-studio/core'
-import type { UsageFeature } from '../db/librarySchema'
+import { newId, nowIso, type UsageFeature } from '@novel-studio/core'
 import type { SqliteDatabase } from '../db/sqlite'
 
 /** One AI call's token/cost record, written to `library.db.usage_ledger`. */

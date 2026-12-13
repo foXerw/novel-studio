@@ -4,6 +4,8 @@ import {
   ANCHOR_STATUSES,
   ANCHOR_TYPES,
   BIBLE_ENTRY_STATUSES,
+  CANDIDATE_KINDS,
+  CANDIDATE_STATUSES,
   CHAPTER_CONSISTENCY_STATUSES,
   CHAPTER_NARRATOR_TYPES,
   CHAPTER_REVISION_SOURCES,
@@ -16,12 +18,16 @@ import {
   FORESHADOW_ACTIONS,
   JOB_STATUSES,
   KNOWLEDGE_STATUSES,
-  L0_SEVERITIES,
   NARRATIVE_MODES,
   PERMISSION_MODES,
   PLAN_ITEM_STATUSES,
   PLAN_LEVELS,
+  REVIEW_ISSUE_CATEGORIES,
+  REVIEW_ISSUE_SEVERITIES,
+  REVIEW_ISSUE_STATUSES,
+  REVIEW_LAYERS,
   REVIEW_PRESETS,
+  REVIEW_RUN_STATUSES,
   SUMMARY_SCOPES,
   SUMMARY_STATUSES,
   TRUTH_STATUSES,
@@ -40,9 +46,9 @@ import {
 
 /**
  * Drizzle mirror of the `project.db` tables created by
- * `migrations/project/001_init.sql` (M1), `002_chapters.sql` (M2), and
- * `003_consistency.sql` (M3); see `docs/02-data-model.md` §3.2, §4.1, §4.2,
- * §4.3, §4.4, §4.5, §4.6, §4.7, §4.8.
+ * `migrations/project/001_init.sql` (M1), `002_chapters.sql` (M2),
+ * `003_consistency.sql` (M3), and `004_review.sql` (M4); see
+ * `docs/02-data-model.md` §3.2, §4.1, §4.2, §4.3, §4.4, §4.5, §4.6, §4.7, §4.8.
  *
  * The SQL migration owns the physical schema; these definitions provide typed
  * query building. `schema_migrations` is created by the migration runner and is
@@ -110,47 +116,11 @@ export type ForeshadowStatus = (typeof FORESHADOW_STATUSES)[number]
 export const FORESHADOW_IMPORTANCES = ['low', 'medium', 'high'] as const
 export type ForeshadowImportance = (typeof FORESHADOW_IMPORTANCES)[number]
 
-export const CANDIDATE_KINDS = ['fact', 'event', 'knowledge', 'foreshadow'] as const
-export type CandidateKind = (typeof CANDIDATE_KINDS)[number]
-
-export const CANDIDATE_STATUSES = ['pending', 'accepted', 'rejected', 'merged'] as const
-export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number]
-
 export const EXTRACTION_RUN_STATUSES = ['running', 'done', 'error', 'cancelled'] as const
 export type ExtractionRunStatus = (typeof EXTRACTION_RUN_STATUSES)[number]
 
 export const REVIEW_RUN_SCOPES = ['chapter', 'volume', 'arc', 'book'] as const
 export type ReviewRunScope = (typeof REVIEW_RUN_SCOPES)[number]
-
-export const REVIEW_LAYERS = ['L0', 'L1', 'L2', 'L3'] as const
-export type ReviewLayer = (typeof REVIEW_LAYERS)[number]
-
-export const REVIEW_RUN_STATUSES = ['queued', 'running', 'done', 'error', 'cancelled'] as const
-export type ReviewRunStatus = (typeof REVIEW_RUN_STATUSES)[number]
-
-export const REVIEW_ISSUE_CATEGORIES = [
-  'consistency',
-  'knowledge',
-  'timeline',
-  'foreshadow',
-  'plan',
-  'pacing',
-  'character',
-  'prose',
-  'continuity',
-  'style',
-  'safety'
-] as const
-export type ReviewIssueCategory = (typeof REVIEW_ISSUE_CATEGORIES)[number]
-
-export const REVIEW_ISSUE_STATUSES = [
-  'open',
-  'dismissed',
-  'fixed',
-  'converted',
-  'exception'
-] as const
-export type ReviewIssueStatus = (typeof REVIEW_ISSUE_STATUSES)[number]
 
 /** Single-row project metadata table (docs/02-data-model.md §3.2). */
 export const project = sqliteTable('project', {
@@ -420,6 +390,8 @@ export const chapterRevisions = sqliteTable(
     /** Extraction lifecycle added by migration v3; edits mark `ready` stale. */
     analysisStatus: text('analysis_status', { enum: ANALYSIS_STATUSES }).notNull().default('none'),
     analysisError: text('analysis_error'),
+    /** Exact generation-context snapshot added by migration v4; older rows are null. */
+    contextJson: text('context_json'),
     createdAt: text('created_at').notNull(),
     approvedAt: text('approved_at')
   },
@@ -685,7 +657,7 @@ export const reviewIssues = sqliteTable(
     runId: text('run_id')
       .notNull()
       .references(() => reviewRuns.id),
-    severity: text('severity', { enum: L0_SEVERITIES }).notNull(),
+    severity: text('severity', { enum: REVIEW_ISSUE_SEVERITIES }).notNull(),
     category: text('category', { enum: REVIEW_ISSUE_CATEGORIES }).notNull(),
     title: text('title').notNull(),
     description: text('description'),
@@ -695,6 +667,8 @@ export const reviewIssues = sqliteTable(
     anchorStart: integer('anchor_start'),
     anchorEnd: integer('anchor_end'),
     status: text('status', { enum: REVIEW_ISSUE_STATUSES }).notNull().default('open'),
+    /** Dismissal reason added by migration v4; null while open. */
+    resolutionReason: text('resolution_reason'),
     dedupKey: text('dedup_key'),
     exceptionId: text('exception_id'),
     targetType: text('target_type'),

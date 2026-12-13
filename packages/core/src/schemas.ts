@@ -6,6 +6,8 @@ import {
   ANCHOR_STATUSES,
   ANCHOR_TYPES,
   BIBLE_ENTRY_STATUSES,
+  CANDIDATE_KINDS,
+  CANDIDATE_STATUSES,
   CHAPTER_CONSISTENCY_STATUSES,
   CHAPTER_NARRATOR_TYPES,
   CHAPTER_REVISION_SOURCES,
@@ -20,14 +22,23 @@ import {
   KNOWLEDGE_STATUSES,
   L0_CATEGORIES,
   L0_SEVERITIES,
+  L1_CATEGORIES,
+  L1_SEVERITIES,
   NARRATIVE_MODES,
   PERMISSION_MODES,
   PLAN_ITEM_STATUSES,
   PLAN_LEVELS,
   PROJECT_STATUSES,
+  REVIEW_ISSUE_CATEGORIES,
+  REVIEW_ISSUE_LAYERS,
+  REVIEW_ISSUE_SEVERITIES,
+  REVIEW_ISSUE_STATUSES,
+  REVIEW_LAYERS,
   REVIEW_PRESETS,
+  REVIEW_RUN_STATUSES,
   SUMMARY_STATUSES,
-  TRUTH_STATUSES
+  TRUTH_STATUSES,
+  USAGE_FEATURES
 } from './enums'
 import type {
   AiProviderInput,
@@ -39,6 +50,7 @@ import type {
   BlueprintDraft,
   BlueprintIntake,
   BlueprintView,
+  CandidateView,
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterContextSection,
@@ -47,6 +59,7 @@ import type {
   ChapterExtraction,
   ChapterListItem,
   ChapterPlan,
+  ChapterReviewView,
   ChapterRevisionView,
   ChapterTime,
   ChapterView,
@@ -62,11 +75,17 @@ import type {
   ExtractionCandidate,
   JobRecord,
   L0Issue,
+  L1IssuePayload,
+  L1Review,
   PlanItemRow,
   ProjectCreateInput,
   ProjectManifest,
   ProjectSummary,
-  StoryContract
+  ReviewIssueView,
+  ReviewRunView,
+  StoryContract,
+  UsageFeatureSummary,
+  UsageSummary
 } from './types'
 
 // ---------------------------------------------------------------------------
@@ -101,6 +120,17 @@ export const KnowledgeStatusSchema = z.enum(KNOWLEDGE_STATUSES)
 export const ForeshadowActionSchema = z.enum(FORESHADOW_ACTIONS)
 export const L0CategorySchema = z.enum(L0_CATEGORIES)
 export const L0SeveritySchema = z.enum(L0_SEVERITIES)
+export const ReviewLayerSchema = z.enum(REVIEW_LAYERS)
+export const ReviewIssueLayerSchema = z.enum(REVIEW_ISSUE_LAYERS)
+export const ReviewRunStatusSchema = z.enum(REVIEW_RUN_STATUSES)
+export const ReviewIssueSeveritySchema = z.enum(REVIEW_ISSUE_SEVERITIES)
+export const ReviewIssueCategorySchema = z.enum(REVIEW_ISSUE_CATEGORIES)
+export const ReviewIssueStatusSchema = z.enum(REVIEW_ISSUE_STATUSES)
+export const L1SeveritySchema = z.enum(L1_SEVERITIES)
+export const L1CategorySchema = z.enum(L1_CATEGORIES)
+export const CandidateKindSchema = z.enum(CANDIDATE_KINDS)
+export const CandidateStatusSchema = z.enum(CANDIDATE_STATUSES)
+export const UsageFeatureSchema = z.enum(USAGE_FEATURES)
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -627,6 +657,102 @@ export const ChapterAnalysisViewSchema: z.ZodType<ChapterAnalysisView> = z
       .strict(),
     issues: z.array(L0IssueSchema),
     chapterTime: ChapterTimeSchema.nullable()
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Chapter review and candidate resolution (M4)
+// ---------------------------------------------------------------------------
+
+/** Strict model-output contract: advisory issues only, verbatim quote or null. */
+export const L1IssuePayloadSchema: z.ZodType<L1IssuePayload> = z
+  .object({
+    severity: L1SeveritySchema,
+    category: L1CategorySchema,
+    title: z.string().min(1),
+    description: z.string(),
+    suggestion: z.string(),
+    anchorQuote: z.string().max(300).nullable(),
+    confidence: z.number().min(0).max(1)
+  })
+  .strict()
+
+export const L1ReviewSchema: z.ZodType<L1Review> = z
+  .object({
+    issues: z.array(L1IssuePayloadSchema)
+  })
+  .strict()
+
+export const ReviewIssueViewSchema: z.ZodType<ReviewIssueView> = z
+  .object({
+    id: ExtractionIdSchema,
+    runId: ExtractionIdSchema,
+    layer: ReviewIssueLayerSchema,
+    severity: ReviewIssueSeveritySchema,
+    category: ReviewIssueCategorySchema,
+    title: z.string().min(1),
+    description: z.string(),
+    suggestion: z.string(),
+    anchorQuote: z.string().nullable(),
+    status: ReviewIssueStatusSchema,
+    dedupKey: z.string(),
+    resolutionReason: z.string().nullable(),
+    createdAt: z.string()
+  })
+  .strict()
+
+export const ReviewRunViewSchema: z.ZodType<ReviewRunView> = z
+  .object({
+    id: ExtractionIdSchema,
+    layer: ReviewLayerSchema,
+    status: ReviewRunStatusSchema,
+    model: z.string().nullable(),
+    promptVersionId: z.string().nullable(),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    createdAt: z.string(),
+    finishedAt: z.string().nullable()
+  })
+  .strict()
+
+export const CandidateViewSchema: z.ZodType<CandidateView> = z
+  .object({
+    id: ExtractionIdSchema,
+    kind: CandidateKindSchema,
+    payload: ExtractionCandidateSchema,
+    confidence: z.number().min(0).max(1),
+    sourceQuote: z.string().nullable(),
+    status: CandidateStatusSchema,
+    createdAt: z.string()
+  })
+  .strict()
+
+export const UsageFeatureSummarySchema: z.ZodType<UsageFeatureSummary> = z
+  .object({
+    feature: UsageFeatureSchema,
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const UsageSummarySchema: z.ZodType<UsageSummary> = z
+  .object({
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    cachedTokens: z.number().int().nonnegative(),
+    byFeature: z.array(UsageFeatureSummarySchema)
+  })
+  .strict()
+
+export const ChapterReviewViewSchema: z.ZodType<ChapterReviewView> = z
+  .object({
+    chapterId: ExtractionIdSchema,
+    revisionId: ExtractionIdSchema.nullable(),
+    runs: z.array(ReviewRunViewSchema),
+    issues: z.array(ReviewIssueViewSchema),
+    candidates: z.array(CandidateViewSchema),
+    context: ChapterContextPreviewSchema.nullable(),
+    usage: UsageSummarySchema
   })
   .strict()
 

@@ -5,6 +5,7 @@ import {
   newId,
   nowIso,
   type AnalysisStatus,
+  type CandidateStatus,
   type ChapterAnalysisView,
   type ChapterTime,
   type ExtractedEvent,
@@ -27,8 +28,7 @@ import {
   foreshadows,
   knowledge,
   reviewIssues,
-  reviewRuns,
-  type CandidateStatus
+  reviewRuns
 } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
 import {

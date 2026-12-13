@@ -154,5 +154,89 @@ export type L0Category = (typeof L0_CATEGORIES)[number]
 export const L0_SEVERITIES = ['blocker', 'high', 'medium', 'low', 'info'] as const
 export type L0Severity = (typeof L0_SEVERITIES)[number]
 
+// ---------------------------------------------------------------------------
+// Review and candidates (M4)
+// ---------------------------------------------------------------------------
+
+/** Review layers present in the schema; M4 writes and displays only L0/L1. */
+export const REVIEW_LAYERS = ['L0', 'L1', 'L2', 'L3'] as const
+export type ReviewLayer = (typeof REVIEW_LAYERS)[number]
+
+/** Issue layers the M4 review panel can show; L2/L3 are deferred. */
+export const REVIEW_ISSUE_LAYERS = ['L0', 'L1'] as const
+export type ReviewIssueLayer = (typeof REVIEW_ISSUE_LAYERS)[number]
+
+export const REVIEW_RUN_STATUSES = ['queued', 'running', 'done', 'error', 'cancelled'] as const
+export type ReviewRunStatus = (typeof REVIEW_RUN_STATUSES)[number]
+
+/** Stored issue severities: L0 may be a blocker, L1 is advisory. */
+export const REVIEW_ISSUE_SEVERITIES = ['blocker', 'high', 'medium', 'low', 'info'] as const
+export type ReviewIssueSeverity = (typeof REVIEW_ISSUE_SEVERITIES)[number]
+
+/** L1 model output may only use advisory severities (never `blocker`). */
+export const L1_SEVERITIES = ['high', 'medium', 'low', 'info'] as const
+export type L1Severity = (typeof L1_SEVERITIES)[number]
+
+export const REVIEW_ISSUE_CATEGORIES = [
+  'consistency',
+  'knowledge',
+  'timeline',
+  'foreshadow',
+  'plan',
+  'pacing',
+  'character',
+  'prose',
+  'continuity',
+  'style',
+  'safety'
+] as const
+export type ReviewIssueCategory = (typeof REVIEW_ISSUE_CATEGORIES)[number]
+
+/** L1 model categories; `safety` is reserved for later deterministic checks. */
+export const L1_CATEGORIES = [
+  'consistency',
+  'knowledge',
+  'timeline',
+  'foreshadow',
+  'plan',
+  'pacing',
+  'character',
+  'prose',
+  'continuity',
+  'style'
+] as const
+export type L1Category = (typeof L1_CATEGORIES)[number]
+
+export const REVIEW_ISSUE_STATUSES = [
+  'open',
+  'dismissed',
+  'fixed',
+  'converted',
+  'exception'
+] as const
+export type ReviewIssueStatus = (typeof REVIEW_ISSUE_STATUSES)[number]
+
+export const CANDIDATE_KINDS = ['fact', 'event', 'knowledge', 'foreshadow'] as const
+export type CandidateKind = (typeof CANDIDATE_KINDS)[number]
+
+export const CANDIDATE_STATUSES = ['pending', 'accepted', 'rejected', 'merged'] as const
+export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number]
+
+/** AI usage features recorded in `library.db.usage_ledger`. */
+export const USAGE_FEATURES = [
+  'blueprint',
+  'plan',
+  'generation',
+  'extraction',
+  'review_l1',
+  'review_l2',
+  'review_l3',
+  'summary',
+  'impact',
+  'import',
+  'other'
+] as const
+export type UsageFeature = (typeof USAGE_FEATURES)[number]
+
 export const AI_PROTOCOLS = ['openai_compatible', 'anthropic'] as const
 export type AiProtocol = (typeof AI_PROTOCOLS)[number]
