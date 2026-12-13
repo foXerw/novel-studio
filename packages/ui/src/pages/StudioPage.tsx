@@ -70,6 +70,9 @@ const STATUS_TONES: Record<ChapterStatus, BadgeTone> = {
 
 const LIVE_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'paused'])
 
+/** Delay before the optional instruction joins the context preview request. */
+const INSTRUCTION_PREVIEW_DELAY_MS = 400
+
 /** First writable chapter wins; when everything is canon, the last one wins. */
 function pickDefaultChapter(chapters: ChapterListItem[]): string | null {
   const writable = chapters.find((chapter) => chapter.status !== 'canon')
@@ -125,6 +128,7 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
   })
   const [chapterViewAttempt, setChapterViewAttempt] = useState(0)
   const [instruction, setInstruction] = useState('')
+  const [previewInstruction, setPreviewInstruction] = useState('')
   const [jobId, setJobId] = useState<string | null>(null)
   const [generationChapterId, setGenerationChapterId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -175,8 +179,22 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
     }
   }, [api, chaptersAttempt])
 
-  // The preview follows selection changes (and explicit retries). It never
-  // blocks generation: a failed preview only replaces this card's body.
+  // Debounce the optional instruction so the inspector follows typing without
+  // one request per keystroke. The trimmed value mirrors the generate payload;
+  // a blank instruction is omitted entirely.
+  useEffect(() => {
+    const trimmed = instruction.trim()
+    if (trimmed === '') {
+      setPreviewInstruction('')
+      return
+    }
+    const timer = setTimeout(() => setPreviewInstruction(trimmed), INSTRUCTION_PREVIEW_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [instruction])
+
+  // The preview follows selection and instruction changes (and explicit
+  // retries). It never blocks generation: a failed preview only replaces this
+  // card's body.
   useEffect(() => {
     if (selectedId === null) {
       setPreviewState({ status: 'loading' })
@@ -186,7 +204,11 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
     let active = true
     setPreviewState({ status: 'loading' })
     api.chapters
-      .previewContext({ chapterId: selectedId })
+      .previewContext(
+        previewInstruction.length > 0
+          ? { chapterId: selectedId, instruction: previewInstruction }
+          : { chapterId: selectedId }
+      )
       .then((preview) => {
         if (!active) return
         setPreviewState({ status: 'ready', preview })
@@ -199,7 +221,7 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
     return () => {
       active = false
     }
-  }, [api, selectedId, previewAttempt])
+  }, [api, selectedId, previewAttempt, previewInstruction])
 
   // The approved plan comes from the typed `chapters.get` view. It has its own
   // error/retry state, so neither a context-preview failure nor a plan failure

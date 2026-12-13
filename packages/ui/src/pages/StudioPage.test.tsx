@@ -371,6 +371,49 @@ describe('StudioPage', () => {
     )
   })
 
+  it('passes a debounced instruction to the context preview and refreshes the totals', async () => {
+    const previewContext = vi.fn<UiApi['chapters']['previewContext']>(async (input) => {
+      if (input.instruction === undefined) return chapterPreview()
+      return chapterPreview({
+        sections: [
+          ...chapterPreview().sections,
+          {
+            id: 'instruction',
+            label: '作者指令',
+            content: input.instruction,
+            estimatedTokens: 10,
+            included: true
+          }
+        ],
+        totalEstimatedTokens: 210
+      })
+    })
+    renderStudio({ previewContext })
+
+    await waitFor(() => expect(previewContext).toHaveBeenCalledWith({ chapterId: 'chapter-1' }))
+
+    const input = await screen.findByLabelText('本章指令（可选）')
+    fireEvent.change(input, { target: { value: '  节奏快一点  ' } })
+
+    await waitFor(
+      () =>
+        expect(previewContext).toHaveBeenLastCalledWith({
+          chapterId: 'chapter-1',
+          instruction: '节奏快一点'
+        }),
+      { timeout: 1500 }
+    )
+    expect(await screen.findByText(/上下文约 210 tokens/)).toBeInTheDocument()
+
+    // A blank instruction is omitted again, matching the generate payload.
+    fireEvent.change(input, { target: { value: '   ' } })
+    await waitFor(
+      () => expect(previewContext).toHaveBeenLastCalledWith({ chapterId: 'chapter-1' }),
+      { timeout: 1500 }
+    )
+    expect(await screen.findByText(/上下文约 200 tokens/)).toBeInTheDocument()
+  })
+
   it('opens the chapter when generation finishes', async () => {
     const jobsGet = vi.fn(async () =>
       makeJob({ id: 'job-1', type: 'generation', status: 'done' })
