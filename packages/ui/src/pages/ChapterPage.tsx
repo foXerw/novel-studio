@@ -83,6 +83,33 @@ function isStaleRevisionError(error: unknown): boolean {
 }
 
 /**
+ * Server commit preconditions mirrored after a defensive pre-commit flush. The
+ * flush marks a changed revision `stale`, so the caller must stop here instead
+ * of sending a commit the server is guaranteed to reject.
+ */
+function commitGateReason(
+  view: ChapterView,
+  analysis: ChapterAnalysisView | null
+): string | null {
+  const viewRevision = view.revision
+  if (viewRevision === null || viewRevision.status !== 'draft') {
+    return '当前版本不是草稿，无法定稿。'
+  }
+  if (viewRevision.analysisStatus !== 'ready') {
+    return viewRevision.analysisStatus === 'stale'
+      ? '正文已修改，分析已过期；请重新分析后再定稿。'
+      : '请先完成本章分析。'
+  }
+  if (analysis === null || analysis.status !== 'ready') return '请先完成本章分析。'
+  const blockers = analysis.issues.filter((issue) => issue.severity === 'blocker').length
+  if (blockers > 0) return `存在 ${blockers} 个硬冲突，解决后才能定稿。`
+  if (view.summary === null || view.summary.trim().length === 0) {
+    return '本章还没有摘要，无法定稿。'
+  }
+  return null
+}
+
+/**
  * P05/P09 chapter editor: the approved plan beside a serif manuscript body.
  *
  * Autosave debounces content changes by 600 ms and only runs for a draft
@@ -344,7 +371,12 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
         viewRef.current = nextView
         setLoadState({ status: 'ready', view: nextView })
       }
-      setAnalysisState({ status: 'ready', analysis: nextAnalysis })
+      // The reloaded revision wins when the pair disagrees: a stale chapter
+      // must never display a fresh `就绪` badge.
+      setAnalysisState({
+        status: 'ready',
+        analysis: reconcileAnalysisStatus(nextAnalysis)
+      })
     } catch (error) {
       if (!mountedRef.current || activeChapterRef.current !== target.chapterId) return
       const message = errorMessage(error)
@@ -405,6 +437,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
    */
   const analysisGateReason: string | null = (() => {
     if (analysisBusy) return '正在重新分析本章，请稍候…'
+    // An edit invalidates the analysis even before the autosave round-trip.
+    // The author must save and re-analyze the new body before 定稿.
+    if (isDirty) return '正文有未保存修改，请先保存并重新分析。'
     if (analysisState.status === 'loading') return '正在读取本章分析…'
     if (analysisState.status === 'error') return '分析状态读取失败，重试后才能定稿。'
     if (loadedAnalysis === null) return '本章尚未分析，无法定稿。'
@@ -440,6 +475,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     frozen ||
     saveState === '保存中' ||
     count === 0 ||
+    isDirty ||
     analysisGateReason !== null
 
   /**
@@ -733,9 +769,12 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
 
     const startChapterId = chapterId
     const contentToCommit = contentRef.current
-    // Defense in depth: the disabled button cannot be the only guard.
-    if (contentToCommit.trim().length === 0 || analysisGateReason !== null) return
-    const needsFlush = contentToCommit !== lastSavedContent
+    // Defense in depth: the disabled button cannot be the only guard. A dirty
+    // body can still reach this handler through a same-tick race, so it is
+    // flushed first and the server view is re-checked before committing.
+    if (contentToCommit.trim().length === 0) return
+    const needsFlush = contentToCommit !== lastSavedContentRef.current
+    if (!needsFlush && analysisGateReason !== null) return
     let revisionId = currentRevision.id
 
     clearSaveTimer()
@@ -763,6 +802,24 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
         lastSavedContentRef.current = contentToCommit
         revisionId = updated.revision?.id ?? revisionId
         applyRevisionAnalysisStatus(updated)
+
+        // The flush itself usually marks the analysis stale. Never send a
+        // commit the server is guaranteed to reject; surface the stale panel
+        // and leave the editor editable instead.
+        const postFlushReason = commitGateReason(updated, loadedAnalysis)
+        if (postFlushReason !== null) {
+          committedRef.current = false
+          setFrozen(false)
+          setSaveState('已保存')
+          setActionError({
+            title: '无法定稿',
+            message:
+              updated.revision?.analysisStatus === 'stale'
+                ? '正文已保存，分析已过期；请重新分析后再定稿。'
+                : postFlushReason
+          })
+          return
+        }
       }
 
       const committed = await api.chapters.commit({ chapterId, revisionId })
@@ -897,7 +954,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
           ? '当前版本不是草稿，只能阅读。'
           : count === 0
             ? '正文为空，不能定稿；先写一点正文。'
-            : '停笔 600 毫秒后自动保存；定稿前会先保存最新正文。'
+            : '停笔 600 毫秒后自动保存；修改正文后需要重新分析才能定稿。'
 
   return (
     <AppShell

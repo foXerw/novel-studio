@@ -97,6 +97,19 @@ function canonView(): ChapterView {
   })
 }
 
+/**
+ * Invokes the React onClick handler directly. Disabled buttons swallow real
+ * clicks, so this is the only deterministic way to exercise the same-tick
+ * race where the previous render still showed 定稿 as enabled while the
+ * editor refs already hold a dirty body.
+ */
+function invokeReactClick(element: HTMLElement): void {
+  const propsKey = Object.keys(element).find((key) => key.startsWith('__reactProps$'))
+  if (propsKey === undefined) throw new Error('React props are unavailable')
+  const props = (element as unknown as Record<string, { onClick?: () => void }>)[propsKey]
+  props?.onClick?.()
+}
+
 /** A complete analysis view, ready with no issues unless overridden. */
 function readyAnalysis(overrides: Partial<ChapterAnalysisView> = {}): ChapterAnalysisView {
   return makeChapterAnalysisView({
@@ -175,25 +188,105 @@ describe('ChapterPage', () => {
     expect(await screen.findByText('已保存')).toBeInTheDocument()
   })
 
-  it('flushes unsaved content before commit and then renders canon read-only', async () => {
+  it('commits a saved ready draft and renders canon read-only', async () => {
     const { updateDraft, commit } = renderEditor()
 
     expect(await screen.findByText('就绪')).toBeInTheDocument()
-    fireEvent.change(await screen.findByLabelText('正文'), {
-      target: { value: '定稿正文。' }
-    })
     fireEvent.click(screen.getByRole('button', { name: '定稿' }))
 
-    await waitFor(() => expect(updateDraft).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(commit).toHaveBeenCalledWith({ chapterId: 'chapter-1', revisionId: 'rev-1' })
+    )
+    expect(updateDraft).not.toHaveBeenCalled()
+    expect(await screen.findByText('已定稿')).toBeInTheDocument()
+    expect(screen.getByLabelText('正文')).toHaveAttribute('readonly')
+    expect(screen.queryByRole('button', { name: '定稿' })).not.toBeInTheDocument()
+  })
+
+  it('disables commit with a visible reason while the body is dirty', async () => {
+    renderEditor()
+
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('正文'), {
+      target: { value: '尚未保存的改动。' }
+    })
+
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    expect(screen.getByText('定稿已禁用')).toBeInTheDocument()
+    expect(
+      screen.getByText('正文有未保存修改，请先保存并重新分析。')
+    ).toBeInTheDocument()
+  })
+
+  it('flushes a same-tick dirty edit before commit when the analysis stays ready', async () => {
+    const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>(async (input) =>
+      draftView(input.content, 'ready')
+    )
+    const commit = vi.fn<UiApi['chapters']['commit']>(async () => canonView())
+    renderEditor({ updateDraft, commit })
+
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    const commitButton = screen.getByRole('button', { name: '定稿' })
+    expect(commitButton).toBeEnabled()
+
+    // The edit disables the button, but the handler still owns the defensive
+    // flush path for a same-tick click that raced the disabled state.
+    fireEvent.change(screen.getByLabelText('正文'), {
+      target: { value: '定稿前的新正文。' }
+    })
+    await act(async () => {
+      invokeReactClick(commitButton)
+    })
+
+    await waitFor(() =>
+      expect(updateDraft).toHaveBeenCalledWith({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-1',
+        content: '定稿前的新正文。'
+      })
+    )
     await waitFor(() =>
       expect(commit).toHaveBeenCalledWith({ chapterId: 'chapter-1', revisionId: 'rev-1' })
     )
     expect(updateDraft.mock.invocationCallOrder[0]).toBeLessThan(
-      commit.mock.invocationCallOrder[0]
+      commit.mock.invocationCallOrder[0]!
     )
     expect(await screen.findByText('已定稿')).toBeInTheDocument()
-    expect(screen.getByLabelText('正文')).toHaveAttribute('readonly')
-    expect(screen.queryByRole('button', { name: '定稿' })).not.toBeInTheDocument()
+  })
+
+  it('does not commit when the pre-commit flush marks the analysis stale', async () => {
+    const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>(async (input) =>
+      draftView(input.content, 'stale')
+    )
+    const commit = vi.fn<UiApi['chapters']['commit']>(async () => canonView())
+    renderEditor({ updateDraft, commit })
+
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    const commitButton = screen.getByRole('button', { name: '定稿' })
+    expect(commitButton).toBeEnabled()
+
+    fireEvent.change(screen.getByLabelText('正文'), {
+      target: { value: '会让分析过期的正文。' }
+    })
+    await act(async () => {
+      invokeReactClick(commitButton)
+    })
+
+    await waitFor(() =>
+      expect(updateDraft).toHaveBeenCalledWith({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-1',
+        content: '会让分析过期的正文。'
+      })
+    )
+    expect(await screen.findByText('无法定稿')).toBeInTheDocument()
+    expect(
+      screen.getByText('正文已保存，分析已过期；请重新分析后再定稿。')
+    ).toBeInTheDocument()
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    expect(commit).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
   })
 
   it('does not autosave or commit a canon chapter', async () => {
@@ -258,7 +351,7 @@ describe('ChapterPage', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 
-  it('disables commit for an empty body and re-enables it after typing', async () => {
+  it('disables commit for an empty body and for unsaved edits', async () => {
     renderEditor({ view: draftView('  \n ') })
 
     expect(await screen.findByText('就绪')).toBeInTheDocument()
@@ -269,8 +362,13 @@ describe('ChapterPage', () => {
 
     fireEvent.change(textarea, { target: { value: '一句正文。' } })
 
-    expect(commitButton).toBeEnabled()
+    // The empty-body hint clears, but the new text is unsaved and its analysis
+    // is out of date, so 定稿 stays closed until save + re-analysis.
+    expect(commitButton).toBeDisabled()
     expect(screen.queryByText('正文为空，不能定稿；先写一点正文。')).not.toBeInTheDocument()
+    expect(
+      screen.getByText('正文有未保存修改，请先保存并重新分析。')
+    ).toBeInTheDocument()
   })
 
   it('counts characters live with the core counter', async () => {
@@ -408,17 +506,14 @@ describe('ChapterPage', () => {
     renderEditor({ commit })
 
     expect(await screen.findByText('就绪')).toBeInTheDocument()
-    fireEvent.change(await screen.findByLabelText('正文'), {
-      target: { value: '待定稿正文。' }
-    })
     fireEvent.click(screen.getByRole('button', { name: '定稿' }))
 
     expect(await screen.findByText('数据库写入失败')).toBeInTheDocument()
     expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
-    // The pre-commit flush marked the local analysis stale, so the gate stays
-    // closed until the author re-analyzes the new body.
-    expect(screen.getByText('已过期')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    // The body was already saved and analyzed, so the failed commit does not
+    // invalidate the analysis and the author can retry.
+    expect(screen.getByText('就绪')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeEnabled()
   })
 
   it('renders analysis status, candidate counts, story time, and L0 issue details', async () => {
@@ -621,6 +716,10 @@ describe('ChapterPage', () => {
     const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>(async (input) =>
       draftView(input.content, 'stale')
     )
+    const get = vi
+      .fn<UiApi['chapters']['get']>()
+      .mockResolvedValueOnce(draftView(DRAFT_CONTENT, 'stale'))
+      .mockResolvedValueOnce(draftView('重新分析前的新正文。', 'ready'))
     const analysis = vi
       .fn<UiApi['chapters']['analysis']>()
       .mockResolvedValueOnce(readyAnalysis({ status: 'stale' }))
@@ -633,7 +732,7 @@ describe('ChapterPage', () => {
     )
 
     renderEditor({
-      view: draftView(DRAFT_CONTENT, 'stale'),
+      get,
       updateDraft,
       analysis,
       analyze,
@@ -661,6 +760,39 @@ describe('ChapterPage', () => {
       analyze.mock.invocationCallOrder[0]!
     )
     expect(await screen.findByText('就绪', {}, { timeout: 2500 })).toBeInTheDocument()
+  })
+
+  it('lets a stale reloaded chapter override a ready analysis response', async () => {
+    const get = vi
+      .fn<UiApi['chapters']['get']>()
+      .mockResolvedValueOnce(draftView(DRAFT_CONTENT, 'stale'))
+      .mockResolvedValueOnce(draftView(DRAFT_CONTENT, 'stale'))
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ status: 'stale' }))
+      .mockResolvedValueOnce(readyAnalysis({ status: 'ready' }))
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'done' })
+    )
+    const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
+    )
+
+    renderEditor({
+      get,
+      analysis,
+      analyze,
+      jobsGet
+    })
+
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
+    expect(await screen.findByText('分析中')).toBeInTheDocument()
+
+    await waitFor(() => expect(analysis).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    expect(screen.queryByText('就绪')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
   })
 
   it('does not start a reanalysis when the pre-analysis flush fails', async () => {
