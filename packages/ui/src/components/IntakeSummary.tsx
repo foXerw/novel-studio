@@ -41,7 +41,7 @@ export function IntakeSummary({ intake }: IntakeSummaryProps) {
         <div className="intake-card">
           <h3 className="intake-card-title">你已给的锚点</h3>
           {intake.anchors.length === 0 ? (
-            <p className="wizard-hint-text">还没有识别出“必须发生”的锚点。</p>
+            <p className="wizard-hint-text">还没有识别出锚点。</p>
           ) : (
             <ul className="intake-anchor-list">
               {intake.anchors.map((anchor, index) => (
@@ -61,7 +61,7 @@ export function IntakeSummary({ intake }: IntakeSummaryProps) {
             </ul>
           )}
           <p className="wizard-hint-text">
-            这些是“必须发生”的；后面可以改，但需要你确认。
+            「必须发生」的锚点需要你逐条批准；「建议发生」的可以按需调整。
           </p>
         </div>
 

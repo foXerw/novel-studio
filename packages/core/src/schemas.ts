@@ -187,6 +187,11 @@ export const StoryContractSchema: z.ZodType<StoryContract> = z
   })
   .strict()
 
+/**
+ * Cross-field constraints the persisted schema enforces with UNIQUE indexes.
+ * Catching them here (rather than in SQLite) lets malformed AI output take the
+ * one repair retry instead of failing the whole job after a paid call.
+ */
 export const BlueprintDraftSchema: z.ZodType<BlueprintDraft> = z
   .object({
     premise: z.string().trim().min(1),
@@ -197,6 +202,72 @@ export const BlueprintDraftSchema: z.ZodType<BlueprintDraft> = z
     plan: z.array(DraftPlanItemSchema)
   })
   .strict()
+  .superRefine((draft, ctx) => {
+    const entityKeys = new Set<string>()
+    draft.entities.forEach((entity, index) => {
+      if (entityKeys.has(entity.key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `实体 key 重复：${entity.key}`,
+          path: ['entities', index, 'key']
+        })
+      }
+      entityKeys.add(entity.key)
+    })
+
+    const aliasOwner = new Map<string, string>()
+    draft.entities.forEach((entity, entityIndex) => {
+      const localAliases = new Set<string>()
+      entity.aliases.forEach((alias, aliasIndex) => {
+        if (localAliases.has(alias)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `实体「${entity.name}」的别名重复：${alias}`,
+            path: ['entities', entityIndex, 'aliases', aliasIndex]
+          })
+        }
+        localAliases.add(alias)
+
+        const owner = aliasOwner.get(alias)
+        if (owner === undefined) {
+          aliasOwner.set(alias, entity.key)
+        } else if (owner !== entity.key) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `别名「${alias}」在实体「${owner}」与「${entity.key}」之间重复`,
+            path: ['entities', entityIndex, 'aliases', aliasIndex]
+          })
+        }
+      })
+    })
+
+    const planKeys = new Set<string>()
+    const visitPlan = (items: BlueprintDraft['plan'], path: (string | number)[]): void => {
+      items.forEach((item, index) => {
+        const itemPath = [...path, index]
+        if (planKeys.has(item.key)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `规划 key 重复：${item.key}`,
+            path: [...itemPath, 'key']
+          })
+        }
+        planKeys.add(item.key)
+        visitPlan(item.children, [...itemPath, 'children'])
+      })
+    }
+    visitPlan(draft.plan, ['plan'])
+
+    draft.bibleEntries.forEach((entry, index) => {
+      if (entry.entityKey !== null && !entityKeys.has(entry.entityKey)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `设定引用了未知实体：${entry.entityKey}`,
+          path: ['bibleEntries', index, 'entityKey']
+        })
+      }
+    })
+  })
 
 // ---------------------------------------------------------------------------
 // Persisted blueprint rows and view
@@ -220,7 +291,7 @@ export const BibleEntryRowSchema: z.ZodType<BibleEntryRow> = z
     id: z.string().min(1),
     entityId: z.string().min(1).nullable(),
     kind: DraftBibleKindSchema,
-    title: z.string().min(1),
+    title: z.string(),
     content: z.string(),
     status: BibleEntryStatusSchema,
     createdAt: z.string(),
@@ -275,12 +346,29 @@ export const BlueprintViewSchema: z.ZodType<BlueprintView> = z
 // AI settings
 // ---------------------------------------------------------------------------
 
+/** Base URL accepted by the main boundary: HTTP(S) only, matching the docs. */
+const HttpUrlSchema = z
+  .string()
+  .trim()
+  .url()
+  .refine(
+    (value) => {
+      try {
+        const { protocol } = new URL(value)
+        return protocol === 'http:' || protocol === 'https:'
+      } catch {
+        return false
+      }
+    },
+    { message: 'Base URL 必须使用 http 或 https' }
+  )
+
 export const AiProviderInputSchema: z.ZodType<AiProviderInput> = z
   .object({
     id: z.string().min(1),
     name: z.string().min(1),
     protocol: AiProtocolSchema,
-    baseUrl: z.string().trim().url(),
+    baseUrl: HttpUrlSchema,
     apiKey: z.string().min(1),
     defaultModel: z.string().min(1)
   })

@@ -196,10 +196,10 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
         <div className="blueprint-page">
           <header className="blueprint-head">
             <div>
-              <p className="eyebrow">M1 地基 · 蓝图审阅</p>
+              <p className="eyebrow">蓝图审阅</p>
               <h1 className="blueprint-title">蓝图审阅</h1>
               <p className="blueprint-subtitle">
-                先逐条批准关键剧情，再把蓝图交给 AI 生成规划。
+                先逐条批准关键剧情；通过后，锚点将锁定，成为后续创作的依据。
               </p>
             </div>
           </header>

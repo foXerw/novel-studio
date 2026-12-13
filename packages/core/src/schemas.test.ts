@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import type { AiSettingsInput, BlueprintDraft, BlueprintIntake, ProjectCreateInput } from './types'
+import type {
+  AiSettingsInput,
+  BibleEntryRow,
+  BlueprintDraft,
+  BlueprintIntake,
+  ProjectCreateInput
+} from './types'
 import {
   AiSettingsInputSchema,
+  BibleEntryRowSchema,
   BlueprintDraftSchema,
   BlueprintIntakeSchema,
   DraftPlanItemSchema,
@@ -152,6 +159,16 @@ describe('BlueprintIntakeSchema', () => {
 })
 
 describe('BlueprintDraftSchema', () => {
+  function cloneDraft(): BlueprintDraft {
+    return JSON.parse(JSON.stringify(validDraft)) as BlueprintDraft
+  }
+
+  function issuesOf(draft: BlueprintDraft): string {
+    const result = BlueprintDraftSchema.safeParse(draft)
+    expect(result.success).toBe(false)
+    return result.success ? '' : result.error.issues.map((issue) => issue.message).join('；')
+  }
+
   it('accepts a valid draft', () => {
     expect(BlueprintDraftSchema.parse(validDraft)).toEqual(validDraft)
   })
@@ -159,6 +176,53 @@ describe('BlueprintDraftSchema', () => {
   it('rejects a plan item with an unknown level', () => {
     const chapter = validDraft.plan[0].children[0]
     expect(DraftPlanItemSchema.safeParse({ ...chapter, level: 'scene' }).success).toBe(false)
+  })
+
+  it('rejects duplicate entity keys', () => {
+    const draft = cloneDraft()
+    draft.entities[1]!.key = draft.entities[0]!.key
+    expect(issuesOf(draft)).toContain('实体 key 重复')
+  })
+
+  it('rejects duplicate aliases within one entity', () => {
+    const draft = cloneDraft()
+    draft.entities[0]!.aliases.push(draft.entities[0]!.aliases[0]!)
+    expect(issuesOf(draft)).toContain('别名重复')
+  })
+
+  it('rejects duplicate aliases across entities', () => {
+    const draft = cloneDraft()
+    draft.entities[1]!.aliases.push(draft.entities[0]!.aliases[0]!)
+    expect(issuesOf(draft)).toContain('之间重复')
+  })
+
+  it('rejects duplicate plan keys anywhere in the tree', () => {
+    const draft = cloneDraft()
+    draft.plan[0]!.children[0]!.key = draft.plan[0]!.key
+    expect(issuesOf(draft)).toContain('规划 key 重复')
+  })
+
+  it('rejects a Bible entry referencing an unknown entity key', () => {
+    const draft = cloneDraft()
+    draft.bibleEntries[0]!.entityKey = 'missing'
+    expect(issuesOf(draft)).toContain('未知实体')
+  })
+})
+
+describe('BibleEntryRowSchema', () => {
+  it('accepts an empty persisted title', () => {
+    const row: BibleEntryRow = {
+      id: 'b1',
+      entityId: null,
+      kind: 'rule',
+      title: '',
+      content: '',
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    }
+
+    expect(BibleEntryRowSchema.parse(row)).toEqual(row)
   })
 })
 
@@ -183,6 +247,20 @@ describe('AiSettingsInputSchema', () => {
         provider: { ...validAiSettings.provider, baseUrl: 'not-a-url' }
       }).success
     ).toBe(false)
+  })
+
+  it('accepts http and https base URLs and rejects other protocols', () => {
+    const withBaseUrl = (baseUrl: string) => ({
+      ...validAiSettings,
+      provider: { ...validAiSettings.provider, baseUrl }
+    })
+
+    for (const baseUrl of ['http://localhost:11434/v1', 'https://api.example.com/v1']) {
+      expect(AiSettingsInputSchema.safeParse(withBaseUrl(baseUrl)).success).toBe(true)
+    }
+    expect(AiSettingsInputSchema.safeParse(withBaseUrl('ftp://example.com/v1')).success).toBe(
+      false
+    )
   })
 
   it('rejects an empty apiKey', () => {
