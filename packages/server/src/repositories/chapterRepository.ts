@@ -58,6 +58,15 @@ export interface RecentChapterSummary {
   content: string
 }
 
+/**
+ * Stored story-time span of one chapter. Both bounds stay null until a Canon
+ * commit records the extraction's `chapterTime`.
+ */
+export interface ChapterStoryTime {
+  startTick: number | null
+  endTick: number | null
+}
+
 type ChapterRevisionRow = typeof chapterRevisions.$inferSelect
 
 /** Only candidates at or above this confidence reach the Canon ledger. */
@@ -766,6 +775,24 @@ export class ChapterRepository {
     })
 
     return this.get(chapterId)
+  }
+
+  /**
+   * Returns the chapter's stored story-time span, or `null` when the chapter
+   * does not exist. Context assembly evaluates the state slice at `startTick`
+   * (the world as the target chapter opens); null bounds mean no story time was
+   * recorded, so the slice is not tick-bounded.
+   */
+  getStoryTime(chapterId: string): ChapterStoryTime | null {
+    const row = this.db
+      .select({
+        startTick: chapters.storyTimeStartTick,
+        endTick: chapters.storyTimeEndTick
+      })
+      .from(chapters)
+      .where(eq(chapters.id, chapterId))
+      .get()
+    return row ?? null
   }
 
   /**

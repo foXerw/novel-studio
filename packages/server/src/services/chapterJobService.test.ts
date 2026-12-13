@@ -252,7 +252,7 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
   const runner = new JobRunner(projectSqlite)
   const usage = new UsageRepository(librarySqlite)
   const consistency = new ConsistencyRepository(projectSqlite)
-  const context = new ChapterContextService({ blueprint, chapters })
+  const context = new ChapterContextService({ blueprint, chapters, consistency })
   const chapterService = new ChapterService({ chapters, context })
   const analysis = new ChapterAnalysisService({
     chapters,

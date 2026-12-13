@@ -907,6 +907,28 @@ describe('ChapterRepository context sources', () => {
       dispose(fixture)
     }
   })
+
+  it('exposes the stored chapter story time and null for a missing chapter', () => {
+    const fixture = createDraftFixture()
+    try {
+      // A planned/drafting chapter has no story time until the Canon commit
+      // copies the extraction's chapterTime onto the chapter row.
+      expect(fixture.chapters.getStoryTime(fixture.chapterId)).toEqual({
+        startTick: null,
+        endTick: null
+      })
+
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      expect(fixture.chapters.getStoryTime(fixture.chapterId)).toEqual({
+        startTick: DEFAULT_CHAPTER_TIME.startTick,
+        endTick: DEFAULT_CHAPTER_TIME.endTick
+      })
+      expect(fixture.chapters.getStoryTime('missing-chapter')).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
 })
 
 describe('ChapterRepository.commit', () => {

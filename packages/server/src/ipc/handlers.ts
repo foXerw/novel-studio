@@ -285,7 +285,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     })
     const chapterService = new ChapterService({
       chapters,
-      context: new ChapterContextService({ blueprint: repo, chapters })
+      context: new ChapterContextService({ blueprint: repo, chapters, consistency })
     })
     const analysis = new ChapterAnalysisService({
       chapters,

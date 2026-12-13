@@ -5,7 +5,10 @@ import {
   AppError,
   newId,
   nowIso,
-  type BlueprintDraft
+  type BlueprintDraft,
+  type FactPredicate,
+  type NarrativeMode,
+  type TruthStatus
 } from '@novel-studio/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import { estimateTokens } from '../ai/tokens'
@@ -13,6 +16,7 @@ import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
+import { ConsistencyRepository } from '../repositories/consistencyRepository'
 import { ChapterContextService } from './chapterContext'
 
 const draftMeta = {
@@ -44,6 +48,7 @@ interface ContextFixture {
   sqlite: SqliteDatabase
   blueprint: BlueprintRepository
   chapters: ChapterRepository
+  consistency: ConsistencyRepository
   context: ChapterContextService
   /** Materialized chapter ids in narrative order. */
   chapterIds: string[]
@@ -205,6 +210,223 @@ function markAnalysisReady(
     )
 }
 
+/** Blueprint entity id by its unique display name. */
+function entityIdByName(sqlite: SqliteDatabase, name: string): string {
+  const row = sqlite
+    .prepare<[string], { id: string }>('SELECT id FROM entities WHERE name = ?')
+    .get(name)
+  if (row === undefined) {
+    throw new Error(`测试蓝图缺少实体：${name}`)
+  }
+  return row.id
+}
+
+interface SeedFactOptions {
+  chapterId: string
+  order: number
+  subjectId: string
+  predicate: FactPredicate
+  objectId?: string | null
+  value?: string | null
+  validFromTick?: number | null
+  validToTick?: number | null
+  timePrecision?: 'exact' | 'approx' | 'unknown'
+  narrativeMode?: NarrativeMode
+  truthStatus?: TruthStatus
+  quote?: string | null
+  /** Defaults to `active`; `superseded` rows never reach a slice. */
+  status?: 'active' | 'superseded'
+}
+
+/**
+ * Inserts one committed fact plus its matching reveal, mirroring the rows Canon
+ * commit writes. The context service only ever reads committed ledger rows.
+ */
+function seedFact(sqlite: SqliteDatabase, options: SeedFactOptions): string {
+  const now = nowIso()
+  const id = newId()
+  const narrativeMode = options.narrativeMode ?? 'reality'
+  const truthStatus = options.truthStatus ?? 'true'
+  sqlite
+    .prepare(
+      `INSERT INTO facts (
+         id, subject_id, predicate, object_id, value_json, valid_from_tick,
+         valid_to_tick, time_precision, revealed_in_chapter_id, revealed_in_order,
+         asserted_in_chapter_id, source_revision_id, source_quote, narrative_mode,
+         truth_status, confidence, status, superseded_by_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 0.9, ?, NULL, ?, ?)`
+    )
+    .run(
+      id,
+      options.subjectId,
+      options.predicate,
+      options.objectId ?? null,
+      options.value === null || options.value === undefined
+        ? null
+        : JSON.stringify(options.value),
+      options.validFromTick ?? null,
+      options.validToTick ?? null,
+      options.timePrecision ?? 'unknown',
+      options.chapterId,
+      options.order,
+      options.chapterId,
+      options.quote ?? null,
+      narrativeMode,
+      truthStatus,
+      options.status ?? 'active',
+      now,
+      now
+    )
+  sqlite
+    .prepare<[string, string, string, number, TruthStatus, NarrativeMode, string]>(
+      `INSERT INTO fact_reveals (
+         id, fact_id, chapter_id, "order", truth_status, narrative_mode, note,
+         source_revision_id, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
+    )
+    .run(newId(), id, options.chapterId, options.order, truthStatus, narrativeMode, now)
+  return id
+}
+
+interface SeedKnowledgeOptions {
+  characterId: string
+  targetId?: string | null
+  propositionText?: string | null
+  learnedInChapterId: string
+  learnedInOrder: number
+  learnedAtTick?: number | null
+  status?: 'knows' | 'suspects' | 'false_belief' | 'forgets'
+  quote?: string | null
+}
+
+/** Inserts one committed character-knowledge row. */
+function seedKnowledge(sqlite: SqliteDatabase, options: SeedKnowledgeOptions): string {
+  const now = nowIso()
+  const id = newId()
+  sqlite
+    .prepare(
+      `INSERT INTO knowledge (
+         id, character_id, target_type, target_id, proposition_text, learned_at_tick,
+         learned_in_chapter_id, learned_in_order, status, confidence, source_revision_id,
+         source_quote, created_at, updated_at
+       ) VALUES (?, ?, 'entity', ?, ?, ?, ?, ?, ?, 0.9, NULL, ?, ?, ?)`
+    )
+    .run(
+      id,
+      options.characterId,
+      options.targetId ?? null,
+      options.propositionText ?? null,
+      options.learnedAtTick ?? null,
+      options.learnedInChapterId,
+      options.learnedInOrder,
+      options.status ?? 'knows',
+      options.quote ?? null,
+      now,
+      now
+    )
+  return id
+}
+
+interface SeedForeshadowOptions {
+  title: string
+  description?: string | null
+  plantedChapterId: string
+  dueByChapterId?: string | null
+  status?: 'open' | 'resolved' | 'abandoned'
+  importance?: 'low' | 'medium' | 'high'
+  relatedEntityIds?: string[]
+  quote?: string | null
+}
+
+/** Inserts one committed foreshadow row with its plant/due chapter links. */
+function seedForeshadow(
+  sqlite: SqliteDatabase,
+  options: SeedForeshadowOptions
+): string {
+  const now = nowIso()
+  const id = newId()
+  sqlite
+    .prepare(
+      `INSERT INTO foreshadows (
+         id, title, description, planted_chapter_id, planted_scene_id,
+         planned_payoff_chapter_id, due_by_chapter_id, resolved_chapter_id, status,
+         importance, related_entity_ids_json, setup_quote, payoff_quote, created_at,
+         updated_at
+       ) VALUES (?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, ?)`
+    )
+    .run(
+      id,
+      options.title,
+      options.description ?? null,
+      options.plantedChapterId,
+      options.dueByChapterId ?? null,
+      options.status ?? 'open',
+      options.importance ?? 'medium',
+      JSON.stringify(options.relatedEntityIds ?? []),
+      options.quote ?? null,
+      now,
+      now
+    )
+  return id
+}
+
+/** Inserts a pending extraction candidate tied to the canon chapter's run. */
+function seedPendingFactCandidate(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  quote: string,
+  value: string
+): void {
+  const revision = sqlite
+    .prepare<[string], { id: string }>(
+      "SELECT id FROM chapter_revisions WHERE chapter_id = ? AND status = 'canon'"
+    )
+    .get(chapterId)
+  const run = sqlite
+    .prepare<[string], { id: string }>(
+      'SELECT id FROM extraction_runs WHERE chapter_id = ? ORDER BY rowid DESC LIMIT 1'
+    )
+    .get(chapterId)
+  if (revision === undefined || run === undefined) {
+    throw new Error('测试夹具缺少定稿版本或抽取运行')
+  }
+  const subject = sqlite
+    .prepare<[], { id: string }>('SELECT id FROM entities ORDER BY rowid LIMIT 1')
+    .get()
+  if (subject === undefined) {
+    throw new Error('测试夹具缺少实体')
+  }
+  const payload = {
+    subjectId: subject.id,
+    predicate: 'has_ability',
+    objectId: null,
+    value,
+    validFromTick: null,
+    validToTick: null,
+    timePrecision: 'unknown',
+    narrativeMode: 'reality',
+    truthStatus: 'true',
+    quote,
+    confidence: 0.4
+  }
+  sqlite
+    .prepare<[string, string, string, string, string, string, string]>(
+      `INSERT INTO fact_candidates (
+         id, extraction_run_id, chapter_id, revision_id, kind, payload_json,
+         confidence, source_quote, status, created_at, resolved_at
+       ) VALUES (?, ?, ?, ?, 'fact', ?, 0.4, ?, 'pending', ?, NULL)`
+    )
+    .run(
+      newId(),
+      run.id,
+      chapterId,
+      revision.id,
+      JSON.stringify(payload),
+      quote,
+      nowIso()
+    )
+}
+
 /**
  * Real file-backed project database driven through the real blueprint/chapter
  * repositories. The approved blueprint always carries one must anchor (needed
@@ -225,6 +447,7 @@ function createContextFixture(options: ContextFixtureOptions = {}): ContextFixtu
 
     const blueprint = new BlueprintRepository(sqlite)
     const chapters = new ChapterRepository(sqlite)
+    const consistency = new ConsistencyRepository(sqlite)
     let chapterIds: string[] = []
 
     if (options.blueprintStatus !== 'missing') {
@@ -265,9 +488,11 @@ function createContextFixture(options: ContextFixtureOptions = {}): ContextFixtu
       sqlite,
       blueprint,
       chapters,
+      consistency,
       context: new ChapterContextService({
         blueprint,
         chapters,
+        consistency,
         budgetTokens: options.budgetTokens
       }),
       chapterIds
@@ -473,6 +698,7 @@ describe('ChapterContextService.preview', () => {
     const tightened = new ChapterContextService({
       blueprint: fixture.blueprint,
       chapters: fixture.chapters,
+      consistency: fixture.consistency,
       budgetTokens
     })
     const preview = tightened.preview(chapterId)
@@ -577,5 +803,466 @@ describe('ChapterContextService.preview', () => {
     expect(
       captureAppError(() => fixture.context.preview(fixture.chapterIds[1]!)).code
     ).toBe('BLUEPRINT_NOT_READY')
+  })
+})
+
+describe('ChapterContextService state slice', () => {
+  it('adds committed chapter-1 world facts to chapter-2 world-state', () => {
+    const fixture = createContextFixture()
+    const [chapterOne, chapterTwo] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    const shadow = entityIdByName(fixture.sqlite, '影子')
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'has_ability',
+      value: '听见影子说话',
+      quote: '少年第一次听见影子说话。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'relation',
+      objectId: shadow,
+      quote: '影子与他结盟。'
+    })
+
+    const preview = fixture.context.preview(chapterTwo!)
+    const worldState = preview.sections.find((section) => section.id === 'world-state')
+
+    expect(worldState?.label).toBe('世界状态')
+    expect(worldState?.content).toContain('少年')
+    expect(worldState?.content).toContain('拥有能力')
+    expect(worldState?.content).toContain('听见影子说话')
+    expect(worldState?.content).toContain('关系')
+    expect(worldState?.content).toContain('影子')
+    expect(worldState?.content).toContain('少年第一次听见影子说话。')
+    expect(worldState?.content).toContain('第1章')
+    expect(worldState?.content).toContain('真实')
+    expect(worldState?.content).toContain('现实')
+  })
+
+  it('orders state sections after anchors and before summaries with Chinese labels', () => {
+    const fixture = createContextFixture()
+    const [chapterOne, chapterTwo] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    const shadow = entityIdByName(fixture.sqlite, '影子')
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'has_ability',
+      value: '听见影子说话',
+      quote: '少年第一次听见影子说话。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'knows',
+      objectId: shadow,
+      truthStatus: 'claim',
+      quote: '影子声称王国被抹去。'
+    })
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      targetId: shadow,
+      learnedInChapterId: chapterOne!,
+      learnedInOrder: 1,
+      quote: '他记住了影子的名字。'
+    })
+    seedForeshadow(fixture.sqlite, {
+      title: '青铜钥匙',
+      plantedChapterId: chapterOne!,
+      dueByChapterId: chapterTwo!,
+      quote: '断剑插在雨中。'
+    })
+
+    const preview = fixture.context.preview(chapterTwo!, '节奏快一点')
+
+    expect(preview.sections.map((section) => section.id)).toEqual([
+      'story',
+      'chapter-plan',
+      'bible',
+      'entities',
+      'anchors',
+      'world-state',
+      'claims',
+      'knowledge',
+      'foreshadows',
+      `summary:${chapterOne}`,
+      'previous-ending',
+      'instruction'
+    ])
+    expect(preview.sections.map((section) => section.label)).toEqual([
+      '故事核心',
+      '本章计划',
+      'Bible 设定',
+      '实体',
+      '锚点',
+      '世界状态',
+      '声称与信念',
+      '角色认知',
+      '未回收伏笔',
+      '近章摘要：第一章 雨夜',
+      '上一章结尾',
+      '作者指令'
+    ])
+    expect(preview.droppedFor).toEqual([])
+  })
+
+  it('isolates claims and beliefs from the world-state bucket', () => {
+    const fixture = createContextFixture()
+    const [chapterOne, chapterTwo] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'has_ability',
+      value: '听见影子说话',
+      quote: '世界事实引文。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'located_at',
+      value: '无光之城',
+      truthStatus: 'claim',
+      quote: '声称引文。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'status',
+      value: '守夜人',
+      truthStatus: 'belief',
+      narrativeMode: 'dream',
+      quote: '信念引文。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'condition',
+      value: '疲惫',
+      narrativeMode: 'dream',
+      quote: '梦境引文。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'goal',
+      value: '寻找王国',
+      truthStatus: 'unknown',
+      quote: '未知引文。'
+    })
+
+    const preview = fixture.context.preview(chapterTwo!)
+    const worldState = preview.sections.find((section) => section.id === 'world-state')
+    const claims = preview.sections.find((section) => section.id === 'claims')
+
+    expect(worldState?.content).toContain('世界事实引文。')
+    expect(worldState?.content).not.toContain('声称引文。')
+    expect(worldState?.content).not.toContain('信念引文。')
+    // `true` + `dream` belongs to neither bucket.
+    expect(worldState?.content).not.toContain('梦境引文。')
+
+    expect(claims?.label).toBe('声称与信念')
+    expect(claims?.content).toContain('声称引文。')
+    expect(claims?.content).toContain('声称')
+    expect(claims?.content).toContain('信念引文。')
+    expect(claims?.content).toContain('信念')
+    expect(claims?.content).toContain('未知引文。')
+    expect(claims?.content).toContain('未知')
+    expect(claims?.content).not.toContain('世界事实引文。')
+    expect(claims?.content).not.toContain('梦境引文。')
+  })
+
+  it('adds character knowledge and open foreshadows, excluding later or resolved rows', () => {
+    const fixture = createContextFixture()
+    const [chapterOne, chapterTwo, chapterThree] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    const shadow = entityIdByName(fixture.sqlite, '影子')
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      targetId: shadow,
+      learnedInChapterId: chapterOne!,
+      learnedInOrder: 1,
+      quote: '他记住了影子的名字。'
+    })
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      propositionText: '影子背叛了他。',
+      learnedInChapterId: chapterThree!,
+      learnedInOrder: 3,
+      quote: '后来才知道的秘密。'
+    })
+    seedForeshadow(fixture.sqlite, {
+      title: '青铜钥匙',
+      description: '钥匙会开启无光之城。',
+      plantedChapterId: chapterOne!,
+      dueByChapterId: chapterTwo!,
+      importance: 'high',
+      relatedEntityIds: [hero, shadow],
+      quote: '断剑插在雨中。'
+    })
+    seedForeshadow(fixture.sqlite, {
+      title: '已经回收的伏笔',
+      plantedChapterId: chapterOne!,
+      status: 'resolved'
+    })
+
+    const preview = fixture.context.preview(chapterTwo!)
+    const knowledge = preview.sections.find((section) => section.id === 'knowledge')
+    const foreshadows = preview.sections.find((section) => section.id === 'foreshadows')
+
+    expect(knowledge?.label).toBe('角色认知')
+    expect(knowledge?.content).toContain('少年')
+    expect(knowledge?.content).toContain('知道')
+    expect(knowledge?.content).toContain('影子')
+    expect(knowledge?.content).toContain('他记住了影子的名字。')
+    expect(knowledge?.content).toContain('第1章')
+    expect(knowledge?.content).not.toContain('后来才知道的秘密。')
+
+    expect(foreshadows?.label).toBe('未回收伏笔')
+    expect(foreshadows?.content).toContain('青铜钥匙')
+    expect(foreshadows?.content).toContain('钥匙会开启无光之城。')
+    expect(foreshadows?.content).toContain('重要')
+    expect(foreshadows?.content).toContain('第2章')
+    expect(foreshadows?.content).toContain('断剑插在雨中。')
+    expect(foreshadows?.content).not.toContain('已经回收的伏笔')
+  })
+
+  it('never includes pending candidates or draft text in state sections', () => {
+    const fixture = createContextFixture({ draftSummary: '不要注入的草稿摘要。' })
+    const [chapterOne, chapterTwo] = fixture.chapterIds
+    seedPendingFactCandidate(fixture.sqlite, chapterOne!, '待定候选引文。', '候选能力')
+
+    const preview = fixture.context.preview(chapterTwo!)
+    const serialized = JSON.stringify(preview)
+
+    expect(serialized).not.toContain('待定候选引文。')
+    expect(serialized).not.toContain('候选能力')
+    expect(serialized).not.toContain('不要注入的草稿摘要。')
+    expect(preview.sections.some((section) => section.id === 'world-state')).toBe(false)
+  })
+
+  it('excludes facts revealed after the target chapter', () => {
+    const fixture = createContextFixture()
+    const [, chapterTwo, chapterThree] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    seedFact(fixture.sqlite, {
+      chapterId: chapterTwo!,
+      order: 2,
+      subjectId: hero,
+      predicate: 'status',
+      value: '踏入城门',
+      quote: '目标章揭示的事实。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterThree!,
+      order: 3,
+      subjectId: hero,
+      predicate: 'status',
+      value: '真相大白',
+      quote: '更晚章节揭示的事实。'
+    })
+
+    const preview = fixture.context.preview(chapterTwo!)
+    const worldState = preview.sections.find((section) => section.id === 'world-state')
+
+    expect(worldState?.content).toContain('目标章揭示的事实。')
+    expect(worldState?.content).not.toContain('更晚章节揭示的事实。')
+  })
+
+  it('evaluates world facts at the target chapter story tick', () => {
+    const fixture = createContextFixture()
+    const [chapterOne, chapterTwo] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'condition',
+      value: '旧伤',
+      validFromTick: 5,
+      validToTick: 10,
+      quote: '开局前有效。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'condition',
+      value: '戒备',
+      validFromTick: 10,
+      validToTick: 20,
+      quote: '开局时有效。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'condition',
+      value: '伤愈',
+      validFromTick: 20,
+      validToTick: 30,
+      quote: '之后才有效。'
+    })
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      propositionText: '城门的口令。',
+      learnedInChapterId: chapterOne!,
+      learnedInOrder: 1,
+      learnedAtTick: 5,
+      quote: '开局前已知。'
+    })
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      propositionText: '守光会的秘密。',
+      learnedInChapterId: chapterOne!,
+      learnedInOrder: 1,
+      learnedAtTick: 20,
+      quote: '之后才知道。'
+    })
+
+    // No stored story time means no tick bound.
+    const unbounded = fixture.context.preview(chapterTwo!)
+    const unboundedWorld = unbounded.sections.find((section) => section.id === 'world-state')
+    const unboundedKnowledge = unbounded.sections.find((section) => section.id === 'knowledge')
+    expect(unboundedWorld?.content).toContain('开局前有效。')
+    expect(unboundedWorld?.content).toContain('开局时有效。')
+    expect(unboundedWorld?.content).toContain('之后才有效。')
+    expect(unboundedKnowledge?.content).toContain('开局前已知。')
+    expect(unboundedKnowledge?.content).toContain('之后才知道。')
+
+    fixture.sqlite
+      .prepare('UPDATE chapters SET story_time_start_tick = 10, story_time_end_tick = 20 WHERE id = ?')
+      .run(chapterTwo!)
+
+    const bounded = fixture.context.preview(chapterTwo!)
+    const boundedWorld = bounded.sections.find((section) => section.id === 'world-state')
+    const boundedKnowledge = bounded.sections.find((section) => section.id === 'knowledge')
+    expect(boundedWorld?.content).toContain('开局时有效。')
+    expect(boundedWorld?.content).not.toContain('开局前有效。')
+    expect(boundedWorld?.content).not.toContain('之后才有效。')
+    expect(boundedKnowledge?.content).toContain('开局前已知。')
+    expect(boundedKnowledge?.content).not.toContain('之后才知道。')
+  })
+
+  it('drops claims before world-state and never drops knowledge or foreshadows', () => {
+    const fixture = createContextFixture()
+    const [chapterOne, chapterTwo] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    const shadow = entityIdByName(fixture.sqlite, '影子')
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'has_ability',
+      value: '听见影子说话',
+      quote: '世界事实。'.repeat(40)
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'knows',
+      objectId: shadow,
+      truthStatus: 'claim',
+      quote: '声称内容。'.repeat(40)
+    })
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      targetId: shadow,
+      learnedInChapterId: chapterOne!,
+      learnedInOrder: 1,
+      quote: '认知引文。'
+    })
+    seedForeshadow(fixture.sqlite, {
+      title: '青铜钥匙',
+      plantedChapterId: chapterOne!,
+      dueByChapterId: chapterTwo!,
+      quote: '伏笔引文。'
+    })
+
+    const full = fixture.context.preview(chapterTwo!)
+    const summary = full.sections.find((section) => section.id.startsWith('summary:'))!
+    const entities = full.sections.find((section) => section.id === 'entities')!
+    const bible = full.sections.find((section) => section.id === 'bible')!
+    const previousEnding = full.sections.find((section) => section.id === 'previous-ending')!
+    const claims = full.sections.find((section) => section.id === 'claims')!
+    const budget =
+      full.totalEstimatedTokens -
+      summary.estimatedTokens -
+      entities.estimatedTokens -
+      bible.estimatedTokens -
+      previousEnding.estimatedTokens -
+      claims.estimatedTokens
+
+    const tightened = new ChapterContextService({
+      blueprint: fixture.blueprint,
+      chapters: fixture.chapters,
+      consistency: fixture.consistency,
+      budgetTokens: budget
+    })
+    const preview = tightened.preview(chapterTwo!)
+
+    expect(preview.droppedFor).toEqual([
+      summary.label,
+      '实体',
+      'Bible 设定',
+      '上一章结尾',
+      '声称与信念'
+    ])
+    expect(preview.sections.find((section) => section.id === 'claims')?.included).toBe(false)
+    expect(preview.sections.find((section) => section.id === 'world-state')?.included).toBe(true)
+    expect(preview.sections.find((section) => section.id === 'knowledge')?.included).toBe(true)
+    expect(preview.sections.find((section) => section.id === 'foreshadows')?.included).toBe(true)
+    expect(preview.totalEstimatedTokens).toBe(budget)
+
+    const strict = new ChapterContextService({
+      blueprint: fixture.blueprint,
+      chapters: fixture.chapters,
+      consistency: fixture.consistency,
+      budgetTokens: 1
+    })
+    const strictPreview = strict.preview(chapterTwo!)
+
+    expect(strictPreview.droppedFor).toEqual([
+      summary.label,
+      '实体',
+      'Bible 设定',
+      '上一章结尾',
+      '声称与信念',
+      '世界状态',
+      '预算仍超出'
+    ])
+    expect(strictPreview.sections.find((section) => section.id === 'world-state')?.included).toBe(
+      false
+    )
+    expect(strictPreview.sections.find((section) => section.id === 'claims')?.included).toBe(false)
+    expect(strictPreview.sections.find((section) => section.id === 'knowledge')?.included).toBe(
+      true
+    )
+    expect(strictPreview.sections.find((section) => section.id === 'foreshadows')?.included).toBe(
+      true
+    )
+  })
+
+  it('omits state sections when the ledger is empty', () => {
+    const fixture = createContextFixture()
+    const preview = fixture.context.preview(fixture.chapterIds[1]!)
+    const ids = preview.sections.map((section) => section.id)
+
+    for (const id of ['world-state', 'claims', 'knowledge', 'foreshadows']) {
+      expect(ids).not.toContain(id)
+    }
   })
 })

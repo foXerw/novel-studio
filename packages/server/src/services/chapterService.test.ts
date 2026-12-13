@@ -22,6 +22,7 @@ import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
+import { ConsistencyRepository } from '../repositories/consistencyRepository'
 import { ChapterContextService } from './chapterContext'
 import { ChapterService } from './chapterService'
 
@@ -269,7 +270,8 @@ function createServiceFixture(options: ServiceFixtureOptions = {}): ServiceFixtu
       chapterIds = chapters.list().map((chapter) => chapter.id)
     }
 
-    const context = new ChapterContextService({ blueprint, chapters })
+    const consistency = new ConsistencyRepository(sqlite)
+    const context = new ChapterContextService({ blueprint, chapters, consistency })
     const service = new ChapterService({ chapters, context })
     const fixture: ServiceFixture = {
       dir,
