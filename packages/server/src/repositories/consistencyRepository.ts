@@ -54,6 +54,36 @@ export interface ExtractionRunStats {
   rejected: number
 }
 
+/**
+ * Atomic completion of one analysis attempt: candidates, L0 findings, the
+ * extraction run, and the revision's `ready` status all commit together.
+ */
+export interface CompleteAnalysisInput {
+  runId: string
+  chapterId: string
+  revisionId: string
+  /**
+   * Revision text the extraction quoted from. A mismatch means the draft was
+   * autosaved during the provider call, so the analysis must not be applied.
+   */
+  expectedContent: string
+  candidates: readonly ExtractionCandidate[]
+  issues: readonly L0Issue[]
+  stats: ExtractionRunStats
+}
+
+/**
+ * Failure bookkeeping for one analysis attempt. Only a revision still
+ * `running` is marked `error`; a concurrent edit leaves it `stale`.
+ */
+export interface FailAnalysisInput {
+  /** `null` when the attempt failed before a run row was created. */
+  runId: string | null
+  chapterId: string
+  revisionId: string
+  error: string
+}
+
 interface CandidateRowBase {
   id: string
   extractionRunId: string
@@ -113,6 +143,11 @@ function readChapterTime(statsJson: unknown): ChapterTime | null {
 function emptyCounts(): CandidateCounts {
   return { total: 0, pending: 0, accepted: 0, rejected: 0 }
 }
+
+/** Synchronous Drizzle transaction handle shared by the analysis write helpers. */
+type AnalysisWriteTransaction = Parameters<
+  Parameters<BetterSQLite3Database['transaction']>[0]
+>[0]
 
 function toCandidateRow(row: FactCandidateDbRow): CandidateRow {
   const candidate = ExtractionCandidateSchema.parse({
@@ -206,38 +241,7 @@ export class ConsistencyRepository {
   ): void {
     const now = nowIso()
     this.db.transaction((tx) => {
-      tx.update(factCandidates)
-        .set({ status: 'rejected', resolvedAt: now })
-        .where(
-          and(
-            eq(factCandidates.chapterId, chapterId),
-            eq(factCandidates.revisionId, revisionId),
-            eq(factCandidates.status, 'pending')
-          )
-        )
-        .run()
-
-      if (candidates.length === 0) {
-        return
-      }
-
-      tx.insert(factCandidates)
-        .values(
-          candidates.map((candidate) => ({
-            id: newId(),
-            extractionRunId: runId,
-            chapterId,
-            revisionId,
-            kind: candidate.kind,
-            payloadJson: candidate.data,
-            confidence: candidate.data.confidence,
-            sourceQuote: candidate.data.quote,
-            status: 'pending' as const,
-            createdAt: now,
-            resolvedAt: null
-          }))
-        )
-        .run()
+      this.writeCandidates(tx, runId, chapterId, revisionId, candidates, now)
     })
   }
 
@@ -359,71 +363,119 @@ export class ConsistencyRepository {
   saveL0Run(chapterId: string, revisionId: string, issues: readonly L0Issue[]): string {
     const runId = newId()
     const now = nowIso()
-
     this.db.transaction((tx) => {
-      const priorRunIds = tx
-        .select({ id: reviewRuns.id })
-        .from(reviewRuns)
+      this.writeL0Run(tx, runId, chapterId, revisionId, issues, now)
+    })
+    return runId
+  }
+
+  /**
+   * Applies one analysis attempt in a single transaction: verifies the revision
+   * is still `running` and its text still equals what extraction quoted (the CAS
+   * that stops a late analysis from marking a stale body `ready`), supersedes
+   * prior pending candidates, inserts the new ones, writes the L0 run/issues,
+   * completes the extraction run, and marks the revision `ready`. Any failure
+   * rolls the whole attempt back, leaving the run for `failAnalysis`.
+   */
+  completeAnalysis(input: CompleteAnalysisInput): void {
+    const now = nowIso()
+    this.db.transaction((tx) => {
+      const revision = tx
+        .select({
+          contentText: chapterRevisions.contentText,
+          analysisStatus: chapterRevisions.analysisStatus
+        })
+        .from(chapterRevisions)
         .where(
           and(
-            eq(reviewRuns.layer, 'L0'),
-            eq(reviewRuns.targetId, chapterId),
-            eq(reviewRuns.revisionId, revisionId)
+            eq(chapterRevisions.id, input.revisionId),
+            eq(chapterRevisions.chapterId, input.chapterId)
           )
         )
-        .all()
-        .map((row) => row.id)
-
-      if (priorRunIds.length > 0) {
-        tx.update(reviewIssues)
-          .set({ status: 'dismissed', updatedAt: now })
-          .where(
-            and(inArray(reviewIssues.runId, priorRunIds), eq(reviewIssues.status, 'open'))
-          )
-          .run()
+        .get()
+      if (revision === undefined) {
+        throw new AppError('NOT_FOUND', '版本不存在')
+      }
+      if (
+        revision.analysisStatus !== 'running' ||
+        revision.contentText !== input.expectedContent
+      ) {
+        throw new AppError('INVALID_INPUT', '正文已变化，请重新分析')
       }
 
-      tx.insert(reviewRuns)
-        .values({
-          id: runId,
-          scope: 'chapter',
-          targetId: chapterId,
-          revisionId,
-          layer: 'L0',
-          preset: null,
-          status: 'done',
-          model: null,
-          startedAt: now,
-          finishedAt: now,
-          createdAt: now
+      const run = tx
+        .select({
+          chapterId: extractionRuns.chapterId,
+          revisionId: extractionRuns.revisionId,
+          status: extractionRuns.status
         })
-        .run()
+        .from(extractionRuns)
+        .where(eq(extractionRuns.id, input.runId))
+        .get()
+      if (
+        run === undefined ||
+        run.chapterId !== input.chapterId ||
+        run.revisionId !== input.revisionId ||
+        run.status !== 'running'
+      ) {
+        throw new AppError('INVALID_INPUT', '分析任务状态已变化，请重新分析')
+      }
 
-      if (issues.length > 0) {
-        tx.insert(reviewIssues)
-          .values(
-            issues.map((issue) => ({
-              id: newId(),
-              runId,
-              severity: issue.severity,
-              category: issue.category,
-              title: issue.title,
-              description: issue.description,
-              suggestion: issue.suggestion,
-              anchorQuote: issue.anchorQuote,
-              status: 'open' as const,
-              dedupKey: issue.dedupKey,
-              targetType: issue.targetType,
-              targetId: issue.targetId,
-              createdAt: now,
-              updatedAt: now
-            }))
+      this.writeCandidates(
+        tx,
+        input.runId,
+        input.chapterId,
+        input.revisionId,
+        input.candidates,
+        now
+      )
+      this.writeL0Run(tx, newId(), input.chapterId, input.revisionId, input.issues, now)
+
+      tx.update(extractionRuns)
+        .set({ status: 'done', statsJson: input.stats, finishedAt: now, error: null })
+        .where(and(eq(extractionRuns.id, input.runId), eq(extractionRuns.status, 'running')))
+        .run()
+      tx.update(chapterRevisions)
+        .set({ analysisStatus: 'ready', analysisError: null })
+        .where(
+          and(
+            eq(chapterRevisions.id, input.revisionId),
+            eq(chapterRevisions.chapterId, input.chapterId),
+            eq(chapterRevisions.analysisStatus, 'running')
+          )
+        )
+        .run()
+    })
+  }
+
+  /**
+   * Records a failed analysis attempt: fails the extraction run when it is
+   * still `running`, and marks the revision `error` only while it is still
+   * `running`. A concurrent autosave (`stale`) is never overwritten.
+   */
+  failAnalysis(input: FailAnalysisInput): void {
+    const now = nowIso()
+    this.db.transaction((tx) => {
+      if (input.runId !== null) {
+        tx.update(extractionRuns)
+          .set({ status: 'error', error: input.error, finishedAt: now })
+          .where(
+            and(eq(extractionRuns.id, input.runId), eq(extractionRuns.status, 'running'))
           )
           .run()
       }
-    })
 
-    return runId
+      tx.update(chapterRevisions)
+        .set({ analysisStatus: 'error', analysisError: input.error })
+        .where(
+          and(
+            eq(chapterRevisions.id, input.revisionId),
+            eq(chapterRevisions.chapterId, input.chapterId),
+            eq(chapterRevisions.analysisStatus, 'running')
+          )
+        )
+        .run()
+    })
   }
 
   /** Open blocker L0 issues for one revision, in insertion order. */
@@ -513,6 +565,118 @@ export class ConsistencyRepository {
       chapterOrder,
       storyTick
     )
+  }
+
+  /** Supersedes prior pending rows and inserts this run's candidates. */
+  private writeCandidates(
+    tx: AnalysisWriteTransaction,
+    runId: string,
+    chapterId: string,
+    revisionId: string,
+    candidates: readonly ExtractionCandidate[],
+    now: string
+  ): void {
+    tx.update(factCandidates)
+      .set({ status: 'rejected', resolvedAt: now })
+      .where(
+        and(
+          eq(factCandidates.chapterId, chapterId),
+          eq(factCandidates.revisionId, revisionId),
+          eq(factCandidates.status, 'pending')
+        )
+      )
+      .run()
+
+    if (candidates.length === 0) {
+      return
+    }
+
+    tx.insert(factCandidates)
+      .values(
+        candidates.map((candidate) => ({
+          id: newId(),
+          extractionRunId: runId,
+          chapterId,
+          revisionId,
+          kind: candidate.kind,
+          payloadJson: candidate.data,
+          confidence: candidate.data.confidence,
+          sourceQuote: candidate.data.quote,
+          status: 'pending' as const,
+          createdAt: now,
+          resolvedAt: null
+        }))
+      )
+      .run()
+  }
+
+  /** Creates the completed L0 run, closing prior open L0 issues for the revision. */
+  private writeL0Run(
+    tx: AnalysisWriteTransaction,
+    runId: string,
+    chapterId: string,
+    revisionId: string,
+    issues: readonly L0Issue[],
+    now: string
+  ): void {
+    const priorRunIds = tx
+      .select({ id: reviewRuns.id })
+      .from(reviewRuns)
+      .where(
+        and(
+          eq(reviewRuns.layer, 'L0'),
+          eq(reviewRuns.targetId, chapterId),
+          eq(reviewRuns.revisionId, revisionId)
+        )
+      )
+      .all()
+      .map((row) => row.id)
+
+    if (priorRunIds.length > 0) {
+      tx.update(reviewIssues)
+        .set({ status: 'dismissed', updatedAt: now })
+        .where(and(inArray(reviewIssues.runId, priorRunIds), eq(reviewIssues.status, 'open')))
+        .run()
+    }
+
+    tx.insert(reviewRuns)
+      .values({
+        id: runId,
+        scope: 'chapter',
+        targetId: chapterId,
+        revisionId,
+        layer: 'L0',
+        preset: null,
+        status: 'done',
+        model: null,
+        startedAt: now,
+        finishedAt: now,
+        createdAt: now
+      })
+      .run()
+
+    if (issues.length > 0) {
+      tx.insert(reviewIssues)
+        .values(
+          issues.map((issue) => ({
+            id: newId(),
+            runId,
+            severity: issue.severity,
+            category: issue.category,
+            title: issue.title,
+            description: issue.description,
+            suggestion: issue.suggestion,
+            anchorQuote: issue.anchorQuote,
+            status: 'open' as const,
+            dedupKey: issue.dedupKey,
+            targetType: issue.targetType,
+            targetId: issue.targetId,
+            createdAt: now,
+            updatedAt: now
+          }))
+        )
+        .run()
+    }
   }
 
   /**

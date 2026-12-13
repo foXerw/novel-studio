@@ -923,3 +923,131 @@ describe('ConsistencyRepository.stateSlice', () => {
     }
   })
 })
+
+describe('ConsistencyRepository.completeAnalysis', () => {
+  it('rolls back candidates, L0 rows, run completion, and ready when any write fails', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'running')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+
+      // Bypasses the TS union to force a review_issues CHECK violation after
+      // the candidate insert, proving the whole attempt rolls back.
+      const invalidIssue = {
+        ...blockerIssue(),
+        severity: 'invalid-severity' as L0Issue['severity']
+      }
+
+      expect(() =>
+        fixture.repo.completeAnalysis({
+          runId,
+          chapterId: 'chapter-1',
+          revisionId: 'revision-1',
+          expectedContent: '正文',
+          candidates: [factCandidate('entity-hero')],
+          issues: [invalidIssue],
+          stats: {
+            chapterTime: { label: '第一夜', startTick: 1, endTick: 2 },
+            total: 1,
+            pending: 1,
+            accepted: 0,
+            rejected: 0
+          }
+        })
+      ).toThrow()
+
+      // Every partial write was rolled back; the revision/run stay running for
+      // the caller's failure bookkeeping.
+      expect(countRows(fixture.sqlite, 'fact_candidates')).toBe(0)
+      expect(countRows(fixture.sqlite, 'review_runs')).toBe(0)
+      expect(countRows(fixture.sqlite, 'review_issues')).toBe(0)
+      const revision = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get('revision-1')
+      expect(revision).toEqual({ analysis_status: 'running', analysis_error: null })
+      const run = fixture.sqlite
+        .prepare<[string], { status: string; stats_json: string | null }>(
+          'SELECT status, stats_json FROM extraction_runs WHERE id = ?'
+        )
+        .get(runId)
+      expect(run).toEqual({ status: 'running', stats_json: null })
+
+      fixture.repo.failAnalysis({
+        runId,
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        error: '写入失败'
+      })
+      expect(
+        fixture.sqlite
+          .prepare<[], { analysis_status: string; analysis_error: string | null }>(
+            "SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = 'revision-1'"
+          )
+          .get()
+      ).toEqual({ analysis_status: 'error', analysis_error: '写入失败' })
+      expect(
+        fixture.sqlite
+          .prepare<[], { status: string; error: string | null }>(
+            'SELECT status, error FROM extraction_runs'
+          )
+          .get()
+      ).toEqual({ status: 'error', error: '写入失败' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('keeps a stale revision stale and error-free when failure bookkeeping runs', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'running')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+
+      // A concurrent autosave wins the race.
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE chapter_revisions SET analysis_status = 'stale', analysis_error = NULL WHERE id = ?"
+        )
+        .run('revision-1')
+
+      fixture.repo.failAnalysis({
+        runId,
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        error: '正文已变化，请重新分析'
+      })
+
+      expect(
+        fixture.sqlite
+          .prepare<[], { analysis_status: string; analysis_error: string | null }>(
+            "SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = 'revision-1'"
+          )
+          .get()
+      ).toEqual({ analysis_status: 'stale', analysis_error: null })
+      expect(
+        fixture.sqlite
+          .prepare<[], { status: string }>('SELECT status FROM extraction_runs')
+          .get()
+      ).toEqual({ status: 'error' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})

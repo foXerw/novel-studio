@@ -11,6 +11,7 @@ import {
 import { describe, expect, it } from 'vitest'
 import { EXTRACTION_PROMPT_VERSION_ID } from '../ai/prompts'
 import { FakeAiProvider } from '../ai/providers/fake'
+import type { AiGenerationRequest, AiGenerationResult, AiProvider } from '../ai/types'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
@@ -302,6 +303,30 @@ function insertionOrderedRunIds(fixture: AnalysisFixture): string[] {
     .map((row) => row.id)
 }
 
+/**
+ * Runs an edit hook (a concurrent autosave) while the "provider" is in flight,
+ * then returns a valid extraction built from the pre-edit content.
+ */
+class EditingProvider implements AiProvider {
+  constructor(
+    private readonly payload: ChapterExtraction,
+    private readonly onGenerate: () => void
+  ) {}
+
+  async generateObject<T>(req: AiGenerationRequest<T>): Promise<AiGenerationResult<T>> {
+    void req
+    this.onGenerate()
+    return {
+      object: this.payload as T,
+      usage: { inputTokens: 10, outputTokens: 5 }
+    }
+  }
+
+  async testConnection(): Promise<void> {
+    // Unused in these tests.
+  }
+}
+
 describe('ChapterAnalysisService.analyze', () => {
   it('extracts, persists candidates and L0, completes the run, and marks the revision ready', async () => {
     const fixture = createFixture()
@@ -521,6 +546,94 @@ describe('ChapterAnalysisService.analyze', () => {
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('NOT_FOUND')
       expect(countRows(fixture, 'extraction_runs')).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('leaves a concurrently edited revision stale instead of applying late analysis', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = new EditingProvider(makeExtraction(fixture.ids), () => {
+        fixture.chapters.updateDraft(
+          fixture.chapterId,
+          fixture.revisionId,
+          '分析期间改动的正文。'
+        )
+      })
+
+      const error = await fixture.analysis
+        .analyze({
+          chapterId: fixture.chapterId,
+          revisionId: fixture.revisionId,
+          provider,
+          model: 'test-model'
+        })
+        .catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('INVALID_INPUT')
+      expect((error as AppError).message).toBe('正文已变化，请重新分析')
+
+      // The autosave's `stale` (and cleared error) survives the late failure.
+      const revision = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get(fixture.revisionId)
+      expect(revision).toEqual({ analysis_status: 'stale', analysis_error: null })
+
+      // Nothing from the late attempt was persisted.
+      expect(countRows(fixture, 'fact_candidates')).toBe(0)
+      expect(countRows(fixture, 'review_runs')).toBe(0)
+      expect(countRows(fixture, 'review_issues')).toBe(0)
+      for (const table of ['facts', 'events', 'knowledge', 'foreshadows']) {
+        expect(countRows(fixture, table)).toBe(0)
+      }
+
+      const run = fixture.sqlite
+        .prepare<[], { status: string }>('SELECT status FROM extraction_runs ORDER BY rowid')
+        .get()
+      expect(run?.status).toBe('error')
+
+      const analysis = fixture.analysis.getAnalysis(fixture.chapterId)
+      expect(analysis).toMatchObject({
+        status: 'stale',
+        candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 },
+        issues: []
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('refuses to analyze a chapter committed while the analysis was queued', async () => {
+    const fixture = createFixture()
+    try {
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      const provider = new FakeAiProvider()
+
+      const error = await fixture.analysis
+        .analyze({
+          chapterId: fixture.chapterId,
+          revisionId: fixture.revisionId,
+          provider,
+          model: 'test-model'
+        })
+        .catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('INVALID_INPUT')
+      expect((error as AppError).message).toBe('已定稿章节不能重新分析')
+      expect(countRows(fixture, 'extraction_runs')).toBe(0)
+
+      // The canon revision's analysis status is not mutated by the rejected run.
+      const revision = fixture.sqlite
+        .prepare<[string], { analysis_status: string }>(
+          'SELECT analysis_status FROM chapter_revisions WHERE id = ?'
+        )
+        .get(fixture.revisionId)
+      expect(revision?.analysis_status).toBe('none')
     } finally {
       dispose(fixture)
     }

@@ -59,17 +59,23 @@ export class ChapterAnalysisService {
 
   async analyze(input: ChapterAnalysisInput): Promise<ChapterAnalysisView> {
     const { chapterId, revisionId } = input
-    // Setting `running` first both validates the revision belongs to the
-    // chapter and reserves the status before any persistence happens.
+    // Load before reserving `running`: a canon chapter or a revision that is no
+    // longer current must not mutate any analysis state.
+    const view = this.chapters.get(chapterId)
+    if (view.chapter.status === 'canon') {
+      throw new AppError('INVALID_INPUT', '已定稿章节不能重新分析')
+    }
+    const revision = view.revision
+    if (revision === null || revision.id !== revisionId) {
+      throw new AppError('NOT_FOUND', '版本不存在')
+    }
+    // `expectedContent` pins the exact text extraction quoted; a concurrent
+    // autosave changes `content_text` and makes `completeAnalysis` reject.
+    const expectedContent = revision.content
     this.consistency.setAnalysisStatus(chapterId, revisionId, 'running')
 
     let runId: string | null = null
     try {
-      const view = this.chapters.get(chapterId)
-      const revision = view.revision
-      if (revision === null || revision.id !== revisionId) {
-        throw new AppError('NOT_FOUND', '版本不存在')
-      }
       // Extraction resolves entity ids and anchors from the approved blueprint.
       if (this.blueprints.get() === null) {
         throw new AppError('BLUEPRINT_NOT_READY', '尚未生成故事蓝图')
@@ -86,14 +92,12 @@ export class ChapterAnalysisService {
 
       const extracted = await this.extraction.extract({
         chapter: view,
-        content: revision.content,
+        content: expectedContent,
         provider: input.provider,
         model: input.model,
         signal: input.signal,
         onUsage: input.onUsage
       })
-
-      this.consistency.saveCandidates(runId, chapterId, revisionId, extracted.candidates)
 
       const issues = runL0({
         chapterId,
@@ -102,18 +106,25 @@ export class ChapterAnalysisService {
         prior,
         candidates: extracted.candidates
       })
-      this.consistency.saveL0Run(chapterId, revisionId, issues)
 
       // `total` is pre-validation; saved candidates are exactly `total - dropped`.
       const candidateCount = extracted.stats.total - extracted.stats.dropped
-      this.consistency.completeExtractionRun(runId, {
-        chapterTime: extracted.extraction.chapterTime,
-        total: extracted.stats.total,
-        pending: candidateCount,
-        accepted: 0,
-        rejected: 0
+      // One transaction: CAS, candidates, L0, run completion, and `ready`.
+      this.consistency.completeAnalysis({
+        runId,
+        chapterId,
+        revisionId,
+        expectedContent,
+        candidates: extracted.candidates,
+        issues,
+        stats: {
+          chapterTime: extracted.extraction.chapterTime,
+          total: extracted.stats.total,
+          pending: candidateCount,
+          accepted: 0,
+          rejected: 0
+        }
       })
-      this.consistency.setAnalysisStatus(chapterId, revisionId, 'ready')
 
       const analysis = this.consistency.getAnalysis(chapterId)
       if (analysis === null) {
@@ -123,10 +134,9 @@ export class ChapterAnalysisService {
     } catch (error) {
       const message = errorMessage(error)
       try {
-        if (runId !== null) {
-          this.consistency.failExtractionRun(runId, message)
-        }
-        this.consistency.setAnalysisStatus(chapterId, revisionId, 'error', message)
+        // Only a still-running revision becomes `error`; a concurrent autosave
+        // leaves `stale` and its cleared error untouched.
+        this.consistency.failAnalysis({ runId, chapterId, revisionId, error: message })
       } catch {
         // Preserve the original typed failure if error bookkeeping also fails.
       }
