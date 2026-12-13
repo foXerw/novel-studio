@@ -1,16 +1,59 @@
 import {
   AppError,
+  countCharacters,
+  newId,
   nowIso,
+  type ChapterDraft,
   type ChapterListItem,
+  type ChapterRevisionSource,
+  type ChapterRevisionView,
   type ChapterView,
   type PlanItemStatus,
   type PlanLevel
 } from '@novel-studio/core'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, lt } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { alias } from 'drizzle-orm/sqlite-core'
-import { chapters, planItems, volumes } from '../db/projectSchema'
+import { chapters, chapterRevisions, planItems, summaries, volumes } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
+
+/** Source metadata recorded on every generated draft revision. */
+export interface ChapterDraftMeta {
+  model: string | null
+  promptVersionId: string | null
+  source: ChapterRevisionSource
+}
+
+/** One active chapter summary in narrative order, used by generation context. */
+export interface RecentChapterSummary {
+  chapterId: string
+  chapterOrder: number
+  chapterTitle: string
+  content: string
+}
+
+type ChapterRevisionRow = typeof chapterRevisions.$inferSelect
+
+/** Maps a persisted revision row onto the renderer-facing view. */
+function toRevisionView(row: ChapterRevisionRow): ChapterRevisionView {
+  return {
+    id: row.id,
+    chapterId: row.chapterId,
+    revisionNo: row.revisionNo,
+    parentRevisionId: row.parentRevisionId,
+    rootRevisionId: row.rootRevisionId,
+    content: row.contentText,
+    format: row.format,
+    source: row.source,
+    model: row.model,
+    promptVersionId: row.promptVersionId,
+    status: row.status,
+    wordCount: row.wordCount,
+    diffSummary: row.diffSummary,
+    createdAt: row.createdAt,
+    approvedAt: row.approvedAt
+  }
+}
 
 /** Approved volume/chapter plan row enriched with its parent's plan metadata. */
 interface ApprovedPlanItem {
@@ -27,9 +70,11 @@ interface ApprovedPlanItem {
 }
 
 /**
- * Reads the materialized M2 chapter tree. `materializeFromPlan` mirrors approved
+ * Reads and writes the M2 chapter tree. `materializeFromPlan` mirrors approved
  * volume/chapter plan items into `volumes`/`chapters`; `list`/`get` hydrate the
- * studio views. Draft and commit flows extend this class in later tasks.
+ * studio views; `createDraft`/`updateDraft` persist generated drafts and
+ * autosaves; `listRecentSummaries`/`previousCanonContent` feed generation
+ * context. Atomic canon commit extends this class in Task 4.
  */
 export class ChapterRepository {
   private readonly db: BetterSQLite3Database
@@ -174,8 +219,9 @@ export class ChapterRepository {
 
   /**
    * Returns one hydrated chapter: its header state, the approved plan item's
-   * beats, and its volume title. Revision/summary hydration arrives with the
-   * draft and commit flows.
+   * beats, its volume title, and the current revision/summary. A canon chapter
+   * exposes its canon revision and active summary; a draft exposes its latest
+   * draft revision and staged draft summary.
    */
   get(chapterId: string): ChapterView {
     const row = this.db
@@ -215,6 +261,12 @@ export class ChapterRepository {
       throw new AppError('NOT_FOUND', '章节不存在')
     }
 
+    const revisionRow = this.currentRevision(row.id, row.canonRevisionId)
+    const summaryRow =
+      revisionRow === undefined
+        ? undefined
+        : this.currentSummary(row.id, row.canonRevisionId === null ? 'draft' : 'active')
+
     return {
       chapter: {
         id: row.id,
@@ -245,8 +297,265 @@ export class ChapterRepository {
         summary: row.planSummary ?? '',
         beats: row.planBeatsJson ?? []
       },
-      revision: null,
-      summary: null
+      revision: revisionRow === undefined ? null : toRevisionView(revisionRow),
+      summary: summaryRow ?? null
     }
+  }
+
+  /**
+   * Persists one generated draft in a single transaction: allocates the next
+   * `revision_no`, roots the revision lineage, inserts the draft revision,
+   * supersedes the chapter's prior draft summaries, stages the new draft
+   * summary, and marks the chapter `drafting` with the fresh word count. The
+   * plan title stays authoritative, so the chapter title is never touched.
+   */
+  createDraft(chapterId: string, draft: ChapterDraft, meta: ChapterDraftMeta): ChapterView {
+    const now = nowIso()
+    const revisionId = newId()
+    const wordCount = countCharacters(draft.content)
+
+    this.db.transaction((tx) => {
+      const chapter = tx
+        .select({ id: chapters.id })
+        .from(chapters)
+        .where(eq(chapters.id, chapterId))
+        .get()
+      if (chapter === undefined) {
+        throw new AppError('NOT_FOUND', '章节不存在')
+      }
+
+      const latest = tx
+        .select({
+          id: chapterRevisions.id,
+          revisionNo: chapterRevisions.revisionNo,
+          rootRevisionId: chapterRevisions.rootRevisionId
+        })
+        .from(chapterRevisions)
+        .where(eq(chapterRevisions.chapterId, chapterId))
+        .orderBy(desc(chapterRevisions.revisionNo))
+        .limit(1)
+        .get()
+
+      // The first revision roots the lineage; later ones inherit the existing root.
+      const rootRevisionId =
+        latest === undefined ? revisionId : (latest.rootRevisionId ?? latest.id)
+
+      tx.insert(chapterRevisions)
+        .values({
+          id: revisionId,
+          chapterId,
+          revisionNo: latest === undefined ? 1 : latest.revisionNo + 1,
+          parentRevisionId: latest?.id ?? null,
+          rootRevisionId,
+          contentText: draft.content,
+          contentJson: null,
+          format: 'markdown',
+          source: meta.source,
+          model: meta.model,
+          promptVersionId: meta.promptVersionId,
+          status: 'draft',
+          wordCount,
+          diffSummary: null,
+          createdAt: now,
+          approvedAt: null
+        })
+        .run()
+
+      tx.update(summaries)
+        .set({ status: 'superseded', updatedAt: now })
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1),
+            eq(summaries.status, 'draft')
+          )
+        )
+        .run()
+
+      tx.insert(summaries)
+        .values({
+          id: newId(),
+          scope: 'chapter',
+          targetId: chapterId,
+          level: 1,
+          content: draft.summary,
+          sourceRevisionIdsJson: [revisionId],
+          version: 1,
+          status: 'draft',
+          model: meta.model,
+          createdAt: now,
+          updatedAt: now
+        })
+        .run()
+
+      tx.update(chapters)
+        .set({ status: 'drafting', wordCount, updatedAt: now })
+        .where(eq(chapters.id, chapterId))
+        .run()
+    })
+
+    return this.get(chapterId)
+  }
+
+  /**
+   * Autosaves a draft revision's Markdown body and refreshes the chapter word
+   * count. Canon chapters and non-draft revisions are rejected; the staged
+   * summary is intentionally left untouched.
+   */
+  updateDraft(chapterId: string, revisionId: string, content: string): ChapterView {
+    const now = nowIso()
+    const wordCount = countCharacters(content)
+
+    this.db.transaction((tx) => {
+      const chapter = tx
+        .select({ id: chapters.id, status: chapters.status })
+        .from(chapters)
+        .where(eq(chapters.id, chapterId))
+        .get()
+      if (chapter === undefined) {
+        throw new AppError('NOT_FOUND', '章节不存在')
+      }
+      if (chapter.status === 'canon') {
+        throw new AppError('INVALID_INPUT', '已定稿章节不能修改')
+      }
+
+      const revision = tx
+        .select({
+          id: chapterRevisions.id,
+          chapterId: chapterRevisions.chapterId,
+          status: chapterRevisions.status
+        })
+        .from(chapterRevisions)
+        .where(eq(chapterRevisions.id, revisionId))
+        .get()
+      if (revision === undefined) {
+        throw new AppError('NOT_FOUND', '版本不存在')
+      }
+      if (revision.chapterId !== chapterId) {
+        throw new AppError('INVALID_INPUT', '版本不属于该章节')
+      }
+      if (revision.status !== 'draft') {
+        throw new AppError('INVALID_INPUT', '只能修改草稿版本')
+      }
+
+      tx.update(chapterRevisions)
+        .set({ contentText: content, wordCount })
+        .where(and(eq(chapterRevisions.id, revisionId), eq(chapterRevisions.status, 'draft')))
+        .run()
+      tx.update(chapters)
+        .set({ wordCount, updatedAt: now })
+        .where(eq(chapters.id, chapterId))
+        .run()
+    })
+
+    return this.get(chapterId)
+  }
+
+  /**
+   * Returns the latest active chapter summaries in narrative order. Only
+   * `active` L1 chapter summaries qualify, so staged drafts from uncommitted
+   * chapters never leak into another chapter's generation context.
+   */
+  listRecentSummaries(limit: number): RecentChapterSummary[] {
+    if (limit <= 0) {
+      return []
+    }
+    const rows = this.db
+      .select({
+        chapterId: chapters.id,
+        chapterOrder: chapters.order,
+        chapterTitle: chapters.title,
+        content: summaries.content
+      })
+      .from(summaries)
+      .innerJoin(chapters, eq(chapters.id, summaries.targetId))
+      .where(
+        and(
+          eq(summaries.scope, 'chapter'),
+          eq(summaries.level, 1),
+          eq(summaries.status, 'active')
+        )
+      )
+      // Pick the most recent chapters first, then restore narrative order.
+      .orderBy(desc(chapters.order))
+      .limit(limit)
+      .all()
+    return rows.reverse()
+  }
+
+  /**
+   * Returns the tail of the nearest earlier canon chapter's body, or `null`
+   * when the chapter has no earlier canon neighbor.
+   */
+  previousCanonContent(chapterId: string, maxChars: number): string | null {
+    const chapter = this.db
+      .select({ order: chapters.order })
+      .from(chapters)
+      .where(eq(chapters.id, chapterId))
+      .get()
+    if (chapter === undefined) {
+      throw new AppError('NOT_FOUND', '章节不存在')
+    }
+
+    const previous = this.db
+      .select({ content: chapterRevisions.contentText })
+      .from(chapters)
+      .innerJoin(chapterRevisions, eq(chapterRevisions.id, chapters.canonRevisionId))
+      .where(lt(chapters.order, chapter.order))
+      .orderBy(desc(chapters.order))
+      .limit(1)
+      .get()
+    if (previous === undefined) {
+      return null
+    }
+    if (maxChars <= 0) {
+      return ''
+    }
+    return Array.from(previous.content).slice(-maxChars).join('')
+  }
+
+  /** Current canon revision when committed, otherwise the latest draft revision. */
+  private currentRevision(
+    chapterId: string,
+    canonRevisionId: string | null
+  ): ChapterRevisionRow | undefined {
+    if (canonRevisionId !== null) {
+      return this.db
+        .select()
+        .from(chapterRevisions)
+        .where(
+          and(
+            eq(chapterRevisions.id, canonRevisionId),
+            eq(chapterRevisions.chapterId, chapterId)
+          )
+        )
+        .get()
+    }
+    return this.db
+      .select()
+      .from(chapterRevisions)
+      .where(and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'draft')))
+      .orderBy(desc(chapterRevisions.revisionNo))
+      .limit(1)
+      .get()
+  }
+
+  /** Staged draft summary for a draft revision, active summary for canon. */
+  private currentSummary(chapterId: string, status: 'draft' | 'active'): string | undefined {
+    return this.db
+      .select({ content: summaries.content })
+      .from(summaries)
+      .where(
+        and(
+          eq(summaries.scope, 'chapter'),
+          eq(summaries.targetId, chapterId),
+          eq(summaries.level, 1),
+          eq(summaries.status, status)
+        )
+      )
+      .orderBy(desc(summaries.createdAt))
+      .limit(1)
+      .get()?.content
   }
 }

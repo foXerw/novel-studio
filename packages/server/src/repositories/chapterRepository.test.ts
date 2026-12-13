@@ -136,6 +136,81 @@ function dispose(fixture: ChapterFixture): void {
   rmSync(fixture.dir, { recursive: true, force: true })
 }
 
+/** Materialized chapter fixture: the starting state for every draft-flow test. */
+function createMaterializedFixture(): ChapterFixture {
+  const fixture = createChapterFixture()
+  fixture.chapters.materializeFromPlan()
+  return fixture
+}
+
+const draftMeta = {
+  model: 'm',
+  promptVersionId: 'chapter.generate.v1',
+  source: 'ai'
+} as const
+
+/**
+ * Simulates Task 4's atomic commit (canon revision, active summary, chapter
+ * pointer) so this task can prove autosave and context queries reject or skip
+ * non-canon rows before `ChapterRepository.commit` ships.
+ */
+function commitChapter(
+  fixture: ChapterFixture,
+  chapterId: string,
+  revisionId: string
+): void {
+  const now = nowIso()
+  fixture.sqlite.transaction(() => {
+    fixture.sqlite
+      .prepare<[string, string]>(
+        "UPDATE chapter_revisions SET status = 'canon', approved_at = ? WHERE id = ? AND status = 'draft'"
+      )
+      .run(now, revisionId)
+    fixture.sqlite
+      .prepare<[string, string]>(
+        "UPDATE summaries SET status = 'active', updated_at = ? WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'draft'"
+      )
+      .run(now, chapterId)
+    const activeSummary = fixture.sqlite
+      .prepare<[string], { id: string }>(
+        "SELECT id FROM summaries WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'active'"
+      )
+      .get(chapterId)
+    fixture.sqlite
+      .prepare<[string, string, string, string]>(
+        "UPDATE chapters SET status = 'canon', canon_revision_id = ?, summary_id = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(revisionId, activeSummary!.id, now, chapterId)
+  })()
+}
+
+interface DraftFixture extends ChapterFixture {
+  chapterId: string
+  revisionId: string
+  commit(): void
+}
+
+/** Materialized fixture with one AI draft on the first chapter. */
+function createDraftFixture(): DraftFixture {
+  const fixture = createMaterializedFixture()
+  const chapterId = fixture.chapters.list()[0]!.id
+  const draft = fixture.chapters.createDraft(
+    chapterId,
+    { content: '雨落在城墙上，钟声的结尾。', summary: '第一章摘要。' },
+    draftMeta
+  )
+  const revisionId = draft.revision!.id
+
+  return {
+    ...fixture,
+    chapterId,
+    revisionId,
+    commit(): void {
+      commitChapter(fixture, chapterId, revisionId)
+    }
+  }
+}
+
 function captureAppError(action: () => unknown): AppError {
   try {
     action()
@@ -327,6 +402,167 @@ describe('ChapterRepository.list/get', () => {
     try {
       const error = captureAppError(() => fixture.chapters.get('missing'))
       expect(error.code).toBe('NOT_FOUND')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository.createDraft', () => {
+  it('creates a draft revision and a draft summary; later drafts supersede the old draft summary', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapter = fixture.chapters.list()[0]!
+      const first = fixture.chapters.createDraft(
+        chapter.id,
+        { content: '雨落在城墙上。', summary: '守夜人发现钟声停了。' },
+        draftMeta
+      )
+      expect(first.revision).toMatchObject({
+        revisionNo: 1,
+        status: 'draft',
+        content: '雨落在城墙上。',
+        source: 'ai',
+        model: 'm',
+        promptVersionId: 'chapter.generate.v1',
+        wordCount: 7
+      })
+      expect(first.summary).toBe('守夜人发现钟声停了。')
+      expect(first.chapter.status).toBe('drafting')
+      expect(first.chapter.wordCount).toBe(7)
+      // The plan title stays authoritative; creating a draft never renames it.
+      expect(first.chapter.title).toBe('第一章 雨夜')
+      expect(ChapterViewSchema.safeParse(first).success).toBe(true)
+
+      const second = fixture.chapters.createDraft(
+        chapter.id,
+        { content: '第二稿。', summary: '第二稿摘要。' },
+        draftMeta
+      )
+      expect(second.revision).toMatchObject({
+        revisionNo: 2,
+        parentRevisionId: first.revision!.id,
+        rootRevisionId: first.revision!.id,
+        content: '第二稿。'
+      })
+      expect(second.summary).toBe('第二稿摘要。')
+      expect(second.chapter.wordCount).toBe(4)
+
+      const summaries = fixture.sqlite
+        .prepare<[], { status: string; content: string }>(
+          "SELECT status, content FROM summaries WHERE scope = 'chapter' ORDER BY rowid"
+        )
+        .all()
+      expect(summaries).toEqual([
+        { status: 'superseded', content: '守夜人发现钟声停了。' },
+        { status: 'draft', content: '第二稿摘要。' }
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository.updateDraft', () => {
+  it('autosaves only draft revisions and rejects a canon revision', () => {
+    const fixture = createDraftFixture()
+    try {
+      const view = fixture.chapters.updateDraft(
+        fixture.chapterId,
+        fixture.revisionId,
+        '人工改过的正文。'
+      )
+      expect(view.revision?.content).toBe('人工改过的正文。')
+      expect(view.revision?.wordCount).toBe(8)
+      expect(view.chapter.wordCount).toBe(8)
+      // Autosave refreshes the body only; the draft summary is not regenerated.
+      expect(view.summary).toBe('第一章摘要。')
+
+      const missing = captureAppError(() =>
+        fixture.chapters.updateDraft(fixture.chapterId, 'missing', 'x')
+      )
+      expect(missing.code).toBe('NOT_FOUND')
+
+      fixture.commit()
+      expect(() =>
+        fixture.chapters.updateDraft(fixture.chapterId, fixture.revisionId, '迟到的自动保存')
+      ).toThrow('已定稿章节不能修改')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository context sources', () => {
+  it('returns only active summaries and the previous canon ending', () => {
+    const fixture = createDraftFixture()
+    try {
+      const chapter1Id = fixture.chapterId
+      const chapter2Id = fixture.chapters.list()[1]!.id
+      fixture.commit()
+
+      const committed = fixture.chapters.get(chapter1Id)
+      expect(committed.revision).toMatchObject({
+        status: 'canon',
+        content: '雨落在城墙上，钟声的结尾。'
+      })
+      expect(committed.summary).toBe('第一章摘要。')
+      expect(ChapterViewSchema.safeParse(committed).success).toBe(true)
+
+      fixture.chapters.createDraft(
+        chapter2Id,
+        { content: '第二章草稿。', summary: '第二章草稿摘要。' },
+        draftMeta
+      )
+      const draftChapter = fixture.chapters.get(chapter2Id)
+      expect(draftChapter.revision).toMatchObject({ status: 'draft', content: '第二章草稿。' })
+      expect(draftChapter.summary).toBe('第二章草稿摘要。')
+      expect(ChapterViewSchema.safeParse(draftChapter).success).toBe(true)
+
+      expect(fixture.chapters.listRecentSummaries(3)).toEqual([
+        {
+          chapterId: chapter1Id,
+          chapterOrder: 1,
+          chapterTitle: '第一章 雨夜',
+          content: '第一章摘要。'
+        }
+      ])
+      expect(fixture.chapters.previousCanonContent(chapter2Id, 4)).toBe('的结尾。')
+      expect(fixture.chapters.previousCanonContent(chapter1Id, 500)).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('caps recent summaries to the latest canon chapters in narrative order', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second] = fixture.chapters.list()
+      const firstDraft = fixture.chapters.createDraft(
+        first!.id,
+        { content: '第一章正文结尾。', summary: '第一章摘要。' },
+        draftMeta
+      )
+      commitChapter(fixture, first!.id, firstDraft.revision!.id)
+      const secondDraft = fixture.chapters.createDraft(
+        second!.id,
+        { content: '第二章正文结尾。', summary: '第二章摘要。' },
+        draftMeta
+      )
+      commitChapter(fixture, second!.id, secondDraft.revision!.id)
+
+      expect(fixture.chapters.listRecentSummaries(1)).toEqual([
+        {
+          chapterId: second!.id,
+          chapterOrder: 2,
+          chapterTitle: '第二章 无光之城',
+          content: '第二章摘要。'
+        }
+      ])
+      expect(
+        fixture.chapters.listRecentSummaries(10).map((summary) => summary.chapterOrder)
+      ).toEqual([1, 2])
+      expect(fixture.chapters.previousCanonContent(second!.id, 5)).toBe('正文结尾。')
     } finally {
       dispose(fixture)
     }
