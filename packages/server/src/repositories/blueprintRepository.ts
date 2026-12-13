@@ -66,11 +66,52 @@ const EMPTY_STORY_CONTRACT: StoryContract = {
   endingDirection: ''
 }
 
+function emptyStoryContract(): StoryContract {
+  return { ...EMPTY_STORY_CONTRACT, themes: [] }
+}
+
+/**
+ * Hydrates a complete story contract from persisted JSON. Real projects start
+ * with `'{}'`, and older/partial rows may miss fields, so every value falls
+ * back to the empty contract rather than leaking `undefined` into the view.
+ */
 function parseStoryContract(raw: string | null): StoryContract {
+  const contract = emptyStoryContract()
   if (raw === null) {
-    return { ...EMPTY_STORY_CONTRACT, themes: [] }
+    return contract
   }
-  return JSON.parse(raw) as StoryContract
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return contract
+  }
+  if (typeof parsed !== 'object' || parsed === null) {
+    return contract
+  }
+
+  const record = parsed as Record<string, unknown>
+  if (typeof record.genre === 'string') contract.genre = record.genre
+  if (typeof record.tone === 'string') contract.tone = record.tone
+  if (Array.isArray(record.themes)) {
+    contract.themes = record.themes.filter((theme): theme is string => typeof theme === 'string')
+  }
+  if (typeof record.audience === 'string') contract.audience = record.audience
+  if (typeof record.endingDirection === 'string') {
+    contract.endingDirection = record.endingDirection
+  }
+  return contract
+}
+
+function isEmptyStoryContract(contract: StoryContract): boolean {
+  return (
+    contract.genre === '' &&
+    contract.tone === '' &&
+    contract.themes.length === 0 &&
+    contract.audience === '' &&
+    contract.endingDirection === ''
+  )
 }
 
 /**
@@ -278,9 +319,10 @@ export class BlueprintRepository {
       .orderBy(asc(planItems.order), asc(planItems.createdAt), sql`rowid asc`)
       .all()
 
+    const storyContract = parseStoryContract(projectRow.storyContractJson)
     const isEmpty =
       projectRow.premise === null &&
-      projectRow.storyContractJson === null &&
+      isEmptyStoryContract(storyContract) &&
       entityRows.length === 0 &&
       bibleEntryRows.length === 0 &&
       anchorRows.length === 0 &&
@@ -345,7 +387,7 @@ export class BlueprintRepository {
 
     return {
       premise: projectRow.premise ?? '',
-      storyContract: parseStoryContract(projectRow.storyContractJson),
+      storyContract,
       entities: mappedEntities,
       bibleEntries: mappedBibleEntries,
       anchors: mappedAnchors,
@@ -427,10 +469,11 @@ export class BlueprintRepository {
     const view = this.get()
     if (
       view === null ||
+      view.planItems.length === 0 ||
       view.mustAnchorCount === 0 ||
       view.approvedMustAnchorCount !== view.mustAnchorCount
     ) {
-      throw new AppError('BLUEPRINT_NOT_READY', '请先批准全部必选锚点')
+      throw new AppError('BLUEPRINT_NOT_READY', '请先批准全部必选锚点并生成规划')
     }
 
     const now = nowIso()

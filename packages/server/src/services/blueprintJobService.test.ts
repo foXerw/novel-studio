@@ -146,7 +146,8 @@ function createFixture(): JobServiceFixture {
   const now = nowIso()
   projectSqlite
     .prepare<[string, string, string, string]>(
-      'INSERT INTO project (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)'
+      `INSERT INTO project (id, title, story_contract_json, created_at, updated_at)
+       VALUES (?, ?, '{}', ?, ?)`
     )
     .run(projectId, '测试项目', now, now)
   librarySqlite

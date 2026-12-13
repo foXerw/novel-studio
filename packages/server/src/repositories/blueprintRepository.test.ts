@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   AppError,
+  BlueprintViewSchema,
   newId,
   nowIso,
   type BlueprintDraft,
@@ -166,6 +167,26 @@ describe('BlueprintRepository.get', () => {
       expect(fixture.repo.get()).toBeNull()
       const error = captureAppError(() => fixture.repo.approve())
       expect(error.code).toBe('BLUEPRINT_NOT_READY')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('returns null for a freshly created project with the app story-contract default', () => {
+    const fixture = createFixture()
+    try {
+      // ProjectRegistry.create seeds premise = NULL and story_contract_json = '{}'.
+      fixture.sqlite
+        .prepare<[string, string]>('UPDATE project SET story_contract_json = ? WHERE id = ?')
+        .run('{}', fixture.projectId)
+
+      expect(fixture.repo.get()).toBeNull()
+
+      const draft = makeDraft()
+      const view = fixture.repo.saveDraft(draft)
+      expect(view.storyContract).toEqual(draft.storyContract)
+      expect(BlueprintViewSchema.safeParse(view).success).toBe(true)
+      expect(fixture.repo.get()).toEqual(view)
     } finally {
       dispose(fixture)
     }
@@ -520,6 +541,29 @@ describe('BlueprintRepository approval', () => {
       expect(JSON.parse(auditRows[0]?.after_json ?? 'null')).toMatchObject({ approved: true })
 
       expect(fixture.repo.get()).toEqual(approved)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects approve() when must anchors are approved but no plan exists', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft({ plan: [] }))
+      const mustAnchors = view.anchors.filter((anchor) => anchor.hardness === 'must')
+      expect(mustAnchors.length).toBeGreaterThan(0)
+      for (const anchor of mustAnchors) {
+        fixture.repo.approveAnchor(anchor.id)
+      }
+
+      const ready = fixture.repo.get()
+      expect(ready?.planItems).toEqual([])
+      expect(ready?.mustAnchorCount).toBe(mustAnchors.length)
+      expect(ready?.approvedMustAnchorCount).toBe(mustAnchors.length)
+      expect(ready?.approved).toBe(false)
+
+      expect(captureAppError(() => fixture.repo.approve()).code).toBe('BLUEPRINT_NOT_READY')
+      expect(countRows(fixture.sqlite, 'audit_log')).toBe(0)
     } finally {
       dispose(fixture)
     }
