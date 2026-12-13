@@ -21,7 +21,11 @@ export interface BlueprintIntakeInput {
   provider: AiProvider
   model: string
   signal?: AbortSignal
-  /** Called once with token usage after a successful generation, including a successful repair retry. */
+  /**
+   * Called with token usage for every completed provider call that returns a
+   * result, including validation-failed attempts. Not called for calls that
+   * throw (transport/auth/cancel). Callback errors are ignored.
+   */
   onUsage?: (usage: AiGenerationUsage) => void
 }
 
@@ -31,7 +35,11 @@ export interface BlueprintGenerateInput {
   provider: AiProvider
   model: string
   signal?: AbortSignal
-  /** Called once with token usage after a successful generation, including a successful repair retry. */
+  /**
+   * Called with token usage for every completed provider call that returns a
+   * result, including validation-failed attempts. Not called for calls that
+   * throw (transport/auth/cancel). Callback errors are ignored.
+   */
   onUsage?: (usage: AiGenerationUsage) => void
 }
 
@@ -47,8 +55,13 @@ interface GenerationConfig<T> {
   onUsage?: (usage: AiGenerationUsage) => void
 }
 
+/**
+ * A provider call's outcome. `usage` is present whenever the provider returned
+ * a result (valid or not); provider calls that throw carry no usage.
+ */
 type AttemptResult<T> =
-  { ok: true; value: T; usage: AiGenerationUsage } | { ok: false; validationMessage: string }
+  | { ok: true; value: T; usage: AiGenerationUsage }
+  | { ok: false; validationMessage: string; usage?: AiGenerationUsage }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -89,13 +102,33 @@ function isAbortLike(error: unknown, signal?: AbortSignal): boolean {
 }
 
 /**
+ * Reports one completed provider call's usage. Telemetry must never fail a
+ * generation, so callback errors are swallowed.
+ */
+function reportUsage(
+  usage: AiGenerationUsage | undefined,
+  onUsage: ((usage: AiGenerationUsage) => void) | undefined
+): void {
+  if (usage === undefined || onUsage === undefined) {
+    return
+  }
+  try {
+    onUsage(usage)
+  } catch {
+    // Ignore telemetry/accounting failures; the AI result is still valid.
+  }
+}
+
+/**
  * AI-backed blueprint generation: seed -> `BlueprintIntake`, then
  * intake + direction -> `BlueprintDraft`.
  *
  * Providers return raw structured objects (or claim they do), so every result
  * is re-validated here before being returned. Invalid output is retried once
  * with a repair prompt; cancellation, auth, and timeout failures propagate
- * unchanged. Nothing is persisted (Task 8 owns persistence).
+ * unchanged. `onUsage` receives usage for each provider call that returns a
+ * result (including validation failures), so callers can account for every
+ * consumed call. Nothing is persisted (Task 8 owns persistence).
  */
 export class BlueprintService {
   async intake(input: BlueprintIntakeInput): Promise<BlueprintIntake> {
@@ -130,8 +163,8 @@ export class BlueprintService {
 
   private async run<T>(config: GenerationConfig<T>): Promise<T> {
     const first = await this.attempt(config, config.prompt)
+    reportUsage(first.usage, config.onUsage)
     if (first.ok) {
-      config.onUsage?.(first.usage)
       return first.value
     }
 
@@ -139,8 +172,8 @@ export class BlueprintService {
       config,
       buildRepairPrompt(config.prompt, first.validationMessage)
     )
+    reportUsage(second.usage, config.onUsage)
     if (second.ok) {
-      config.onUsage?.(second.usage)
       return second.value
     }
 
@@ -180,7 +213,11 @@ export class BlueprintService {
 
     const parsed = config.schema.safeParse(result.object)
     if (!parsed.success) {
-      return { ok: false, validationMessage: formatValidationIssues(parsed.error) }
+      return {
+        ok: false,
+        validationMessage: formatValidationIssues(parsed.error),
+        usage: result.usage
+      }
     }
 
     return { ok: true, value: parsed.data, usage: result.usage }

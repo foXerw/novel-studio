@@ -237,6 +237,14 @@ describe('blueprint prompts', () => {
     expect(BLUEPRINT_SYSTEM).toContain('1–4')
   })
 
+  it('requires English enum literals while narrative content stays Chinese', () => {
+    for (const system of [INTAKE_SYSTEM, BLUEPRINT_SYSTEM]) {
+      expect(system).toContain('叙事内容使用中文')
+      expect(system).toContain('英文原值')
+      expect(system).toContain('不要翻译')
+    }
+  })
+
   it('builds prompts containing the verbatim Chinese inputs', () => {
     const intakePrompt = buildIntakePrompt(chineseSeed)
     expect(intakePrompt).toContain(chineseSeed)
@@ -283,8 +291,8 @@ describe('BlueprintService.intake', () => {
   it('maps invalid intake output to AI_INVALID_OUTPUT after one repair retry', async () => {
     const invalid = { premise: '', anchors: [], gaps: [] }
     const provider = new FakeAiProvider()
-    provider.enqueue(invalid)
-    provider.enqueue(invalid)
+    provider.enqueue(invalid, { inputTokens: 3, outputTokens: 1 })
+    provider.enqueue(invalid, { inputTokens: 2, outputTokens: 1 })
     const onUsage = vi.fn()
 
     const error = await captureAppError(
@@ -302,12 +310,13 @@ describe('BlueprintService.intake', () => {
     expect(provider.calls).toHaveLength(2)
     expect(provider.calls[1]?.prompt).toContain('directions')
     expect(provider.calls[1]?.prompt).toContain('重新输出')
-    expect(onUsage).not.toHaveBeenCalled()
+    expect(onUsage).toHaveBeenNthCalledWith(1, { inputTokens: 3, outputTokens: 1 })
+    expect(onUsage).toHaveBeenNthCalledWith(2, { inputTokens: 2, outputTokens: 1 })
   })
 
-  it('succeeds on the repair retry and reports only the retry usage', async () => {
+  it('reports usage for both calls when the repair retry succeeds', async () => {
     const provider = new FakeAiProvider()
-    provider.enqueue({ premise: '' })
+    provider.enqueue({ premise: '' }, { inputTokens: 5, outputTokens: 3 })
     provider.enqueue(validIntake, { inputTokens: 11, outputTokens: 7 })
     const usages: AiGenerationUsage[] = []
 
@@ -320,7 +329,11 @@ describe('BlueprintService.intake', () => {
 
     expect(result).toEqual(validIntake)
     expect(provider.calls).toHaveLength(2)
-    expect(usages).toEqual([{ inputTokens: 11, outputTokens: 7 }])
+    expect(usages).toEqual([
+      { inputTokens: 5, outputTokens: 3 },
+      { inputTokens: 11, outputTokens: 7 }
+    ])
+    expect(usages.reduce((total, usage) => total + usage.inputTokens, 0)).toBe(16)
   })
 
   it('reports the provider usage after a successful call', async () => {
@@ -336,6 +349,23 @@ describe('BlueprintService.intake', () => {
     })
 
     expect(usages).toEqual([{ inputTokens: 120, outputTokens: 80, cachedTokens: 10 }])
+  })
+
+  it('does not fail generation when onUsage throws', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue(validIntake)
+
+    const result = await new BlueprintService().intake({
+      seed: chineseSeed,
+      provider,
+      model: 'test-model',
+      onUsage: () => {
+        throw new Error('telemetry unavailable')
+      }
+    })
+
+    expect(result).toEqual(validIntake)
+    expect(provider.calls).toHaveLength(1)
   })
 
   it('round-trips Chinese text without mojibake', async () => {
@@ -360,18 +390,21 @@ describe('BlueprintService.intake', () => {
     provider.enqueue(validIntake)
     const controller = new AbortController()
     controller.abort()
+    const onUsage = vi.fn()
 
     const error = await captureAppError(
       new BlueprintService().intake({
         seed: chineseSeed,
         provider,
         model: 'test-model',
-        signal: controller.signal
+        signal: controller.signal,
+        onUsage
       })
     )
 
     expect(error.code).toBe('AI_CANCELLED')
     expect(provider.calls).toHaveLength(0)
+    expect(onUsage).not.toHaveBeenCalled()
   })
 })
 
@@ -407,15 +440,17 @@ describe('BlueprintService.generate', () => {
   it('retries invalid blueprint JSON once and then throws AI_INVALID_OUTPUT', async () => {
     const invalid = { ...validDraft, plan: 'not-an-array' }
     const provider = new FakeAiProvider()
-    provider.enqueue(invalid)
-    provider.enqueue(invalid)
+    provider.enqueue(invalid, { inputTokens: 9, outputTokens: 4 })
+    provider.enqueue(invalid, { inputTokens: 8, outputTokens: 5 })
+    const usages: AiGenerationUsage[] = []
 
     const error = await captureAppError(
       new BlueprintService().generate({
         intake: validIntake,
         direction,
         provider,
-        model: 'blueprint-model'
+        model: 'blueprint-model',
+        onUsage: (usage) => usages.push(usage)
       })
     )
 
@@ -424,11 +459,15 @@ describe('BlueprintService.generate', () => {
     expect(provider.calls).toHaveLength(2)
     expect(provider.calls[1]?.prompt).toContain('plan')
     expect(provider.calls[1]?.prompt).toContain('重新输出')
+    expect(usages).toEqual([
+      { inputTokens: 9, outputTokens: 4 },
+      { inputTokens: 8, outputTokens: 5 }
+    ])
   })
 
-  it('reports usage after a successful repair retry', async () => {
+  it('reports usage for both calls when a repair retry succeeds', async () => {
     const provider = new FakeAiProvider()
-    provider.enqueue({ premise: '' })
+    provider.enqueue({ premise: '' }, { inputTokens: 20, outputTokens: 10 })
     provider.enqueue(validDraft, { inputTokens: 70, outputTokens: 45 })
     const usages: AiGenerationUsage[] = []
 
@@ -442,7 +481,11 @@ describe('BlueprintService.generate', () => {
 
     expect(result).toEqual(validDraft)
     expect(provider.calls).toHaveLength(2)
-    expect(usages).toEqual([{ inputTokens: 70, outputTokens: 45 }])
+    expect(usages).toEqual([
+      { inputTokens: 20, outputTokens: 10 },
+      { inputTokens: 70, outputTokens: 45 }
+    ])
+    expect(usages.reduce((total, usage) => total + usage.outputTokens, 0)).toBe(55)
   })
 
   it('round-trips Chinese anchors in the request without mojibake', async () => {
@@ -470,6 +513,7 @@ describe('BlueprintService.generate', () => {
     provider.enqueue(validDraft)
     const controller = new AbortController()
     controller.abort()
+    const onUsage = vi.fn()
 
     const error = await captureAppError(
       new BlueprintService().generate({
@@ -477,12 +521,14 @@ describe('BlueprintService.generate', () => {
         direction,
         provider,
         model: 'blueprint-model',
-        signal: controller.signal
+        signal: controller.signal,
+        onUsage
       })
     )
 
     expect(error.code).toBe('AI_CANCELLED')
     expect(provider.calls).toHaveLength(0)
+    expect(onUsage).not.toHaveBeenCalled()
   })
 })
 
@@ -491,13 +537,15 @@ describe('BlueprintService retry policy', () => {
     const service = new BlueprintService()
     for (const code of ['AI_CANCELLED', 'AI_HTTP_401', 'AI_HTTP_TIMEOUT'] as const) {
       const provider = new FailingProvider(new AppError(code, `失败：${code}`))
+      const onUsage = vi.fn()
 
       const error = await captureAppError(
-        service.intake({ seed: chineseSeed, provider, model: 'test-model' })
+        service.intake({ seed: chineseSeed, provider, model: 'test-model', onUsage })
       )
 
       expect(error.code).toBe(code)
       expect(provider.calls).toBe(1)
+      expect(onUsage).not.toHaveBeenCalled()
     }
   })
 })

@@ -40,7 +40,7 @@ JSON 必须严格符合以下结构：
 - anchors 数量为 3–8 个，优先给出 must 级关键锚点，type 与 hardness 只能取上面列出的值。
 - gaps 数量为 3–6 个。
 - directions 数量为 2–3 个，id 依次为 d1、d2、d3，保持简短稳定；每个方向都必须有 title、tone、summary。
-- 所有内容使用中文。`
+- 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值（例如 must、should、event、character、trait、volume、chapter），不要翻译这些值。`
 
 /** System prompt for full blueprint generation (`BlueprintDraft`). */
 export const BLUEPRINT_SYSTEM = `你是资深中文小说策划编辑。你会收到故事种子大纲和用户选定的创作方向，请输出完整的故事蓝图。
@@ -112,7 +112,7 @@ JSON 必须严格符合以下结构：
 - anchors 的 hardness 同时包含 must 与 should；targetChapterStart、targetChapterEnd 为可选章节序号。
 - plan 为 1–3 卷；每卷的 children 中放 3–8 章；每章 children 为空数组，beats 为 1–4 条。
 - 计划项使用稳定 key：卷为 v1、v2…，章为 v1c1、v1c2…（父级 key + c + 序号）；使用嵌套 children 表达层级。
-- 所有内容使用中文。`
+- 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值（例如 must、should、event、character、trait、volume、chapter），不要翻译这些值。`
 
 /** User prompt for seed intake. The seed is included verbatim. */
 export function buildIntakePrompt(seed: string): string {
