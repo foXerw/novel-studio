@@ -464,6 +464,48 @@ describe('ChapterRepository.createDraft', () => {
       dispose(fixture)
     }
   })
+
+  it('rejects a draft created after the chapter was committed during the provider await', () => {
+    const fixture = createDraftFixture()
+    try {
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      const beforeLedger = fixture.projectLedgerVersion()
+      const beforeAudit = fixture.auditRows()
+
+      const error = captureAppError(() =>
+        fixture.chapters.createDraft(
+          fixture.chapterId,
+          { content: '迟到的生成正文。', summary: '迟到的生成摘要。' },
+          draftMeta
+        )
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('已定稿章节不能重新生成')
+
+      // The rejected write is atomic: canon, revisions, summaries, ledger, and
+      // audit all stay exactly as the commit left them.
+      const view = fixture.chapters.get(fixture.chapterId)
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: fixture.revisionId,
+        wordCount: 13
+      })
+      expect(view.revision).toMatchObject({ status: 'canon', content: '雨落在城墙上，钟声的结尾。' })
+      expect(view.summary).toBe('第一章摘要。')
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger)
+      expect(fixture.auditRows()).toEqual(beforeAudit)
+      const revisionCount = fixture.sqlite
+        .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM chapter_revisions')
+        .get()?.count
+      expect(revisionCount).toBe(1)
+      const summaryRows = fixture.sqlite
+        .prepare<[], { status: string }>('SELECT status FROM summaries ORDER BY rowid')
+        .all()
+      expect(summaryRows).toEqual([{ status: 'active' }])
+    } finally {
+      dispose(fixture)
+    }
+  })
 })
 
 describe('ChapterRepository.updateDraft', () => {
@@ -731,20 +773,37 @@ describe('ChapterRepository.commit', () => {
       const firstLedger = fixture.projectLedgerVersion()
       const firstSummaryId = fixture.chapters.get(fixture.chapterId).chapter.summaryId
 
-      // Task 3 deliberately allows a fresh draft on a canon chapter; that is the
-      // re-draft path this supersession branch serves.
-      fixture.chapters.createDraft(
-        fixture.chapterId,
-        { content: '第二稿正文。', summary: '第二稿摘要。' },
-        draftMeta
-      )
-      // `get()` keeps preferring the canon revision after the re-draft, so read
-      // the staged revision directly.
-      const secondRevisionId = fixture.sqlite
-        .prepare<[string], { id: string }>(
-          "SELECT id FROM chapter_revisions WHERE chapter_id = ? AND status = 'draft' ORDER BY revision_no DESC LIMIT 1"
+      // `createDraft` refuses canon chapters, so stage the legacy re-draft
+      // state directly: a second draft revision, its staged summary, and a
+      // `drafting` chapter row. This exercises commit's supersession branch.
+      const secondRevisionId = newId()
+      const secondSummaryId = newId()
+      const stagedAt = nowIso()
+      fixture.sqlite
+        .prepare<[string, string, string, number, string]>(
+          `INSERT INTO chapter_revisions (
+             id, chapter_id, revision_no, content_text, format, source, status, word_count, created_at
+           ) VALUES (?, ?, 2, ?, 'markdown', 'ai', 'draft', ?, ?)`
         )
-        .get(fixture.chapterId)!.id
+        .run(secondRevisionId, fixture.chapterId, '第二稿正文。', 6, stagedAt)
+      fixture.sqlite
+        .prepare<[string, string, string, string, string, string]>(
+          `INSERT INTO summaries (
+             id, scope, target_id, level, content, source_revision_ids_json,
+             version, status, created_at, updated_at
+           ) VALUES (?, 'chapter', ?, 1, ?, ?, 1, 'draft', ?, ?)`
+        )
+        .run(
+          secondSummaryId,
+          fixture.chapterId,
+          '第二稿摘要。',
+          JSON.stringify([secondRevisionId]),
+          stagedAt,
+          stagedAt
+        )
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapters SET status = 'drafting' WHERE id = ?")
+        .run(fixture.chapterId)
 
       const view = fixture.chapters.commit(fixture.chapterId, secondRevisionId)
       expect(view.chapter).toMatchObject({

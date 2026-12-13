@@ -325,12 +325,18 @@ export class ChapterRepository {
 
     this.db.transaction((tx) => {
       const chapter = tx
-        .select({ id: chapters.id })
+        .select({ id: chapters.id, status: chapters.status })
         .from(chapters)
         .where(eq(chapters.id, chapterId))
         .get()
       if (chapter === undefined) {
         throw new AppError('NOT_FOUND', '章节不存在')
+      }
+      // A provider call may resolve after the author committed the chapter.
+      // Re-check canon inside the write transaction so a late generation cannot
+      // un-canonize committed content.
+      if (chapter.status === 'canon') {
+        throw new AppError('INVALID_INPUT', '已定稿章节不能重新生成')
       }
 
       const latest = tx
