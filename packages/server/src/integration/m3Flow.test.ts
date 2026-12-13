@@ -274,7 +274,10 @@ function successExtraction(ids: M3EntityIds): ChapterExtraction {
   }
 }
 
-/** Extraction whose only fact is an ability use that was never acquired. */
+/**
+ * Extraction whose only fact is a precisely timed ability use that was never
+ * acquired. The known use time is what makes this a hard block (R14).
+ */
 function blockerExtraction(ids: M3EntityIds): ChapterExtraction {
   return {
     facts: [
@@ -283,9 +286,9 @@ function blockerExtraction(ids: M3EntityIds): ChapterExtraction {
         predicate: 'uses_ability',
         objectId: null,
         value: '唤起火焰',
-        validFromTick: null,
-        validToTick: null,
-        timePrecision: 'unknown',
+        validFromTick: 10,
+        validToTick: 12,
+        timePrecision: 'exact',
         narrativeMode: 'reality',
         truthStatus: 'true',
         quote: BLOCKER_QUOTE,

@@ -140,13 +140,16 @@ function knownChapterRange(chapterTime: ChapterTime): TickRange | null {
   return { start: startTick, end: endTick }
 }
 
-/** Single reference tick for state checks; prefers the state slice's tick. */
-function chapterReferenceTick(input: L0Input): number | null {
-  if (input.prior.storyTick !== null) {
-    return input.prior.storyTick
+/**
+ * The use fact's own reference tick (R14): the use's `validFromTick` (or
+ * `validToTick` when only the end is known) with exact/approx precision. Null
+ * means the use time is unknown and must never hard-block an acquisition check.
+ */
+function useReferenceTick(use: ExtractedFact): number | null {
+  if (use.timePrecision === 'unknown') {
+    return null
   }
-  const range = knownChapterRange(input.chapterTime)
-  return range === null ? null : range.start
+  return use.validFromTick ?? use.validToTick
 }
 
 function isValidAt(interval: TickInterval, tick: number | null): boolean {
@@ -224,6 +227,8 @@ interface ContradictionPair {
   right: ComparableFact
   /** True when either side's precision makes a hard block unsafe. */
   uncertainPrecision: boolean
+  /** Which side is a committed prior fact; null for candidate-vs-candidate. */
+  priorSide: 'left' | 'right' | null
   /** The newly asserted candidate quote; prior-only facts have no anchor. */
   quote: string | null
 }
@@ -238,7 +243,11 @@ function contradictionPairs(input: L0Input, candidates: ExtractedFact[]): Contra
       pairs.push({
         left: candidate,
         right: prior,
-        uncertainPrecision: candidate.timePrecision === 'unknown',
+        // Both sides' precision matters: an exact candidate can still be
+        // uncertain when the prior fact is a fuzzy claim about time.
+        uncertainPrecision:
+          candidate.timePrecision === 'unknown' || prior.timePrecision === 'unknown',
+        priorSide: 'right',
         quote: candidate.quote
       })
     }
@@ -252,6 +261,7 @@ function contradictionPairs(input: L0Input, candidates: ExtractedFact[]): Contra
         left,
         right,
         uncertainPrecision: left.timePrecision === 'unknown' || right.timePrecision === 'unknown',
+        priorSide: null,
         quote: left.quote ?? right.quote
       })
     }
@@ -277,6 +287,22 @@ function contradictionOverlap(
     }
   }
   return { overlaps: intervalsOverlap(left, right), timeKnown: false }
+}
+
+/**
+ * Effective interval policy (R14): a candidate fact with a null bound takes the
+ * chapter range for that bound, while a prior fact with a null bound stays
+ * open-ended. A hard blocker needs every effective bound on both sides, so a
+ * later state change against an open-ended prior fact is only 待确认.
+ */
+function hasBoundedEffectiveInterval(
+  fact: ComparableFact,
+  isPrior: boolean,
+  range: TickRange | null
+): boolean {
+  const from = isPrior ? fact.validFromTick : (fact.validFromTick ?? range?.start ?? null)
+  const to = isPrior ? fact.validToTick : (fact.validToTick ?? range?.end ?? null)
+  return from !== null && to !== null
 }
 
 function isFalseAliveValue(value: string | null): boolean {
@@ -337,6 +363,53 @@ function stateFactStatus(
 }
 
 /**
+ * Resolves acquisition/ownership evidence when the use's own time is unknown
+ * (R14): a matching exact/approx fact that could be valid anywhere in the
+ * chapter range counts as `active`; otherwise the result is `uncertain` at
+ * most, never a blocker. With no known chapter range, any matching fact is
+ * treated as possible rather than assumed missing.
+ */
+function stateFactStatusOverRange(
+  priorFacts: readonly FactView[],
+  candidateFacts: readonly ExtractedFact[],
+  predicate: ExtractedFact['predicate'],
+  subjectId: string,
+  range: TickRange | null,
+  requiresObjectKey: string | null
+): EvidenceStatus {
+  let active = false
+  let uncertain = false
+  const inspect = (fact: StateFactLike): void => {
+    if (fact.predicate !== predicate || fact.subjectId !== subjectId) {
+      return
+    }
+    if (requiresObjectKey !== null && objectKey(fact.objectId, fact.value) !== requiresObjectKey) {
+      return
+    }
+    if (fact.timePrecision === 'unknown') {
+      uncertain = true
+      return
+    }
+    if (
+      range === null ||
+      intervalsOverlapInRange(fact, { validFromTick: null, validToTick: null }, range)
+    ) {
+      active = true
+    }
+  }
+  for (const fact of priorFacts) {
+    inspect(fact)
+  }
+  for (const fact of candidateFacts) {
+    inspect(fact)
+  }
+  if (active) {
+    return 'active'
+  }
+  return uncertain ? 'uncertain' : 'missing'
+}
+
+/**
  * Runs every deterministic L0 rule and returns deduped issues: blockers first,
  * then remaining severities in rule order, with stable keys within each rule.
  */
@@ -352,6 +425,7 @@ export function runL0(input: L0Input): L0Issue[] {
   const foreshadows = highConfidenceForeshadows(input.candidates)
 
   // Rule 1: contradictory active world facts with overlapping validity.
+  const chapterRangeForContradictions = knownChapterRange(input.chapterTime)
   for (const pair of contradictionPairs(input, worldFacts)) {
     const { left, right } = pair
     if (left.subjectId !== right.subjectId || left.predicate !== right.predicate) {
@@ -371,9 +445,20 @@ export function runL0(input: L0Input): L0Issue[] {
       continue
     }
 
+    // A blocker needs bounded effective intervals on both sides; an
+    // open-ended prior state followed by a later change is a state change
+    // awaiting confirmation, not a permanent conflict.
+    const bothBounded =
+      hasBoundedEffectiveInterval(left, pair.priorSide === 'left', chapterRangeForContradictions) &&
+      hasBoundedEffectiveInterval(
+        right,
+        pair.priorSide === 'right',
+        chapterRangeForContradictions
+      )
+
     const subject = left.subjectId ?? ''
     const [firstKey, secondKey] = leftKey <= rightKey ? [leftKey, rightKey] : [rightKey, leftKey]
-    const uncertain = pair.uncertainPrecision || !overlap.timeKnown
+    const uncertain = pair.uncertainPrecision || !overlap.timeKnown || !bothBounded
     const severity: L0Severity = uncertain ? 'medium' : 'blocker'
     add(RULE.contradiction, {
       severity,
@@ -392,25 +477,56 @@ export function runL0(input: L0Input): L0Issue[] {
     })
   }
 
-  // Rule 2: uses_ability without an active has_ability at the chapter tick.
+  // Rule 2: uses_ability must have an active has_ability at the use's own time
+  // (R14). A mid-chapter acquisition therefore does not false-block a later
+  // use, and an unknown use time is at most medium and never a blocker.
   const abilityUses = worldFacts.filter((fact) => fact.predicate === 'uses_ability')
   if (abilityUses.length > 0) {
     const acquisitionFacts = worldFacts.filter((fact) => fact.predicate === 'has_ability')
-    const tick = chapterReferenceTick(input)
+    const useRange = knownChapterRange(input.chapterTime)
     for (const use of abilityUses) {
       const abilityKey = objectKey(use.objectId, use.value)
-      const status = stateFactStatus(
-        input.prior.worldFacts,
-        acquisitionFacts,
-        'has_ability',
-        use.subjectId,
-        tick,
-        abilityKey === '' ? null : abilityKey
-      )
+      const requiresObjectKey = abilityKey === '' ? null : abilityKey
+      const useTick = useReferenceTick(use)
+      const status =
+        useTick === null
+          ? stateFactStatusOverRange(
+              input.prior.worldFacts,
+              acquisitionFacts,
+              'has_ability',
+              use.subjectId,
+              useRange,
+              requiresObjectKey
+            )
+          : stateFactStatus(
+              input.prior.worldFacts,
+              acquisitionFacts,
+              'has_ability',
+              use.subjectId,
+              useTick,
+              requiresObjectKey
+            )
       if (status === 'active') {
         continue
       }
       const ability = abilityKey || '未命名能力'
+      if (useTick === null) {
+        add(RULE.ability, {
+          severity: 'medium',
+          category: 'consistency',
+          title: '能力来源待确认',
+          description:
+            status === 'uncertain'
+              ? `角色「${use.subjectId}」使用了能力「${ability}」，但现有「已习得」证据的时间精度不足，无法确认使用时已经掌握。`
+              : `角色「${use.subjectId}」使用了能力「${ability}」，但本次使用的时间无法确定，状态切片中没有可确认的「已习得」证据，无法据此硬性阻断。`,
+          suggestion: '补充精确的能力习得时间与使用时间，或人工确认该次使用是否成立。',
+          anchorQuote: use.quote,
+          dedupKey: `l0:ability:${use.subjectId}`,
+          targetType: 'fact',
+          targetId: null
+        })
+        continue
+      }
       if (status === 'uncertain') {
         add(RULE.ability, {
           severity: 'medium',
@@ -429,7 +545,7 @@ export function runL0(input: L0Input): L0Issue[] {
         severity: 'blocker',
         category: 'consistency',
         title: '使用了未掌握的能力',
-        description: `角色「${use.subjectId}」使用了能力「${ability}」，但状态切片中没有在该章故事时间生效的「已习得」事实。`,
+        description: `角色「${use.subjectId}」使用了能力「${ability}」，但状态切片中没有在本次使用时间生效的「已习得」事实。`,
         suggestion: '补充能力的习得过程，或将本次使用改为已掌握的能力。',
         anchorQuote: use.quote,
         dedupKey: `l0:ability:${use.subjectId}`,
@@ -439,25 +555,54 @@ export function runL0(input: L0Input): L0Issue[] {
     }
   }
 
-  // Rule 3: uses_item without an active owns fact for the same item.
+  // Rule 3: uses_item must have an active owns fact at the use's own time
+  // (R14), with the same unknown-time handling as ability uses.
   const itemUses = worldFacts.filter((fact) => fact.predicate === 'uses_item')
   if (itemUses.length > 0) {
     const ownershipFacts = worldFacts.filter((fact) => fact.predicate === 'owns')
-    const tick = chapterReferenceTick(input)
+    const useRange = knownChapterRange(input.chapterTime)
     for (const use of itemUses) {
       const itemKey = objectKey(use.objectId, use.value)
       if (itemKey === '') {
         continue
       }
-      const status = stateFactStatus(
-        input.prior.worldFacts,
-        ownershipFacts,
-        'owns',
-        use.subjectId,
-        tick,
-        itemKey
-      )
+      const useTick = useReferenceTick(use)
+      const status =
+        useTick === null
+          ? stateFactStatusOverRange(
+              input.prior.worldFacts,
+              ownershipFacts,
+              'owns',
+              use.subjectId,
+              useRange,
+              itemKey
+            )
+          : stateFactStatus(
+              input.prior.worldFacts,
+              ownershipFacts,
+              'owns',
+              use.subjectId,
+              useTick,
+              itemKey
+            )
       if (status === 'active') {
+        continue
+      }
+      if (useTick === null) {
+        add(RULE.item, {
+          severity: 'medium',
+          category: 'consistency',
+          title: '物品来源待确认',
+          description:
+            status === 'uncertain'
+              ? `角色「${use.subjectId}」使用了物品「${itemKey}」，但现有「持有」证据的时间精度不足，无法确认使用时已经持有。`
+              : `角色「${use.subjectId}」使用了物品「${itemKey}」，但本次使用的时间无法确定，状态切片中没有可确认的「持有」证据，无法据此硬性阻断。`,
+          suggestion: '补充精确的物品获得时间与使用时间，或人工确认该次使用是否成立。',
+          anchorQuote: use.quote,
+          dedupKey: `l0:item:${use.subjectId}:${itemKey}`,
+          targetType: 'fact',
+          targetId: null
+        })
         continue
       }
       if (status === 'uncertain') {
@@ -478,7 +623,7 @@ export function runL0(input: L0Input): L0Issue[] {
         severity: 'blocker',
         category: 'consistency',
         title: '使用了未持有的物品',
-        description: `角色「${use.subjectId}」使用了物品「${itemKey}」，但状态切片中没有在该章故事时间生效的「持有」事实。`,
+        description: `角色「${use.subjectId}」使用了物品「${itemKey}」，但状态切片中没有在本次使用时间生效的「持有」事实。`,
         suggestion: '补充获得物品的过程，或修正本章中的使用。',
         anchorQuote: use.quote,
         dedupKey: `l0:item:${use.subjectId}:${itemKey}`,

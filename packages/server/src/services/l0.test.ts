@@ -70,7 +70,7 @@ function factData(overrides: Partial<ExtractedFact> = {}): ExtractedFact {
     predicate: 'uses_ability',
     objectId: null,
     value: '影语',
-    validFromTick: 100,
+    validFromTick: 150,
     validToTick: null,
     timePrecision: 'exact',
     narrativeMode: 'reality',
@@ -145,7 +145,9 @@ describe('runL0 contradictory facts', () => {
             id: 'fact-city-a',
             predicate: 'located_at',
             objectId: 'entity-city-a',
-            value: null
+            value: null,
+            validFromTick: 120,
+            validToTick: 180
           })
         ]
       }),
@@ -259,7 +261,14 @@ describe('runL0 contradictory facts', () => {
   it('compares alive values when the fact has no object id', () => {
     const issues = run({
       prior: priorSlice({
-        worldFacts: [priorFact({ predicate: 'alive', value: 'true' })]
+        worldFacts: [
+          priorFact({
+            predicate: 'alive',
+            value: 'true',
+            validFromTick: 100,
+            validToTick: 200
+          })
+        ]
       }),
       candidates: [factCandidate({ predicate: 'alive', value: 'false' })]
     })
@@ -267,6 +276,121 @@ describe('runL0 contradictory facts', () => {
     expect(issues).toHaveLength(1)
     expect(issues[0].severity).toBe('blocker')
     expect(issues[0].dedupKey).toBe('l0:contradiction:entity-hero:alive:false|true')
+  })
+
+  it('downgrades an exact candidate when the prior fact has unknown precision', () => {
+    const issues = run({
+      prior: priorSlice({
+        worldFacts: [
+          priorFact({
+            predicate: 'located_at',
+            objectId: 'entity-city-a',
+            value: null,
+            validFromTick: 100,
+            validToTick: 200,
+            timePrecision: 'unknown'
+          })
+        ]
+      }),
+      candidates: [
+        factCandidate({
+          predicate: 'located_at',
+          objectId: 'entity-city-b',
+          value: null,
+          validFromTick: 150,
+          validToTick: 180
+        })
+      ]
+    })
+
+    expect(issues).toHaveLength(1)
+    expect(issues[0].severity).toBe('medium')
+    expect(issues[0].title).toContain('待确认')
+  })
+
+  it('treats a later change against an open-ended prior fact as a pending state change', () => {
+    const issues = run({
+      prior: priorSlice({
+        worldFacts: [
+          priorFact({
+            predicate: 'located_at',
+            objectId: 'entity-city-a',
+            value: null,
+            validFromTick: 10,
+            validToTick: null
+          })
+        ]
+      }),
+      candidates: [
+        factCandidate({
+          predicate: 'located_at',
+          objectId: 'entity-city-b',
+          value: null,
+          validFromTick: 120,
+          validToTick: 180
+        })
+      ]
+    })
+
+    expect(issues).toHaveLength(1)
+    expect(issues[0].severity).toBe('medium')
+    expect(issues[0].title).toContain('待确认')
+    expect(issues[0].dedupKey).toBe(
+      'l0:contradiction:entity-hero:located_at:entity-city-a|entity-city-b'
+    )
+  })
+
+  it('keeps a blocker when both effective intervals are bounded and overlap', () => {
+    const issues = run({
+      prior: priorSlice({
+        worldFacts: [
+          priorFact({
+            predicate: 'located_at',
+            objectId: 'entity-city-a',
+            value: null,
+            validFromTick: 100,
+            validToTick: 200
+          })
+        ]
+      }),
+      candidates: [
+        factCandidate({
+          predicate: 'located_at',
+          objectId: 'entity-city-b',
+          value: null,
+          validFromTick: 150,
+          validToTick: 180
+        })
+      ]
+    })
+
+    expect(issues).toHaveLength(1)
+    expect(issues[0].severity).toBe('blocker')
+  })
+
+  it('uses the chapter range for candidate-vs-candidate null bounds', () => {
+    const issues = run({
+      prior: priorSlice({ storyTick: null }),
+      candidates: [
+        factCandidate({
+          predicate: 'located_at',
+          objectId: 'entity-city-a',
+          value: null,
+          validFromTick: null,
+          validToTick: null
+        }),
+        factCandidate({
+          predicate: 'located_at',
+          objectId: 'entity-city-b',
+          value: null,
+          validFromTick: null,
+          validToTick: null
+        })
+      ]
+    })
+
+    expect(issues).toHaveLength(1)
+    expect(issues[0].severity).toBe('blocker')
   })
 
   it('does not contradict additive ability or ownership facts (R9)', () => {
@@ -325,6 +449,39 @@ describe('runL0 ability and item use', () => {
     const issues = run({ candidates: [factCandidate(), weakAcquisition] })
     expect(issues).toHaveLength(1)
     expect(issues[0].dedupKey).toBe('l0:ability:entity-hero')
+  })
+
+  it('checks acquisition at the use time, not the chapter start (production slice)', () => {
+    const issues = run({
+      prior: priorSlice({ storyTick: null }),
+      candidates: [
+        factCandidate({ validFromTick: 150, validToTick: 160 }),
+        factCandidate({ predicate: 'has_ability', validFromTick: 120, validToTick: null })
+      ]
+    })
+
+    expect(issues).toEqual([])
+  })
+
+  it('never hard-blocks an ability use whose own time is unknown', () => {
+    const missing = run({
+      prior: priorSlice({ storyTick: null }),
+      candidates: [
+        factCandidate({ validFromTick: null, validToTick: null, timePrecision: 'unknown' })
+      ]
+    })
+    expect(missing).toHaveLength(1)
+    expect(missing[0].severity).toBe('medium')
+    expect(missing[0].title).toContain('待确认')
+
+    const overlapping = run({
+      prior: priorSlice({ storyTick: null }),
+      candidates: [
+        factCandidate({ validFromTick: null, validToTick: null, timePrecision: 'unknown' }),
+        factCandidate({ predicate: 'has_ability', validFromTick: 120, validToTick: null })
+      ]
+    })
+    expect(overlapping).toEqual([])
   })
 
   it('downgrades an ability use when the only acquisition evidence has unknown precision (R8)', () => {
@@ -402,6 +559,43 @@ describe('runL0 ability and item use', () => {
       candidates: [factCandidate({ predicate: 'uses_item', objectId: null, value: '青铜钥匙' })]
     })
     expect(valued).toEqual([])
+  })
+
+  it('checks item ownership at the use time and never hard-blocks unknown use time', () => {
+    const known = run({
+      prior: priorSlice({ storyTick: null }),
+      candidates: [
+        factCandidate({
+          predicate: 'uses_item',
+          objectId: 'item-amulet',
+          validFromTick: 150,
+          validToTick: 160
+        }),
+        factCandidate({
+          predicate: 'owns',
+          objectId: 'item-amulet',
+          validFromTick: 120,
+          validToTick: null
+        })
+      ]
+    })
+    expect(known).toEqual([])
+
+    const unknown = run({
+      prior: priorSlice({ storyTick: null }),
+      candidates: [
+        factCandidate({
+          predicate: 'uses_item',
+          objectId: 'item-amulet',
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown'
+        })
+      ]
+    })
+    expect(unknown).toHaveLength(1)
+    expect(unknown[0].severity).toBe('medium')
+    expect(unknown[0].title).toContain('待确认')
   })
 
   it('downgrades an item use when ownership evidence has unknown precision (R8)', () => {
@@ -731,7 +925,13 @@ describe('runL0 dedup and ordering', () => {
     const issues = run({
       prior: priorSlice({
         worldFacts: [
-          priorFact({ predicate: 'located_at', objectId: 'entity-city-a', value: null })
+          priorFact({
+            predicate: 'located_at',
+            objectId: 'entity-city-a',
+            value: null,
+            validFromTick: 120,
+            validToTick: 180
+          })
         ],
         foreshadows: [priorForeshadow({ dueByOrder: 1 })]
       }),
