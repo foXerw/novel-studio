@@ -53,6 +53,8 @@ GREEN；M1 服务链路在 Tasks 1–13 已接通，本测试未再改动服务�
   `require("better-sqlite3")`，运行时从 `node_modules` 按 Electron ABI 解析。
 - 修复后 `npm run dev` 正常启动窗口，库首页经 IPC 加载，原生 SQLite 与迁移可用（GREEN）。
 - 冒烟后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，并重跑全部门禁（均通过）。
+- **未来打包**：打包器必须把 `better-sqlite3` 作为运行时依赖随包分发，并针对目标 Electron
+  ABI 重建；它已由 `electron.vite.config.ts` 外部化，不能打进 main bundle。
 
 ### 手动清单（本地 OpenAI 兼容 mock）
 
@@ -83,3 +85,14 @@ GREEN；M1 服务链路在 Tasks 1–13 已接通，本测试未再改动服务�
 - 进程退出后遗留的 queued/running 任务行会保留且不阻塞导航；M2 再恢复/清理。
 - AI 设置当前只有单个服务商表单；修改已有服务商必须重新输入 Key。
 - `FakeAiProvider` 仅用于测试，不会出现在生产配置中。
+- **种子持久化**：intake 开始时写入 `project.seed_text`；新建向导在种子步骤自动保存
+  localStorage 草稿，项目创建并开始 intake 后清除。
+- **Schema 保护**：库/项目数据库记录的最高 schema 版本高于应用支持版本时，以
+  `SCHEMA_TOO_NEW` 拒绝启动/打开。
+- 理解阶段的锚点/空白只读（R20）：编辑锚点请在蓝图审阅中操作；理解阶段编辑推迟到 M2。
+- 必须先选方向才能生成；跳过/混合方向与生成设置（固定 director / standard / 默认模型）
+  推迟到 M2。
+- `prompt_version_id` 列为 M2 预留，M1 不写入。
+- 依赖锁文件有意使用 `registry.npmmirror.com`，未提交 `.npmrc`。
+- `app.setName` / userData 路径清理推迟到 M2；`%APPDATA%/@novel-studio/desktop` 下的既有
+  冒烟数据保持不动。

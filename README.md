@@ -36,6 +36,12 @@ npm run dev              # 启动 Electron 开发窗口
 npm run build
 ```
 
+### 未来打包（尚未实现）
+
+打包器（electron-builder 等）接入时，必须把 `better-sqlite3` 作为运行时依赖随包分发，并针对
+目标 Electron ABI 重建。它已由 `apps/desktop/electron.vite.config.ts` 外部化，不能打进
+main bundle。
+
 ### 原生模块（better-sqlite3）ABI 顺序
 
 `better-sqlite3` 是原生模块，Electron 与系统 Node 使用不同的 ABI，同一份二进制不能
@@ -123,6 +129,17 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **孤儿任务行**：进程退出时仍在 queued/running 的任务会保留在 `jobs` 表；M1 不会恢复、
   也不会因此阻塞导航，M2 再实现恢复/清理。
 - AI 设置当前是单服务商表单；修改已有服务商必须重新输入 Key（明文永不回填）。
+- **种子不会丢**：开始 AI 理解时，原始种子写入 `project.seed_text`；新建向导在种子步骤把
+  书名/种子保存为本地草稿（localStorage），项目创建并开始 intake 后清除草稿。
+- **Schema 保护**：`library.db` / `project.db` 记录的最高 schema 版本高于当前应用支持的
+  版本时，以 `SCHEMA_TOO_NEW` 拒绝启动/打开，避免旧版本写坏新数据。
+- 理解阶段的锚点/空白当前只读（R20）：可先在蓝图审阅中编辑锚点；理解阶段编辑推迟到 M2。
+- 生成蓝图前必须选择一个方向；跳过/混合方向推迟到 M2。
+- 生成设置固定为 director / standard / 默认模型；每次生成/每项目的设置推迟到 M2。
+- `jobs.prompt_version_id` 与 `audit_log.prompt_version_id` 列已预留，M1 不写入。
+- `package-lock.json` 在当前环境有意通过 `registry.npmmirror.com` 解析；未提交 `.npmrc`。
+- `app.setName` / userData 路径清理推迟到 M2；`%APPDATA%/@novel-studio/desktop` 下已有的
+  冒烟数据保持不动。
 
 ## 设计与技术栈
 
