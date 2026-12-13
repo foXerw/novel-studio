@@ -1,0 +1,19 @@
+import initSql from './migrations/project/001_init.sql?raw'
+import { applyMigrationList, type SqlMigration } from './migrate'
+import type { SqliteDatabase } from './sqlite'
+
+/**
+ * Project DB migrations bundled as SQL strings.
+ *
+ * `?raw` is resolved by Vite/electron-vite at build time, so the SQL ships inside
+ * `out/main/index.js` instead of being read from a filesystem path relative to
+ * `import.meta.url` (which does not exist in the packaged app).
+ */
+export const PROJECT_MIGRATIONS: readonly SqlMigration[] = [
+  { version: 1, description: 'init', sql: initSql, name: '001_init.sql' }
+]
+
+/** Applies the bundled project DB migrations to `db` (forward-only, idempotent). */
+export function applyProjectMigrations(db: SqliteDatabase): void {
+  applyMigrationList(db, PROJECT_MIGRATIONS, 'project')
+}

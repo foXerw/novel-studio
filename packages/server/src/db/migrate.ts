@@ -20,6 +20,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 )
 `
 
+/** A migration supplied as SQL text, suitable for bundling with the application. */
+export interface SqlMigration {
+  version: number
+  description: string
+  sql: string
+  /** Display name used in error messages; defaults to `NNN_description.sql`. */
+  name?: string
+}
+
 interface MigrationFile {
   version: number
   description: string
@@ -60,16 +69,36 @@ function listMigrationFiles(dir: string, label: string): MigrationFile[] {
   return migrations
 }
 
+function migrationName(migration: SqlMigration): string {
+  return migration.name ?? `${String(migration.version).padStart(3, '0')}_${migration.description}.sql`
+}
+
 /**
- * Applies every not-yet-recorded migration in `dir`.
+ * Applies a list of SQL migrations, recording each version in `schema_migrations`.
  *
- * `label` identifies the database (`library` or `project`) in error messages.
- * Re-applying is a no-op; migrations are never rolled back or rewritten.
+ * This is the shared transaction/recording core: migrations may come from files
+ * (`applyMigrations`) or from SQL bundled into the application
+ * (`applyProjectMigrations`). Re-applying is a no-op; migrations are never rolled
+ * back or rewritten.
  */
-export function applyMigrations(db: SqliteDatabase, dir: string, label: string): void {
+export function applyMigrationList(
+  db: SqliteDatabase,
+  migrations: readonly SqlMigration[],
+  label: string
+): void {
   db.exec(CREATE_SCHEMA_MIGRATIONS)
 
-  const migrations = listMigrationFiles(dir, label)
+  const ordered = [...migrations].sort((a, b) => a.version - b.version)
+  const seenVersions = new Set<number>()
+  for (const migration of ordered) {
+    if (seenVersions.has(migration.version)) {
+      throw new Error(
+        `[${label}] duplicate migration version ${migration.version} in ${migrationName(migration)}`
+      )
+    }
+    seenVersions.add(migration.version)
+  }
+
   const appliedVersions = new Set(
     db
       .prepare<[], { version: number }>('SELECT version FROM schema_migrations')
@@ -80,23 +109,44 @@ export function applyMigrations(db: SqliteDatabase, dir: string, label: string):
     'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
   )
 
-  for (const migration of migrations) {
+  for (const migration of ordered) {
     if (appliedVersions.has(migration.version)) {
       continue
     }
 
-    const sql = readFileSync(migration.path, 'utf8')
-
     try {
       db.transaction(() => {
-        db.exec(sql)
+        db.exec(migration.sql)
         recordMigration.run(migration.version, migration.description, new Date().toISOString())
       })()
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      throw new Error(`[${label}] migration ${migration.file} failed: ${detail}`, { cause: error })
+      throw new Error(`[${label}] migration ${migrationName(migration)} failed: ${detail}`, {
+        cause: error
+      })
     }
 
     appliedVersions.add(migration.version)
   }
+}
+
+/**
+ * Applies every not-yet-recorded migration file in `dir`.
+ *
+ * `label` identifies the database (`library` or `project`) in error messages.
+ * Re-applying is a no-op; migrations are never rolled back or rewritten.
+ */
+export function applyMigrations(db: SqliteDatabase, dir: string, label: string): void {
+  // Create the bookkeeping table before validating filenames so a broken
+  // migrations directory still leaves a queryable (empty) history.
+  db.exec(CREATE_SCHEMA_MIGRATIONS)
+
+  const migrations = listMigrationFiles(dir, label).map((migration) => ({
+    version: migration.version,
+    description: migration.description,
+    sql: readFileSync(migration.path, 'utf8'),
+    name: migration.file
+  }))
+
+  applyMigrationList(db, migrations, label)
 }
