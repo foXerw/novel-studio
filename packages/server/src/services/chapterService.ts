@@ -44,7 +44,8 @@ export interface ChapterGenerateDraftInput {
  * structured-generation runner, and persists them as draft revisions.
  *
  * A generated draft records its model, `chapter.generate.v1` prompt version,
- * and `ai` source. Already-canon chapters cannot be regenerated. If the signal
+ * `ai` source, and the exact context preview the prompt was built from.
+ * Already-canon chapters cannot be regenerated. If the signal
  * aborts after the provider returns but before persistence, nothing is written
  * and `AI_CANCELLED` is thrown.
  */
@@ -101,7 +102,10 @@ export class ChapterService {
     return this.chapters.createDraft(input.chapterId, draft, {
       model: input.model,
       promptVersionId: CHAPTER_PROMPT_VERSION_ID,
-      source: 'ai'
+      source: 'ai',
+      // Persist the exact budgeted context the prompt was built from so the
+      // inspector can explain what the model actually saw.
+      contextJson: JSON.stringify(preview)
     })
   }
 

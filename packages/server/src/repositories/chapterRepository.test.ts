@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   AppError,
+  ChapterContextPreviewSchema,
   ChapterListItemSchema,
   ChapterViewSchema,
   newId,
@@ -16,6 +17,7 @@ import {
 import { describe, expect, it } from 'vitest'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { ChapterContextService } from '../services/chapterContext'
 import { BlueprintRepository } from './blueprintRepository'
 import { ChapterRepository } from './chapterRepository'
 import { ConsistencyRepository } from './consistencyRepository'
@@ -981,6 +983,161 @@ describe('ChapterRepository context sources', () => {
         endTick: DEFAULT_CHAPTER_TIME.endTick
       })
       expect(fixture.chapters.getStoryTime('missing-chapter')).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository.getContext', () => {
+  /** Real assembled preview for a chapter in the fixture's current state. */
+  function contextPreview(
+    fixture: ChapterFixture,
+    chapterId: string,
+    instruction?: string
+  ) {
+    const context = new ChapterContextService({
+      blueprint: fixture.blueprint,
+      chapters: fixture.chapters,
+      consistency: new ConsistencyRepository(fixture.sqlite)
+    })
+    return context.preview(chapterId, instruction)
+  }
+
+  it('round-trips the exact generation preview and reads explicit revisions', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second] = fixture.chapters.list()
+      const firstDraft = fixture.chapters.createDraft(
+        first!.id,
+        { content: '第一章正文。', summary: '第一章摘要。' },
+        draftMeta
+      )
+      makeAnalysisReady(fixture.sqlite, first!.id, firstDraft.revision!.id)
+      fixture.chapters.commit(first!.id, firstDraft.revision!.id)
+
+      // Chapter 2's preview spans the plan, the prior summary, and the previous
+      // canon ending, so the snapshot has structure beyond one plan section.
+      const preview = contextPreview(fixture, second!.id, '节奏快一点')
+      expect(preview.sections.map((section) => section.id)).toEqual(
+        expect.arrayContaining(['chapter-plan', `summary:${first!.id}`, 'previous-ending'])
+      )
+
+      const contextDraft = fixture.chapters.createDraft(
+        second!.id,
+        { content: '第二章初稿。', summary: '第二章初稿摘要。' },
+        { ...draftMeta, contextJson: JSON.stringify(preview) }
+      )
+      const contextRevisionId = contextDraft.revision!.id
+
+      // The default revision is the latest draft; an explicit id reads that row.
+      expect(fixture.chapters.getContext(second!.id)).toEqual(preview)
+      expect(fixture.chapters.getContext(second!.id, contextRevisionId)).toEqual(preview)
+      expect(
+        ChapterContextPreviewSchema.safeParse(fixture.chapters.getContext(second!.id)).success
+      ).toBe(true)
+
+      const raw = fixture.sqlite
+        .prepare<[string], { context_json: string | null }>(
+          'SELECT context_json FROM chapter_revisions WHERE id = ?'
+        )
+        .get(contextRevisionId)
+      expect(JSON.parse(raw!.context_json!)).toEqual(preview)
+
+      // A newer draft becomes current; the older revision's snapshot stays put.
+      const nextPreview = contextPreview(fixture, second!.id, '第二稿指令')
+      fixture.chapters.createDraft(
+        second!.id,
+        { content: '第二章二稿。', summary: '第二章二稿摘要。' },
+        { ...draftMeta, contextJson: JSON.stringify(nextPreview) }
+      )
+      expect(fixture.chapters.getContext(second!.id)).toEqual(nextPreview)
+      expect(fixture.chapters.getContext(second!.id, contextRevisionId)).toEqual(preview)
+
+      // Missing chapters, missing revisions, and another chapter's revision are
+      // all "no snapshot" rather than errors.
+      expect(fixture.chapters.getContext('missing')).toBeNull()
+      expect(fixture.chapters.getContext(second!.id, 'missing')).toBeNull()
+      expect(fixture.chapters.getContext(second!.id, firstDraft.revision!.id)).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('returns null when a revision predates context snapshots', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapterId = fixture.chapters.list()[0]!.id
+      // Pre-M4 call shape: meta omits `contextJson`, so the column stays null.
+      const draft = fixture.chapters.createDraft(
+        chapterId,
+        { content: '旧草稿正文。', summary: '旧草稿摘要。' },
+        draftMeta
+      )
+      const row = fixture.sqlite
+        .prepare<[string], { context_json: string | null }>(
+          'SELECT context_json FROM chapter_revisions WHERE id = ?'
+        )
+        .get(draft.revision!.id)
+      expect(row).toEqual({ context_json: null })
+
+      expect(fixture.chapters.getContext(chapterId)).toBeNull()
+      expect(fixture.chapters.getContext(chapterId, draft.revision!.id)).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('returns null for corrupt JSON and schema-invalid snapshots', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapterId = fixture.chapters.list()[0]!.id
+      const draft = fixture.chapters.createDraft(
+        chapterId,
+        { content: '损坏上下文正文。', summary: '损坏上下文摘要。' },
+        { ...draftMeta, contextJson: '{"sections": [' }
+      )
+
+      expect(fixture.chapters.getContext(chapterId)).toBeNull()
+      expect(fixture.chapters.getContext(chapterId, draft.revision!.id)).toBeNull()
+
+      // Valid JSON that fails `ChapterContextPreviewSchema` is equally ignored.
+      fixture.sqlite
+        .prepare<[string, string]>('UPDATE chapter_revisions SET context_json = ? WHERE id = ?')
+        .run(JSON.stringify({ sections: [], totalEstimatedTokens: 0 }), draft.revision!.id)
+      expect(fixture.chapters.getContext(chapterId)).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('defaults to the canon revision once committed, not a newer staged draft', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapterId = fixture.chapters.list()[0]!.id
+      const canonPreview = contextPreview(fixture, chapterId, '定稿版本')
+      const draft = fixture.chapters.createDraft(
+        chapterId,
+        { content: '定稿正文。', summary: '定稿摘要。' },
+        { ...draftMeta, contextJson: JSON.stringify(canonPreview) }
+      )
+      makeAnalysisReady(fixture.sqlite, chapterId, draft.revision!.id)
+      fixture.chapters.commit(chapterId, draft.revision!.id)
+
+      const stagedPreview = contextPreview(fixture, chapterId, '未定稿分支')
+      const stagedRevisionId = newId()
+      fixture.sqlite
+        .prepare<[string, string, number, string, string]>(
+          `INSERT INTO chapter_revisions (
+             id, chapter_id, revision_no, content_text, format, source, status, word_count, context_json, created_at
+           ) VALUES (?, ?, 2, '未定稿分支正文。', 'markdown', 'ai', 'draft', ?, ?, ?)`
+        )
+        .run(stagedRevisionId, chapterId, 8, JSON.stringify(stagedPreview), nowIso())
+
+      // Canon wins over the newer draft; explicit ids still read either row.
+      expect(fixture.chapters.getContext(chapterId)).toEqual(canonPreview)
+      expect(fixture.chapters.getContext(chapterId, draft.revision!.id)).toEqual(canonPreview)
+      expect(fixture.chapters.getContext(chapterId, stagedRevisionId)).toEqual(stagedPreview)
     } finally {
       dispose(fixture)
     }

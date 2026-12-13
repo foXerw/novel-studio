@@ -443,6 +443,42 @@ describe('ChapterService', () => {
     expect(usages).toEqual([{ inputTokens: 120, outputTokens: 80 }])
   })
 
+  it('persists the exact generation context preview on the generated revision', async () => {
+    const fixture = createServiceFixture()
+    const firstChapterId = fixture.commitFirstChapter()
+    const chapterId = fixture.chapterIds[1]!
+    const preview = fixture.context.preview(chapterId, '节奏快一点')
+    // The assembled preview covers the prior chapter summary and ending, so the
+    // snapshot check exercises more than the plan section.
+    expect(preview.sections.map((section) => section.id)).toEqual(
+      expect.arrayContaining([`summary:${firstChapterId}`, 'previous-ending'])
+    )
+
+    const provider = new FakeAiProvider()
+    provider.enqueue(validDraftResponse)
+    const view = await fixture.service.generateDraft({
+      chapterId,
+      instruction: '节奏快一点',
+      provider,
+      model: 'm'
+    })
+    const revisionId = view.revision!.id
+
+    // The prompt was built from this exact preview, and the stored JSON is
+    // byte-for-byte `JSON.stringify(preview)`.
+    expect(provider.calls[0]!.prompt).toBe(buildChapterPrompt(preview))
+    const raw = fixture.sqlite
+      .prepare<[string], { context_json: string | null }>(
+        'SELECT context_json FROM chapter_revisions WHERE id = ?'
+      )
+      .get(revisionId)
+    expect(raw?.context_json).toBe(JSON.stringify(preview))
+
+    // `getContext` validates the stored snapshot back into the same object.
+    expect(fixture.chapters.getContext(chapterId)).toEqual(preview)
+    expect(fixture.chapters.getContext(chapterId, revisionId)).toEqual(preview)
+  })
+
   it('retries invalid chapter output once and persists a schema-valid draft', async () => {
     const fixture = createServiceFixture()
     const chapterId = fixture.chapterIds[0]!

@@ -1,10 +1,12 @@
 import {
   AppError,
+  ChapterContextPreviewSchema,
   ChapterTimeSchema,
   countCharacters,
   ExtractionCandidateSchema,
   newId,
   nowIso,
+  type ChapterContextPreview,
   type ChapterDraft,
   type ChapterListItem,
   type ChapterRevisionSource,
@@ -48,6 +50,8 @@ export interface ChapterDraftMeta {
   model: string | null
   promptVersionId: string | null
   source: ChapterRevisionSource
+  /** Exact budgeted context preview the prompt was built from, when known. */
+  contextJson?: string | null
 }
 
 /** One active chapter summary in narrative order, used by generation context. */
@@ -429,6 +433,7 @@ export class ChapterRepository {
           source: meta.source,
           model: meta.model,
           promptVersionId: meta.promptVersionId,
+          contextJson: meta.contextJson ?? null,
           status: 'draft',
           wordCount,
           diffSummary: null,
@@ -887,6 +892,49 @@ export class ChapterRepository {
       return ''
     }
     return Array.from(previous.content).slice(-maxChars).join('')
+  }
+
+  /**
+   * Returns the generation-context snapshot stored on a revision, validated
+   * against `ChapterContextPreviewSchema`. Without an explicit `revisionId` the
+   * chapter's current revision is used: its canon revision when committed,
+   * otherwise the latest draft. A missing chapter/revision, a null snapshot
+   * (revisions written before M4), malformed JSON, or a schema-invalid payload
+   * all yield `null`; snapshots are diagnostic metadata, never a hard failure.
+   */
+  getContext(chapterId: string, revisionId?: string): ChapterContextPreview | null {
+    let contextJson: string | null | undefined
+    if (revisionId !== undefined) {
+      contextJson = this.db
+        .select({ contextJson: chapterRevisions.contextJson })
+        .from(chapterRevisions)
+        .where(
+          and(eq(chapterRevisions.id, revisionId), eq(chapterRevisions.chapterId, chapterId))
+        )
+        .get()?.contextJson
+    } else {
+      const chapter = this.db
+        .select({ canonRevisionId: chapters.canonRevisionId })
+        .from(chapters)
+        .where(eq(chapters.id, chapterId))
+        .get()
+      if (chapter === undefined) {
+        return null
+      }
+      contextJson = this.currentRevision(chapterId, chapter.canonRevisionId)?.contextJson
+    }
+
+    if (contextJson === undefined || contextJson === null) {
+      return null
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(contextJson)
+    } catch {
+      return null
+    }
+    const result = ChapterContextPreviewSchema.safeParse(parsed)
+    return result.success ? result.data : null
   }
 
   /**
