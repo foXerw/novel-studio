@@ -1,0 +1,10 @@
+node_modules/
+dist/
+out/
+.worktrees/
+.superpowers/
+.proto-shots/
+*.tsbuildinfo
+*.log
+*.db-wal
+*.db-shm

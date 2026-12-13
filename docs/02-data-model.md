@@ -1,0 +1,1404 @@
+# Novel Studio 数据结构文档
+
+> 版本：0.1 ｜ 日期：2026-12-13 ｜ 状态：Draft for review
+> 上游：`01-design.md` ｜ 下游：实现计划、迁移脚本、备份/导入导出
+> 标记：✅ 已确认 ｜ 🟡 提议待评审 ｜ ❓ 未决
+
+---
+
+## 0. 摘要
+
+- **一本小说 = 一个项目文件夹**，内含 `project.json`、`project.db`、`assets/`、`exports/`、`backups/`。
+- 应用级 `library.db` 管项目卡、最近、全局设置、跨项目用量、模板、备份/导出记录。
+- 每本书独立 SQLite：隔离、可搬、可备份、可分享；跨项目搜索后续聚合，不做全局大库。
+- 正文以 **Markdown 文本** 为唯一真相；`chapter_revisions` 版本化；`chapters.canon_revision_id` 指向定稿版本。
+- 事实账本 append-only；事实带三重时间（故事时间/叙事揭示/角色认知）与叙事模式/真值；关系/能力/物品/位置都是事实谓词。
+- 草稿、规划提案、抽取候选、审阅意见都有 `status`；只有人批准/定稿才进 Canon/approved。
+- 所有内容变更走审计日志；影响分析沿 `fact_dependencies` / 链接表遍历。
+
+---
+
+## 1. 存储模型总览
+
+### 1.1 两层数据库
+
+| 数据库 | 位置 | 职责 |
+|---|---|---|
+| `library.db` | 应用数据目录 | 项目索引、最近/置顶/归档/回收站、全局设置、AI provider、跨项目用量、模板、备份/导出记录、编辑会话 |
+| `project.db` | 每个项目文件夹 | 该书的 Bible、规划、正文、事实、认知、事件、摘要、审阅、任务、搜索索引 |
+| `eval.db`（开发期） | 开发者本地 | 评测用例/评测运行；不随书分发 |
+
+### 1.2 项目文件夹
+
+```
+Workspace/
+├─ library.db
+├─ Novel A/
+│  ├─ project.json          # 人可读清单（id/书名/schema 版本/简介/封面）
+│  ├─ project.db            # SQLite 主库
+│  ├─ project.lock          # 单写实例锁（PID + 时间戳 + 主机名）
+│  ├─ assets/               # 封面、插图、地图
+│  ├─ exports/              # Markdown/JSON/Word/ePub/PDF 快照
+│  └─ backups/              # 自动/手动备份（时间戳命名）
+└─ Novel B/...
+```
+
+### 1.3 SQLite 约定
+
+- `PRAGMA journal_mode=WAL;`
+- `PRAGMA foreign_keys=ON;`
+- `PRAGMA busy_timeout=5000;`
+- `PRAGMA synchronous=NORMAL;`
+- ID：TEXT，UUID（建议 UUID v7，时间有序；不强制）。
+- 时间戳：ISO 8601 UTC 字符串。
+- 布尔：INTEGER 0/1。
+- JSON：TEXT，写前 `json_valid()`/应用校验；读侧宽容。
+- 枚举：TEXT + `CHECK` 约束（迁移时修订）。
+- 所有项目内表都有 `created_at`/`updated_at`；纯派生表可省略。
+- 不存 AI 密钥；密钥在 OS keychain/加密配置，`ai_providers.key_ref` 只存引用。
+- `project.db` 与 `library.db` 各有 `schema_migrations`。
+
+### 1.4 命名约定
+
+- 表/列：`snake_case`。
+- 实体 id：`entities.id`；事实 id：`facts.id`；章节 id：`chapters.id`。
+- “叙事顺序”统一叫 `order`；“故事时间”统一用 `tick` 整数；“揭示顺序”用 `revealed_in_order`。
+- 章节正文规范格式：**Markdown**（`content_text`）；编辑器状态可另存 `content_json`，但不作为分析/导出真相。
+
+---
+
+## 2. 库索引 `library.db`
+
+### 2.1 `projects`
+
+| 列 | 类型 | 约束/说明 |
+|---|---|---|
+| id | TEXT | PK，UUID |
+| name | TEXT | NOT NULL |
+| folder_path | TEXT | NOT NULL UNIQUE |
+| manifest_hash | TEXT | project.json 内容哈希，用于检测外部改动 |
+| genre | TEXT | 类型/题材 |
+| status | TEXT | `active`/`archived`/`trash`，默认 active |
+| series_id | TEXT | NULL，FK `series.id` |
+| cover_path | TEXT | 相对项目文件夹路径 |
+| word_count | INTEGER | 缓存值 |
+| chapter_count | INTEGER | 缓存值 |
+| last_opened_at | TEXT | ISO |
+| created_at / updated_at | TEXT | ISO |
+| schema_version | INTEGER | 当前项目 DB schema 版本 |
+| pinned | INTEGER | 0/1 |
+| sort_order | INTEGER | 库首页排序 |
+| last_error | TEXT | 打开/迁移失败的最近错误 |
+
+索引：`status`、`last_opened_at`、`series_id`、`pinned`。
+
+### 2.2 `series`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| name | TEXT | NOT NULL |
+| description | TEXT | |
+| created_at / updated_at | TEXT | |
+
+### 2.3 `backups`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| project_id | TEXT | FK projects |
+| path | TEXT | 备份文件/文件夹路径 |
+| reason | TEXT | `auto_open`/`auto_close`/`daily`/`manual`/`pre_migration` |
+| schema_version | INTEGER | |
+| size_bytes | INTEGER | |
+| created_at | TEXT | |
+
+### 2.4 `exports`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| project_id | TEXT | FK projects |
+| format | TEXT | `markdown`/`json`/`docx`/`epub`/`pdf` |
+| path | TEXT | |
+| status | TEXT | `running`/`done`/`error` |
+| error | TEXT | |
+| created_at | TEXT | |
+
+### 2.5 `app_settings`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| key | TEXT | PK |
+| value_json | TEXT | |
+| updated_at | TEXT | |
+
+常见键：`theme`、`language`、`workspace_path`、`default_provider_id`、`default_review_preset`、`telemetry_enabled`、`backup_retention`、`auto_update`。
+
+### 2.6 `ai_providers`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| name | TEXT | 显示名 |
+| protocol | TEXT | `openai_compatible`/`anthropic`/`google`/`ollama` |
+| base_url | TEXT | |
+| default_model | TEXT | |
+| key_ref | TEXT | keychain/加密存储引用；**不存明文 key** |
+| enabled | INTEGER | 0/1 |
+| created_at / updated_at | TEXT | |
+
+### 2.7 `usage_ledger`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| project_id | TEXT | NULL，FK projects |
+| feature | TEXT | `blueprint`/`plan`/`generation`/`extraction`/`review_l1`/`review_l2`/`review_l3`/`summary`/`impact`/`import`/`other` |
+| provider_id | TEXT | NULL |
+| model | TEXT | |
+| input_tokens | INTEGER | |
+| output_tokens | INTEGER | |
+| cached_tokens | INTEGER | 默认 0 |
+| cost_estimate | REAL | NULL，按 provider 价格估算 |
+| created_at | TEXT | |
+
+### 2.8 `templates`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| name | TEXT | NOT NULL |
+| genre | TEXT | |
+| description | TEXT | |
+| blueprint_json | TEXT | 世界观/角色/锚点模板 |
+| plan_json | TEXT | 卷/章节拍模板 |
+| created_at / updated_at | TEXT | |
+
+### 2.9 `editor_sessions`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| project_id | TEXT | PK，FK projects |
+| chapter_id | TEXT | 上次章节 |
+| revision_id | TEXT | 上次草稿/定稿版本 |
+| cursor_offset | INTEGER | |
+| scroll_top | INTEGER | |
+| open_tabs_json | TEXT | 打开的章节/面板 |
+| updated_at | TEXT | |
+
+### 2.10 `schema_migrations`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| version | INTEGER | PK |
+| description | TEXT | |
+| applied_at | TEXT | |
+
+---
+
+## 3. 项目清单与项目元信息
+
+### 3.1 `project.json`
+
+```json
+{
+  "schemaVersion": 1,
+  "projectId": "uuid",
+  "title": "星海拾荒者",
+  "genre": "科幻",
+  "premise": "一句话核心",
+  "createdAt": "2026-12-13T00:00:00.000Z",
+  "appVersion": "0.1.0",
+  "cover": "assets/cover.png"
+}
+```
+
+用途：库扫描/搬运/导入识别；**不是内容真相**，内容以 `project.db` 为准。
+
+### 3.2 `project`（项目 DB 单行表）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK，UUID |
+| title | TEXT | NOT NULL |
+| genre | TEXT | |
+| seed_text | TEXT | 用户原始故事种子（原文保留） |
+| premise | TEXT | 一句话核心 |
+| target_length | INTEGER | NULL，目标字数 |
+| language | TEXT | 默认 `zh-CN` |
+| permission_mode | TEXT | `director`/`auto`/`chapter`，默认 `director` |
+| review_preset | TEXT | `fast`/`standard`/`deep`，默认 `standard` |
+| default_provider_id | TEXT | NULL，引用 library.ai_providers |
+| ai_settings_json | TEXT | 按功能模型覆盖、预算、温度等 |
+| story_contract_json | TEXT | 读者承诺/类型/基调/主题/受众/结局方向 |
+| planning_horizon_json | TEXT | 滚动规划窗口（当前弧/卷 + 未来 N 章节拍） |
+| style_profile_id | TEXT | NULL，FK style_profiles |
+| ledger_version | INTEGER | 事实账本版本；每次 canon 事实变化 +1 |
+| created_at / updated_at | TEXT | |
+
+---
+
+## 4. 项目 DB 表结构
+
+### 4.1 结构：弧/卷/章/版本/场景
+
+#### `arcs`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| title | TEXT | NOT NULL |
+| order | INTEGER | NOT NULL |
+| summary | TEXT | |
+| status | TEXT | `planned`/`active`/`done`/`abandoned` |
+| start_chapter_id | TEXT | NULL |
+| end_chapter_id | TEXT | NULL |
+| created_at / updated_at | TEXT | |
+
+唯一：`order`。
+
+#### `volumes`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| arc_id | TEXT | NULL，FK arcs |
+| title | TEXT | NOT NULL |
+| order | INTEGER | NOT NULL |
+| summary | TEXT | |
+| status | TEXT | `planned`/`drafting`/`done` |
+| created_at / updated_at | TEXT | |
+
+唯一：`order`。
+
+#### `chapters`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| volume_id | TEXT | NULL，FK volumes |
+| arc_id | TEXT | NULL，FK arcs（冗余便于查询） |
+| order | INTEGER | NOT NULL，叙事顺序，稠密 1..n |
+| title | TEXT | NOT NULL |
+| status | TEXT | `planned`/`drafting`/`reviewing`/`canon` |
+| canon_revision_id | TEXT | NULL，指向定稿 revision（应用层保证） |
+| consistency_status | TEXT | `ok`/`stale`/`repairing`，默认 ok |
+| stale_since | TEXT | NULL，最近一次被上游改动波及的时间 |
+| verified_ledger_version | INTEGER | 上次一致性校验时的 `project.ledger_version` |
+| pov_entity_id | TEXT | NULL，FK entities |
+| narrator_type | TEXT | `limited`/`omniscient`/`unreliable`，默认 limited |
+| story_time_start_tick | INTEGER | NULL |
+| story_time_end_tick | INTEGER | NULL |
+| story_time_label | TEXT | 展示用 |
+| target_word_count | INTEGER | NULL |
+| word_count | INTEGER | 缓存 |
+| summary_id | TEXT | NULL，FK summaries |
+| created_at / updated_at | TEXT | |
+
+唯一：`order`。索引：`volume_id`、`arc_id`、`status`、`consistency_status`、`pov_entity_id`。
+`canon_revision_id` 不加 FK（循环），由应用事务保证；可选 deferred FK。
+
+#### `chapter_revisions`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| chapter_id | TEXT | NOT NULL，FK chapters，ON DELETE CASCADE |
+| revision_no | INTEGER | NOT NULL |
+| parent_revision_id | TEXT | NULL，FK chapter_revisions |
+| root_revision_id | TEXT | NULL，血统根，便于树查询 |
+| content_text | TEXT | NOT NULL，Markdown 唯一正文真相 |
+| content_json | TEXT | NULL，编辑器状态缓存 |
+| format | TEXT | 默认 `markdown` |
+| source | TEXT | `ai`/`human`/`hybrid` |
+| model | TEXT | NULL |
+| prompt_version_id | TEXT | NULL |
+| status | TEXT | `draft`/`canon`/`superseded` |
+| word_count | INTEGER | NOT NULL |
+| diff_summary | TEXT | NULL，相对父版本 |
+| created_at | TEXT | |
+| approved_at | TEXT | NULL |
+
+唯一：`(chapter_id, revision_no)`。
+部分唯一索引：`CREATE UNIQUE INDEX ... ON chapter_revisions(chapter_id) WHERE status='canon'`。
+索引：`chapter_id`、`status`、`parent_revision_id`、`root_revision_id`。
+
+#### `scenes`
+
+场景是 **revision 文本内的区间**，不是第二份正文；用于 POV/地点/时间/审阅/局部重生成。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| chapter_id | TEXT | NOT NULL |
+| revision_id | TEXT | NOT NULL，FK chapter_revisions ON DELETE CASCADE |
+| order | INTEGER | NOT NULL |
+| start_offset | INTEGER | 字符偏移（UTF-16 码元，JS string index） |
+| end_offset | INTEGER | 字符偏移（不含，UTF-16 码元） |
+| title | TEXT | |
+| pov_entity_id | TEXT | NULL |
+| location_entity_id | TEXT | NULL |
+| story_time_start_tick | INTEGER | NULL |
+| story_time_end_tick | INTEGER | NULL |
+| narrative_mode | TEXT | 默认 reality |
+| goal | TEXT | 场景目标 |
+| conflict | TEXT | |
+| outcome | TEXT | |
+| summary | TEXT | |
+| created_at | TEXT | |
+
+唯一：`(revision_id, order)`。索引：`chapter_id`、`revision_id`。
+
+---
+
+### 4.2 实体与设定
+
+#### `entities`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| type | TEXT | `character`/`location`/`faction`/`item`/`ability`/`concept`/`organization`/`event`/`creature`/`deity`/`other` |
+| name | TEXT | NOT NULL |
+| aliases_json | TEXT | 数组，冗余便于展示；匹配用 entity_aliases |
+| summary | TEXT | |
+| status | TEXT | `active`/`merged`/`deleted` |
+| merged_into_id | TEXT | NULL |
+| created_at / updated_at | TEXT | |
+
+索引：`type`、`name`、`status`。
+
+#### `entity_aliases`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| entity_id | TEXT | NOT NULL，FK entities |
+| alias | TEXT | NOT NULL |
+| kind | TEXT | `name`/`nickname`/`title`/`pronoun`/`other` |
+| created_at | TEXT | |
+
+唯一：`(entity_id, alias)`。索引：`alias`。
+
+#### `bible_entries`
+
+世界规则/角色核心设定/力量体系。恒真约束，可版本化。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| entity_id | TEXT | NULL，FK entities；NULL = 世界级规则 |
+| kind | TEXT | `trait`/`rule`/`axiom`/`constraint`/`background`/`voice`/`other` |
+| title | TEXT | |
+| content | TEXT | NOT NULL，自然语言描述 |
+| constraint_json | TEXT | NULL，可结构化规则（L0 用） |
+| version | INTEGER | 默认 1 |
+| supersedes_id | TEXT | NULL |
+| source | TEXT | `human`/`ai` |
+| status | TEXT | `active`/`superseded` |
+| created_at / updated_at | TEXT | |
+
+索引：`entity_id`、`kind`、`status`。
+
+`constraint_json` 示例：
+
+```json
+{
+  "type": "requires_before_use",
+  "abilityEntityId": "uuid",
+  "learnedAtFactId": "uuid",
+  "severity": "blocker"
+}
+```
+
+只支持少量可结构化规则；其余交给 L1/L2 语义审阅。
+
+#### `style_profiles`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| scope | TEXT | `project`/`character` |
+| entity_id | TEXT | NULL，角色声音 |
+| name | TEXT | NOT NULL |
+| pov | TEXT | 第一/第三限知/全知 |
+| tense | TEXT | 过去/现在 |
+| narrative_distance | TEXT | |
+| tone | TEXT | |
+| sentence_rhythm | TEXT | |
+| vocabulary | TEXT | |
+| dialogue_style | TEXT | |
+| banned_phrases_json | TEXT | AI 味/禁用短语 |
+| sample_text | TEXT | 风格样章 |
+| created_at / updated_at | TEXT | |
+
+---
+
+### 4.3 规划与锚点
+
+#### `anchors`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| title | TEXT | NOT NULL |
+| description | TEXT | |
+| type | TEXT | `event`/`relationship`/`ending`/`state`/`scene` |
+| hardness | TEXT | `must`/`should` |
+| status | TEXT | `planned`/`achieved`/`changed`/`abandoned` |
+| source | TEXT | `user`/`ai` |
+| approved_at | TEXT | NULL |
+| target_chapter_start / end | INTEGER | NULL，叙事顺序范围 |
+| target_tick_start / end | INTEGER | NULL，故事时间范围 |
+| depends_on_json | TEXT | 锚点 id 数组 |
+| completion_evidence_json | TEXT | 章节/事实 id |
+| created_at / updated_at | TEXT | |
+
+索引：`status`、`hardness`、`approved_at`。
+
+#### `plan_items`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| parent_id | TEXT | NULL，FK plan_items |
+| level | TEXT | `book`/`arc`/`volume`/`chapter`/`scene`/`beat` |
+| arc_id | TEXT | NULL |
+| volume_id | TEXT | NULL |
+| chapter_id | TEXT | NULL |
+| order | INTEGER | NOT NULL |
+| title | TEXT | NOT NULL |
+| summary | TEXT | |
+| beats_json | TEXT | NULL，节拍数组 |
+| constraints_json | TEXT | NULL，字数/节奏/禁忌 |
+| status | TEXT | `proposed`/`approved`/`superseded` |
+| version | INTEGER | 默认 1 |
+| source | TEXT | `user`/`ai` |
+| approved_at | TEXT | NULL |
+| target_chapter_start / end | INTEGER | NULL |
+| target_tick_start / end | INTEGER | NULL |
+| created_at / updated_at | TEXT | |
+
+索引：`parent_id`、`level`、`status`、`chapter_id`、`arc_id`、`volume_id`。
+
+`beats_json` 元素建议：
+
+```json
+{
+  "order": 1,
+  "description": "林澈第一次使用灵视，看见村长身上的黑气",
+  "purpose": "建立能力/埋设伏笔",
+  "pov": "character_uuid",
+  "locationId": "location_uuid",
+  "entityIds": ["..."],
+  "expectedFacts": ["..."],
+  "expectedEvents": ["..."],
+  "anchorIds": ["..."],
+  "expectedStateChanges": ["..."],
+  "foreshadowPlantIds": ["..."],
+  "foreshadowPayoffIds": ["..."],
+  "anchorId": "anchor_uuid",
+  "wordTarget": 1500,
+  "hook": "黑气是什么？"
+}
+```
+
+> beat 级节拍一般存 `beats_json`；`level=beat` 仅用于需要单独审批/引用/追踪的节拍，避免同一节拍维护两份真相。
+
+#### `plan_revisions`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| plan_item_id | TEXT | NOT NULL，FK plan_items |
+| version | INTEGER | NOT NULL |
+| content_json | TEXT | NOT NULL，完整快照 |
+| status | TEXT | `proposed`/`approved`/`superseded` |
+| created_by | TEXT | `user`/`ai` |
+| created_at | TEXT | |
+
+唯一：`(plan_item_id, version)`。
+
+#### `foreshadows`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| title | TEXT | NOT NULL |
+| description | TEXT | |
+| planted_chapter_id | TEXT | NULL，FK chapters |
+| planted_scene_id | TEXT | NULL，FK scenes |
+| planned_payoff_chapter_id | TEXT | NULL |
+| due_by_chapter_id | TEXT | NULL，逾期判定 |
+| resolved_chapter_id | TEXT | NULL |
+| status | TEXT | `open`/`resolved`/`abandoned` |
+| importance | TEXT | `low`/`medium`/`high` |
+| related_entity_ids_json | TEXT | |
+| setup_quote | TEXT | |
+| payoff_quote | TEXT | NULL |
+| created_at / updated_at | TEXT | |
+
+索引：`status`、`planted_chapter_id`、`planned_payoff_chapter_id`、`due_by_chapter_id`。
+
+#### `foreshadow_links`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| foreshadow_id | TEXT | NOT NULL |
+| chapter_id | TEXT | NOT NULL |
+| scene_id | TEXT | NULL |
+| kind | TEXT | `plant`/`mention`/`payoff` |
+| quote | TEXT | |
+| created_at | TEXT | |
+
+---
+
+### 4.4 事实、认知、事件
+
+#### `facts`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| subject_id | TEXT | NULL，FK entities；NULL = 世界事实 |
+| predicate | TEXT | NOT NULL，如 `has_ability`/`owns`/`located_at`/`alive`/`relation` |
+| object_id | TEXT | NULL，FK entities（实体值） |
+| value_json | TEXT | NULL，标量/复合值（数量、状态、备注） |
+| valid_from_tick | INTEGER | NULL，故事时间起点 |
+| valid_to_tick | INTEGER | NULL，终点（开区间） |
+| time_precision | TEXT | `exact`/`approx`/`unknown` |
+| revealed_in_chapter_id | TEXT | NULL，读者何时知道 |
+| revealed_in_order | INTEGER | NULL，冗余 = chapters.order，便于切片 |
+| asserted_in_chapter_id | TEXT | NULL，哪章建立 |
+| source_revision_id | TEXT | NULL，FK chapter_revisions |
+| source_quote | TEXT | NULL，逐字引文 |
+| narrative_mode | TEXT | `reality`/`flashback`/`dream`/`vision`/`hypothetical`/`in_world_fiction`/`unreliable` |
+| truth_status | TEXT | `true`/`claim`/`belief`/`unknown`/`contradicted` |
+| confidence | REAL | 0..1 |
+| status | TEXT | `active`/`superseded`/`retconned` |
+| superseded_by_id | TEXT | NULL，FK facts |
+| created_at / updated_at | TEXT | |
+
+索引：
+
+- `(subject_id, predicate, status)`
+- `(object_id, predicate, status)`
+- `(valid_from_tick, valid_to_tick)`
+- `(revealed_in_order)`
+- `(asserted_in_chapter_id)`
+- `(status, truth_status)`
+
+说明：
+
+- 关系、能力、物品、位置、生死都是 fact predicate；不要另建第二份“当前值”表。
+- `revealed_in_order` 是 `chapters.order` 的冗余，章序重排时在事务内维护；查询更快。
+- 事实 append-only：修订时旧的 `superseded`，新的入账；不物理删除历史。
+- `truth_status=claim` 用于“文本声称但未证实/角色谎言/不可靠叙述”；`belief` 用于角色误信（也可放 knowledge）。
+- `facts.truth_status`/`narrative_mode` 是**初始/默认**值；真值随叙事揭示变化时，用 `fact_reveals` 记录事件链。
+
+#### `fact_reveals`
+
+真值/叙事模式不是静态字段：第 3 章是“声称”，第 20 章被推翻；第 5 章是梦境，第 10 章被证实；不可靠叙述在第 30 章被纠正。状态切片按第 N 章取最新的揭示记录。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| fact_id | TEXT | NOT NULL，FK facts |
+| chapter_id | TEXT | NOT NULL，FK chapters |
+| order | INTEGER | NOT NULL，叙事顺序冗余 |
+| truth_status | TEXT | `true`/`claim`/`belief`/`unknown`/`contradicted` |
+| narrative_mode | TEXT | `reality`/`flashback`/`dream`/`vision`/`hypothetical`/`in_world_fiction`/`unreliable` |
+| note | TEXT | 为什么变（如“第 20 章揭穿是谎言”） |
+| source_revision_id | TEXT | NULL，FK chapter_revisions |
+| created_at | TEXT | |
+
+唯一：`(fact_id, order)`。索引：`fact_id`、`order`。
+状态切片：取 `order <= N` 的最新一条；没有则回退到 `facts.truth_status`/`narrative_mode`。
+
+#### `fact_dependencies`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| from_fact_id | TEXT | NOT NULL，依赖方 |
+| to_fact_id | TEXT | NOT NULL，被依赖方/前提 |
+| relation | TEXT | `requires`/`produces`/`contradicts`/`pays_off`/`knows`/`about`/`reveals` |
+| confidence | REAL | 0..1；规则派生为 1，LLM 抽取可低于 1 |
+| source | TEXT | `rule`/`extraction`/`manual` |
+| status | TEXT | `active`/`uncertain`/`stale` |
+| created_at | TEXT | |
+
+唯一：`(from_fact_id, to_fact_id, relation)`。索引：`from_fact_id`、`to_fact_id`。
+影响分析遍历 `active` + `uncertain`；`uncertain` 影响项降级为建议，不硬阻断。
+
+方向约定：`to_fact_id` 变化 → `from_fact_id` 受影响。例如“使用灵视”依赖“已习得灵视”：`from=使用, to=习得`。
+
+#### `knowledge`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| character_id | TEXT | NOT NULL，FK entities |
+| target_type | TEXT | `fact`/`event`/`entity`/`secret`/`plan`/`other` |
+| target_id | TEXT | NULL |
+| proposition_text | TEXT | NULL，无法引用实体时用文本 |
+| learned_at_tick | INTEGER | NULL |
+| learned_in_chapter_id | TEXT | NULL |
+| learned_in_order | INTEGER | NULL，冗余 |
+| status | TEXT | `knows`/`forgets`/`false_belief`/`suspects` |
+| confidence | REAL | 0..1 |
+| source_revision_id | TEXT | NULL |
+| source_quote | TEXT | NULL |
+| created_at / updated_at | TEXT | |
+
+索引：`character_id`、`(target_type, target_id)`、`learned_in_order`、`status`。
+
+#### `events`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| chapter_id | TEXT | NOT NULL |
+| revision_id | TEXT | NULL |
+| scene_id | TEXT | NULL |
+| order_in_chapter | INTEGER | |
+| story_tick | INTEGER | NULL |
+| story_time_label | TEXT | NULL |
+| title | TEXT | NOT NULL |
+| description | TEXT | |
+| participant_ids_json | TEXT | 实体 id 数组 |
+| location_id | TEXT | NULL |
+| pov_entity_id | TEXT | NULL |
+| narrative_mode | TEXT | 默认 reality |
+| truth_status | TEXT | 默认 true |
+| consequences_fact_ids_json | TEXT | |
+| source_quote | TEXT | |
+| created_at | TEXT | |
+
+索引：`chapter_id`、`story_tick`、`scene_id`。
+
+#### `story_time_points`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| tick | INTEGER | NOT NULL UNIQUE |
+| label | TEXT | NOT NULL，如“第一年·秋” |
+| kind | TEXT | `exact`/`approx`/`era`/`relative` |
+| description | TEXT | |
+| created_at | TEXT | |
+
+故事时间用整数 `tick`；作者/AI 可先给近似值，后续细化。`tick` 只是排序标尺，不是真实日历。
+
+---
+
+### 4.5 摘要、索引与提及
+
+#### `summaries`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| scope | TEXT | `chapter`/`volume`/`arc`/`book` |
+| target_id | TEXT | 章/卷/弧/项目 id |
+| level | INTEGER | 1=章，2=卷，3=弧，4=全书 |
+| content | TEXT | NOT NULL |
+| source_revision_ids_json | TEXT | |
+| version | INTEGER | 默认 1 |
+| status | TEXT | `active`/`superseded` |
+| model | TEXT | |
+| created_at / updated_at | TEXT | |
+
+部分唯一索引：`(scope, target_id, level) WHERE status='active'`。
+章摘要定稿后冻结；卷/弧摘要可版本化重算。
+
+#### `entity_mentions`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| entity_id | TEXT | NOT NULL |
+| chapter_id | TEXT | NOT NULL |
+| revision_id | TEXT | NULL |
+| scene_id | TEXT | NULL |
+| start_offset | INTEGER | UTF-16 码元偏移 |
+| end_offset | INTEGER | UTF-16 码元偏移 |
+| quote | TEXT | |
+| kind | TEXT | `mention`/`appearance`/`important` |
+| created_at | TEXT | |
+
+索引：`entity_id`、`chapter_id`。
+
+#### `search_index`（FTS5）
+
+```sql
+CREATE VIRTUAL TABLE search_index USING fts5(
+  doc_type, doc_id, title, content,
+  tokenize='trigram'
+);
+```
+
+- `doc_type`：`chapter`/`entity`/`bible`/`plan`/`summary`/`review_issue`。
+- 中文用 `trigram`；后续可换分词器。
+- 由应用在定稿/保存/审阅后增量更新；可重建。
+
+---
+
+### 4.6 审阅
+
+#### `review_runs`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| scope | TEXT | `chapter`/`volume`/`arc`/`book` |
+| target_id | TEXT | NOT NULL |
+| revision_id | TEXT | NULL |
+| layer | TEXT | `L0`/`L1`/`L2`/`L3` |
+| preset | TEXT | NULL |
+| status | TEXT | `queued`/`running`/`done`/`error`/`cancelled` |
+| model | TEXT | NULL |
+| input_tokens / output_tokens | INTEGER | 默认 0 |
+| cost_estimate | REAL | NULL |
+| started_at / finished_at | TEXT | |
+| error | TEXT | |
+| created_at | TEXT | |
+
+索引：`target_id`、`layer`、`status`。
+
+#### `review_issues`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| run_id | TEXT | NOT NULL，FK review_runs |
+| severity | TEXT | `blocker`/`high`/`medium`/`low`/`info` |
+| category | TEXT | `consistency`/`knowledge`/`timeline`/`foreshadow`/`plan`/`pacing`/`character`/`prose`/`continuity`/`style`/`safety` |
+| title | TEXT | NOT NULL |
+| description | TEXT | |
+| suggestion | TEXT | |
+| anchor_quote | TEXT | 原文锚句 |
+| anchor_para_index | INTEGER | NULL |
+| anchor_start / end | INTEGER | NULL，字符偏移 |
+| status | TEXT | `open`/`dismissed`/`fixed`/`converted`/`exception` |
+| dedup_key | TEXT | 去重键 |
+| exception_id | TEXT | NULL，FK consistency_exceptions |
+| target_type / target_id | TEXT | NULL |
+| created_at / updated_at | TEXT | |
+
+索引：`run_id`、`status`、`severity`、`dedup_key`。
+
+#### `review_issue_links`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| issue_id | TEXT | NOT NULL |
+| link_type | TEXT | `fact`/`chapter`/`entity`/`plan`/`anchor`/`foreshadow` |
+| link_id | TEXT | NOT NULL |
+| created_at | TEXT | |
+
+---
+
+### 4.7 修订与影响分析
+
+#### `change_sets`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| scope | TEXT | `chapter`/`bible`/`plan`/`anchor`/`fact` |
+| target_id | TEXT | NOT NULL |
+| base_revision_id | TEXT | NULL |
+| new_revision_id | TEXT | NULL |
+| status | TEXT | `draft`/`analyzing`/`ready`/`applying`/`applied`/`dismissed` |
+| summary | TEXT | |
+| created_at / applied_at | TEXT | |
+
+#### `impact_items`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| change_set_id | TEXT | NOT NULL |
+| target_type | TEXT | `fact`/`chapter`/`foreshadow`/`plan`/`review_issue`/`entity` |
+| target_id | TEXT | NOT NULL |
+| severity | TEXT | `blocker`/`high`/`medium`/`low` |
+| reason | TEXT | NOT NULL |
+| suggested_fix | TEXT | |
+| auto_fixable | INTEGER | 0/1 |
+| status | TEXT | `pending`/`applied`/`dismissed`/`exception` |
+| created_at / updated_at | TEXT | |
+
+#### `impact_evidence`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| impact_item_id | TEXT | NOT NULL |
+| evidence_type | TEXT | `fact`/`chapter`/`quote` |
+| evidence_id | TEXT | NULL |
+| quote | TEXT | NULL |
+| created_at | TEXT | |
+
+#### `consistency_exceptions`
+
+作者显式覆盖 L0 硬冲突；记录理由和范围，避免重复报同一问题。生成上下文会带上“作者已声明例外”，避免 AI 反复“修正”。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| target_type | TEXT | `fact`/`issue`/`chapter` |
+| target_id | TEXT | NOT NULL |
+| reason | TEXT | NOT NULL |
+| scope | TEXT | `chapter`/`volume`/`arc`/`book` |
+| created_by | TEXT | `user` |
+| created_at | TEXT | |
+| revoked_at | TEXT | NULL；撤销后冲突重新出现 |
+
+#### `extraction_runs`
+
+每次抽取的可复现记录：同一 revision 用同模型/同提示词重跑，结果应可比；换模型/提示词可看出差异。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| chapter_id | TEXT | NOT NULL |
+| revision_id | TEXT | NOT NULL |
+| model | TEXT | |
+| prompt_version_id | TEXT | |
+| status | TEXT | `running`/`done`/`error`/`cancelled` |
+| stats_json | TEXT | 候选数/接受数/耗时等 |
+| started_at / finished_at | TEXT | |
+| error | TEXT | |
+
+索引：`(chapter_id, revision_id)`。
+
+#### `fact_candidates`
+
+低置信度抽取候选，不自动进 Canon。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| extraction_run_id | TEXT | NOT NULL，FK extraction_runs |
+| chapter_id | TEXT | NOT NULL |
+| revision_id | TEXT | NOT NULL |
+| payload_json | TEXT | NOT NULL |
+| confidence | REAL | |
+| source_quote | TEXT | |
+| status | TEXT | `pending`/`accepted`/`rejected`/`merged` |
+| created_at / resolved_at | TEXT | |
+
+#### `fact_corrections`
+
+用户自然语言/UI 纠正事实的提案。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| fact_id | TEXT | NULL |
+| action | TEXT | `create`/`update`/`supersede`/`delete` |
+| payload_json | TEXT | NOT NULL |
+| reason | TEXT | |
+| source | TEXT | `user`/`ai` |
+| status | TEXT | `proposed`/`applied`/`rejected` |
+| created_at / applied_at | TEXT | |
+
+#### `fact_overrides`
+
+用户对抽取结果的持久修正：不改原文，但重抽取后仍然生效。解决“Canon 文本是事实来源，但人可以在不修改正文的情况下纠正账本”的冲突。
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| chapter_id | TEXT | NOT NULL |
+| revision_id | TEXT | NULL；`revision` 作用域用 |
+| target_fact_id | TEXT | NULL，FK facts；纠正既有事实时用 |
+| match_key | TEXT | 抽取匹配键：subject/predicate/object/quote 的归一化哈希 |
+| action | TEXT | `suppress`/`assert`/`replace` |
+| payload_json | TEXT | `assert`/`replace` 的新事实载荷 |
+| scope | TEXT | `revision`/`chapter`/`project` |
+| reason | TEXT | 用户理由 |
+| status | TEXT | `active`/`revoked` |
+| created_by | TEXT | `user`/`ai` |
+| created_at / updated_at | TEXT | |
+
+应用顺序：抽取 → 应用 overrides → 校验 → 入账。`suppress` 让匹配的抽取结果不进入 Canon；`assert` 补一条事实；`replace` 替换对象/值/状态。
+若文本直接断言与 override 相反：账本以 override 为准，UI 标“文本与修正不一致”，让用户选择改正文、标 claim/不可靠叙述，或撤销 override。
+
+#### Bible/规划/锚点的依赖链接
+
+影响分析不仅要遍历事实依赖，还要处理“改 Bible/规划/锚点”的影响。补三张链接表：
+
+**`bible_dependencies`**
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| bible_entry_id | TEXT | NOT NULL，FK bible_entries |
+| target_type | TEXT | `fact`/`event`/`chapter`/`plan`/`anchor` |
+| target_id | TEXT | NOT NULL |
+| relation | TEXT | `constrains`/`derives`/`references` |
+| created_at | TEXT | |
+
+索引：`bible_entry_id`、`(target_type, target_id)`。
+
+**`plan_links`**
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| plan_item_id | TEXT | NOT NULL，FK plan_items |
+| link_type | TEXT | `anchor`/`foreshadow`/`entity`/`chapter` |
+| link_id | TEXT | NOT NULL |
+| created_at | TEXT | |
+
+索引：`plan_item_id`、`(link_type, link_id)`。
+
+**`anchor_links`**
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| anchor_id | TEXT | NOT NULL，FK anchors |
+| link_type | TEXT | `chapter`/`fact`/`plan`/`foreshadow` |
+| link_id | TEXT | NOT NULL |
+| created_at | TEXT | |
+
+索引：`anchor_id`、`(link_type, link_id)`。
+
+这三张表让“改设定/改规划/改锚点”的影响分析有确定入口。
+
+---
+
+### 4.8 任务、提示词与审计
+
+#### `jobs`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| type | TEXT | `blueprint`/`plan`/`generation`/`extraction`/`review`/`impact`/`summary`/`import`/`export` |
+| target_type / target_id | TEXT | |
+| status | TEXT | `queued`/`running`/`paused`/`done`/`error`/`cancelled` |
+| priority | INTEGER | 默认 0 |
+| progress | REAL | 0..1 |
+| input_json | TEXT | |
+| output_json | TEXT | |
+| model | TEXT | |
+| prompt_version_id | TEXT | |
+| input_tokens / output_tokens | INTEGER | |
+| cost_estimate | REAL | |
+| error | TEXT | |
+| cancel_requested | INTEGER | 0/1 |
+| created_at / started_at / finished_at | TEXT | |
+
+索引：`status`、`type`、`created_at`。
+
+#### `job_events`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| job_id | TEXT | NOT NULL |
+| seq | INTEGER | NOT NULL |
+| kind | TEXT | `chunk`/`log`/`status` |
+| payload_json | TEXT | |
+| created_at | TEXT | |
+
+唯一：`(job_id, seq)`；可按保留策略清理旧事件。
+
+#### `audit_log`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| entity_type | TEXT | `chapter`/`bible`/`plan`/`anchor`/`fact`/`entity`/`project` |
+| entity_id | TEXT | |
+| action | TEXT | `create`/`update`/`supersede`/`delete`/`approve`/`rollback` |
+| before_json | TEXT | |
+| after_json | TEXT | |
+| actor | TEXT | `user`/`ai`/`system` |
+| model | TEXT | NULL |
+| prompt_version_id | TEXT | NULL |
+| reason | TEXT | |
+| created_at | TEXT | |
+
+#### `schema_migrations`
+
+同库索引结构：`version`/`description`/`applied_at`。
+
+#### `prompt_versions`（应用级，可放 library.db 或随项目快照）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | TEXT | PK |
+| key | TEXT | 如 `chapter.generate` |
+| version | INTEGER | |
+| template | TEXT | 提示词模板 |
+| schema_json | TEXT | 结构化输出 schema |
+| model_recommendation | TEXT | |
+| notes | TEXT | |
+| created_at | TEXT | |
+
+项目内 revision/job/review 只存 `prompt_version_id`；为了跨机器可复现，可把渲染后的 prompt 哈希存入 audit，不存全文。
+
+---
+
+## 5. 关键查询
+
+### 5.1 第 N 章状态切片
+
+分两步：先确定相关实体，再查事实，避免全表扫描。
+
+**Step 1：相关实体集合**
+
+- 本章 POV、规划节拍里的 `entityIds`、地点；
+- 近 3 章出现的实体（`entity_mentions`）；
+- 未回收伏笔的 `related_entity_ids_json`；
+- 当前场景参与者。
+
+**Step 2：事实查询（世界状态桶）**
+
+```sql
+-- :chapter_order = 目标章叙事顺序
+-- :story_tick   = 目标章故事时间
+-- :entity_ids   = 相关实体 id 集合
+WITH latest_reveal AS (
+  SELECT fr.*,
+         ROW_NUMBER() OVER (PARTITION BY fr.fact_id ORDER BY fr."order" DESC) AS rn
+  FROM fact_reveals fr
+  WHERE fr."order" <= :chapter_order
+)
+SELECT f.*,
+       COALESCE(r.truth_status, f.truth_status)       AS effective_truth,
+       COALESCE(r.narrative_mode, f.narrative_mode)   AS effective_mode
+FROM facts f
+LEFT JOIN latest_reveal r ON r.fact_id = f.id AND r.rn = 1
+WHERE f.status = 'active'
+  AND COALESCE(r.truth_status, f.truth_status) = 'true'
+  AND COALESCE(r.narrative_mode, f.narrative_mode) IN ('reality', 'flashback')
+  AND f.revealed_in_order <= :chapter_order
+  AND (f.valid_from_tick IS NULL OR f.valid_from_tick <= :story_tick)
+  AND (f.valid_to_tick IS NULL OR f.valid_to_tick > :story_tick)
+  AND (f.subject_id IN (:entity_ids) OR f.object_id IN (:entity_ids));
+```
+
+**Step 2b：声称/信念桶**
+
+同一查询去掉 `truth_status='true'` 过滤，保留 `claim`/`belief`/`unknown`，单独输出并标注。用于：不可靠叙述、角色谎言、POV 误信、梦境/幻象。生成 prompt 必须把两桶分开标记，不能把 claim 当世界真相。
+
+**Step 3：认知**
+
+```sql
+SELECT k.*
+FROM knowledge k
+WHERE k.character_id IN (:pov_and_participants)
+  AND k.learned_in_order <= :chapter_order
+  AND (k.learned_at_tick IS NULL OR k.learned_at_tick <= :story_tick)
+  AND k.status IN ('knows', 'suspects', 'false_belief');
+```
+
+**Step 4：未回收伏笔/规划/摘要**
+
+- `foreshadows.status='open' AND planted_chapter_id` 的 chapter order <= N；
+- `plan_items` 本章 approved；
+- 近 3 章 + 卷摘要。
+
+### 5.2 影响分析（事实改动）
+
+```sql
+WITH RECURSIVE impacted(fact_id, depth, path) AS (
+  SELECT f.id, 0, f.id
+  FROM facts f
+  WHERE f.id IN (:changed_fact_ids)
+  UNION
+  SELECT d.from_fact_id, i.depth + 1, i.path || '>' || d.from_fact_id
+  FROM fact_dependencies d
+  JOIN impacted i ON d.to_fact_id = i.fact_id
+  WHERE i.depth < 20
+)
+SELECT DISTINCT imp.fact_id, f.subject_id, f.predicate,
+       f.revealed_in_chapter_id, f.asserted_in_chapter_id
+FROM impacted imp
+JOIN facts f ON f.id = imp.fact_id;
+```
+
+- `UNION` 去重并防环；`depth < 20` 是安全上限。
+- 结果映射回 `revealed_in_order > 改动章 order` 的章节，生成影响项。
+- 对 Bible/规划/锚点改动：从 `bible_dependencies`/`plan_links`/`anchor_links` 找入口，再进入事实图。
+
+### 5.3 实体进展线（Progressions）
+
+```sql
+SELECT predicate, object_id, value_json,
+       valid_from_tick, valid_to_tick, truth_status, source_revision_id
+FROM facts
+WHERE subject_id = :entity_id AND status = 'active'
+ORDER BY COALESCE(valid_from_tick, 0), created_at;
+```
+
+UI 按谓词分组渲染时间轴；历史版本可查 `superseded`。
+
+### 5.4 全文检索
+
+```sql
+SELECT doc_type, doc_id, title, snippet(search_index, 3, '…', '…', 20)
+FROM search_index
+WHERE search_index MATCH :query
+ORDER BY rank
+LIMIT 50;
+```
+
+### 5.5 章节/章节摘要/提及索引
+
+- 章节列表：`chapters ORDER BY order`。
+- 某实体出场章：`entity_mentions WHERE entity_id=? GROUP BY chapter_id`。
+- 摘要树：`summaries WHERE status='active'` 按 scope/level。
+- 待处理问题：`review_issues WHERE status='open' ORDER BY severity`。
+
+---
+
+## 6. 版本、迁移、备份与锁
+
+### 6.1 版本化
+
+| 对象 | 方式 |
+|---|---|
+| 正文 | `chapter_revisions` 树 + `canon_revision_id` 指针 |
+| 规划 | `plan_revisions` + `plan_items.version` |
+| Bible | `bible_entries.version` + `supersedes_id` |
+| 事实 | append-only；旧事实 `superseded`/`retconned`；`superseded_by_id` |
+| 锚点 | 审计日志 + 状态；如需可加 `anchor_revisions` |
+| 项目设置 | `audit_log` |
+| 摘要 | 章冻结；卷/弧 `version` + `superseded` |
+
+### 6.2 Schema 迁移
+
+- `library.db` 与每个 `project.db` 都有 `schema_migrations`。
+- 应用启动：检查 library schema；打开项目：检查 project schema。
+- `project.schema_version > 应用支持版本` → 拒绝打开（防止写坏）。
+- 旧版本 → 先备份（`backups/pre_migration_*`）→ 事务迁移 → 失败回滚并保留备份。
+- 迁移脚本只前进；不提供自动降级（回滚用备份）。
+
+### 6.3 备份/恢复
+
+- 自动：打开前、关闭时、每日、迁移前；保留最近 N 份 + 每 K 天一份（可配置）。
+- 手动：导出项目文件夹/备份文件。
+- 恢复：从备份复制 `project.db` 到项目文件夹；校验 `schema_migrations`；重建 FTS。
+- 库索引丢失：扫描 Workspace 的 `project.json` 重建 `projects` 表。
+
+### 6.4 并发/锁
+
+- 一个项目同一时间只允许一个写实例。
+- `project.lock`：JSON `{pid, host, startedAt, appVersion}`；启动时检测；陈旧锁（进程不存在/超过阈值）允许接管。
+- SQLite WAL 支持多读一写；同一进程内用单写队列。
+- 多窗口后续：每个窗口打开不同项目；同一项目只读/只允许一个写窗口。
+
+### 6.5 保留策略
+
+- `chapter_revisions`：默认保留全部；超过阈值（如每章 50 个草稿）可归档旧草稿到压缩包。
+- `job_events`：保留最近 N 天/最大条数。
+- `review_issues`：保留已处理问题；可归档。
+- `audit_log`：保留全部（体积小）；可导出。
+- `backups`：循环保留；用户可锁定某份。
+
+---
+
+## 7. 容量与性能（目标，待压测验证）
+
+### 7.1 规模假设
+
+- 单书 500 万字 / 1000 章；每章约 5000 字。
+- 事实 10 万条；依赖边 50 万条；事件 10 万条；实体提及 50 万条。
+- 平均每章 5 个 revision（草稿+定稿）；极端 50 个。
+
+### 7.2 容量估算
+
+| 数据 | 估算 |
+|---|---|
+| Canon 正文 | 5M 字 × 3 字节 ≈ 15 MB |
+| 全部 revision（5×） | ≈ 75 MB |
+| 事实 100k × ~300B | ≈ 30 MB |
+| 依赖边 500k × ~80B | ≈ 40 MB |
+| 事件 100k × ~500B | ≈ 50 MB |
+| 提及 500k × ~200B | ≈ 100 MB |
+| 审阅问题 100k × ~1KB | ≈ 100 MB |
+| 摘要/索引/FTS | ≈ 50–100 MB |
+| **合计** | **约 0.4–0.6 GB/项目** |
+
+SQLite 单库可轻松处理；主要成本是 AI，不是存储。
+
+### 7.3 性能目标
+
+| 操作 | 目标 |
+|---|---|
+| 状态切片（相关实体 ≤ 200） | < 50ms |
+| 影响分析（单章，深度 ≤ 20） | < 2s |
+| 上下文装配 | < 200ms（不含 AI） |
+| 全文检索 | < 100ms |
+| 打开 100 万字项目 | < 2s |
+| 章节列表/滚动 | 60fps（虚拟化） |
+
+需要的索引：facts 的 `(subject_id, status)`、`(revealed_in_order)`、`(valid_from_tick/to)`；dependencies 双向；mentions `(entity_id, chapter_id)`；chapters `order`；summaries `(scope,target_id,status)`；review_issues `(status,severity)`。
+
+### 7.4 压测方案
+
+- 合成数据生成器：1000 章、5M 字、100k 事实、500k 依赖、100k 事件、50 万提及。
+- 场景：状态切片（不同实体规模）、影响分析（1/10/100 个改动事实）、FTS、项目打开、章节切换。
+- 记录 p50/p95/p99、DB 大小、索引大小、WAL 增长。
+- 失败阈值触发 schema/索引/摘要策略调整。
+
+---
+
+## 8. 数据生命周期
+
+### 8.1 草稿 → 定稿
+
+1. AI/人创建 `chapter_revisions(status='draft')`；
+2. 抽取候选事实写 `fact_candidates`，L1 审阅写 `review_runs/issues`；
+3. 人定稿：事务内
+   - 新 revision `status='canon'`，旧 canon `superseded`；
+   - `chapters.canon_revision_id` 更新；
+   - 接受/拒绝候选事实 → `facts`；
+   - 更新 `entity_mentions`、`summaries`、`search_index`；
+   - 写 `audit_log`；
+4. 旧草稿保留。
+
+### 8.2 修订 → 影响 → 修复
+
+1. 人改草稿/设定/规划 → 新 revision/候选；
+2. 重抽取本章事实 → 与 canon 事实 diff；
+3. 建 `change_sets` + `impact_items`；
+4. 人确认 → 应用修复 → 新 canon；
+5. 旧事实 `superseded`；新事实入账；
+6. 增量重审改动章 + 影响章。
+
+### 8.2.1 一致性债与 stale 标记
+
+- Canon 定稿是**按章原子提交**，不要求全书一次性一致。
+- 每次 canon 事实变化：`project.ledger_version + 1`。
+- 影响分析命中的下游章节：`chapters.consistency_status='stale'`、`stale_since=now`；其 `verified_ledger_version` 保持旧值。
+- 修复并重新校验后：`consistency_status='ok'`、`verified_ledger_version=当前 ledger_version`。
+- 有 stale 章节时：
+  - 允许继续生成/写新章（新章用当前账本，不用 stale 章节的旧状态）；
+  - 导出/发布默认阻断，直到无 blocker 级影响项；
+  - L2/L3 可运行，但结果标注“基于部分未修复内容”。
+- 回滚：创建新 revision（不删除旧版）→ 重抽取 → 旧事实 `superseded` → 摘要按 revision 重新生成（旧摘要保留）→ 重新跑影响分析 → 下游重新标 stale。
+
+### 8.2.2 人工覆盖与待确认
+
+- 抽取 → 应用 `fact_overrides` → 校验 → 入账/候选。
+- `pending` 的 `fact_candidates` 不进入状态切片，也不参与 L0 硬校验；UI 显示“待确认 N 条”。章节可以在有 pending 候选时定稿，避免流程卡死。
+- 高严重度候选（如主要角色死亡、锚点相关）可按设置升级为“定稿前必须处理”。
+- override 与文本冲突时：账本以 override 为准，UI 标“文本与修正不一致”，让用户改正文/标 claim/撤销 override。
+
+### 8.3 删除/合并
+
+- 实体：`status='merged'` + `merged_into_id`；不物理删除，保留引用。
+- 章节：软删除（status）或移到回收站；不物理删除 Canon。
+- 项目：移到回收站/归档；项目文件夹保留，库状态变更。
+- 事实：不删除；`status='retconned'` 或 `superseded`。
+
+### 8.4 导入
+
+- 项目文件夹：校验 manifest/schema → 复制 → 打开。
+- Markdown/纯文本：切章 → 建 project/chapters → 可选抽取实体/事实/摘要（低置信度进候选）→ 人工确认。
+- DOCX：先转 Markdown（后续）。
+
+---
+
+## 9. 导出格式
+
+### 9.1 人类可读快照
+
+```
+export/
+├─ manuscript/
+│  ├─ 001-第1章-标题.md
+│  └─ ...
+├─ bible.json
+├─ plan.json
+├─ facts.jsonl
+├─ foreshadows.json
+├─ summaries.json
+└─ manifest.json
+```
+
+- 正文：Markdown（canon 版本）。
+- 设定/规划/事实：JSON/YAML，便于 Git/第三方工具阅读。
+- 导入时可重建索引；**快照不是主数据**，不保证双向同步。
+
+### 9.2 发布格式
+
+- Markdown / DOCX / ePub / PDF。
+- 导出前可选 L3 审计；导出记录写 `exports`。
+
+---
+
+## 10. 安全与隐私
+
+- 项目 DB 不存 API key；`ai_providers.key_ref` 仅引用 OS keychain/加密配置。
+- 可选 SQLCipher（后续）：整库加密；密钥来自用户口令/OS keychain。
+- 日志不含正文/密钥；诊断包需用户显式导出。
+- 发送给 AI 的上下文可在 Context Inspector 查看；按 provider 条款提示。
+- 备份文件同样敏感；导出/分享前提示用户。
+
+---
+
+## 11. 未决问题
+
+| # | 问题 | 影响 | 建议 |
+|---|---|---|---|
+| 1 | Markdown 还是 ProseMirror JSON 为正文真相 | 编辑器/导出/分析 | 🟡 Markdown 为真相，JSON 仅编辑器缓存 |
+| 2 | 场景是否需要独立表 | 修订/审阅粒度 | 🟡 用 offset 区间表，不建第二份正文 |
+| 3 | 事实抽取置信度阈值 | 误报/漏报 | 待标注集测试后定 |
+| 4 | `revealed_in_order` 冗余维护 | 章序重排 | 事务内维护；可重建 |
+| 5 | 系列共享实体 | 跨库引用 | MVP 不做；预留 series_id |
+| 6 | 加密是否 MVP | 安全/复杂度 | 🟡 后续；先做本地/密钥隔离 |
+| 7 | 是否把 prompt 全文存入项目 | 可复现/体积/隐私 | 存 hash + version；不存全文 |
+| 8 | 审阅问题/事实保留策略 | 体积 | 默认全留；可归档 |
+| 9 | SQLite FTS 分词器 | 中文检索质量 | trigram 起步；可换 jieba 扩展 |
+| 10 | 多窗口同项目 | 并发 | 单写实例锁；后续再做 |
+| 11 | Canon 修订的事务边界 | 一致性/UX | 已定：按章原子提交 + 项目级一致性债（见 01-design §24） |
+| 12 | M5 影响分析范围 | 范围/成本 | 已定：章节文本 + 事实纠正；Bible/规划/锚点先粗粒度人工评审 |
+
+---
+
+## 12. 附录：枚举与约定
+
+### 12.1 主要枚举
+
+- 权限模式：`director` / `auto` / `chapter`
+- 审阅预设：`fast` / `standard` / `deep`
+- 审阅层级：`L0` / `L1` / `L2` / `L3`
+- 严重度：`blocker` / `high` / `medium` / `low` / `info`
+- 叙事模式：`reality` / `flashback` / `dream` / `vision` / `hypothetical` / `in_world_fiction` / `unreliable`
+- 真值：`true` / `claim` / `belief` / `unknown` / `contradicted`
+- 事实状态：`active` / `superseded` / `retconned`
+- 认知状态：`knows` / `forgets` / `false_belief` / `suspects`
+- 实体类型：`character` / `location` / `faction` / `item` / `ability` / `concept` / `organization` / `event` / `creature` / `deity` / `other`
+- 规划层级：`book` / `arc` / `volume` / `chapter` / `scene` / `beat`
+- 审阅类别：`consistency` / `knowledge` / `timeline` / `foreshadow` / `plan` / `pacing` / `character` / `prose` / `continuity` / `style` / `safety`
+
+### 12.2 字符偏移
+
+- `scenes.start_offset`/`end_offset`、`review_issues.anchor_start/end` 使用 **UTF-16 码元**偏移（JS string index），与 TipTap/ProseMirror 位置一致；跨语言后端如需码点/字节偏移，在边界转换。
+- 文本变更后锚点可能失效；重审/重抽取时重新计算，失效标 `stale`（后续字段）。
+
+### 12.3 时间
+
+- `tick` 是作者定义的单调时间标尺（可为负/0）；不要求真实日历。
+- 近似时间用 `time_precision='approx'`，区间可开；只报确定冲突。
+- 叙事顺序 `order` 与故事时间 `tick` 分离；倒叙章 `order` 大但 `tick` 小是合法的。
+
+---
+
+## 13. 文档历史
+
+| 版本 | 日期 | 变更 |
+|---|---|---|
+| 0.1 | 2026-12-13 | 初稿：两层 DB、核心表、查询、迁移、容量、枚举 |

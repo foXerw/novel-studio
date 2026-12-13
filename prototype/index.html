@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Novel Studio · 蓝图流程 Demo</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="proto">
+  <aside class="proto-nav">
+    <div class="proto-brand">Novel Studio<span>蓝图流程 demo</span></div>
+    <div class="proto-tag">静态 · 无数据 · 无功能</div>
+    <nav id="protoNav">
+      <button data-screen="screen-library" class="active"><b>01</b> 库首页</button>
+      <button data-screen="screen-seed"><b>02</b> 故事种子</button>
+      <button data-screen="screen-direction"><b>03</b> 方向选择</button>
+      <button data-screen="screen-blueprint"><b>04</b> 蓝图审阅</button>
+      <button data-screen="screen-plan"><b>05</b> 规划审阅</button>
+      <button data-screen="screen-home"><b>06</b> 回到故事</button>
+      <button data-screen="screen-generate"><b>07</b> 章节生成</button>
+      <button data-screen="screen-draft"><b>08</b> 草稿 / 定稿</button>
+      <button data-screen="screen-editor"><b>09</b> 手稿编辑器</button>
+      <button data-screen="screen-map"><b>10</b> 故事地图</button>
+      <button data-screen="screen-review"><b>11</b> 审阅收件箱</button>
+      <button data-screen="screen-impact"><b>12</b> 一致性与影响</button>
+      <button data-screen="screen-doctor"><b>13</b> 待确认 / 故事医生</button>
+      <button data-screen="screen-settings"><b>14</b> 设置 / 任务</button>
+    </nav>
+    <div class="proto-foot">
+      <button id="themeToggle" class="proto-theme">切换深色</button>
+      <a href="README.md">阅读说明</a>
+      <p>点击非导航按钮只会提示“静态原型”。</p>
+    </div>
+  </aside>
+
+  <main class="proto-stage">
+    <!-- 01 Library -->
+    <section class="screen active" id="screen-library" data-title="01 库首页">
+      <div class="app library-app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="searchbar">搜索项目、类型、简介</div>
+          <div class="spacer"></div>
+          <button class="btn btn-primary proto-action">+ 新建故事</button>
+          <button class="btn proto-action">导入</button>
+          <button class="btn btn-ghost proto-action">设置</button>
+        </header>
+        <div class="library">
+          <div class="section-head">
+            <div><h2>继续写</h2><p>最近 3 个项目</p></div>
+            <span class="muted">本地工作区</span>
+          </div>
+          <div class="grid-3">
+            <article class="project-card">
+              <div class="cover"><span>封面占位</span></div>
+              <div class="project-body">
+                <div class="project-top"><h3>项目 A</h3><span class="badge badge-warn">待修复 2</span></div>
+                <p class="meta">第 12 章 · 3 天前</p>
+                <div class="badges"><span class="badge">待确认 1</span><span class="badge badge-ok">已定稿 11 章</span></div>
+                <button class="btn btn-sm proto-action">继续写 →</button>
+              </div>
+            </article>
+            <article class="project-card">
+              <div class="cover alt"><span>封面占位</span></div>
+              <div class="project-body">
+                <div class="project-top"><h3>项目 B</h3><span class="badge badge-ok">无待修复</span></div>
+                <p class="meta">第 5 章 · 昨天</p>
+                <div class="badges"><span class="badge">待确认 0</span><span class="badge badge-ok">草稿 1</span></div>
+                <button class="btn btn-sm proto-action">继续写 →</button>
+              </div>
+            </article>
+            <article class="project-card new-project">
+              <div class="new-plus">+</div>
+              <h3>新建故事</h3>
+              <p>从一句话开始</p>
+            </article>
+          </div>
+          <div class="section-head">
+            <h2>全部项目</h2>
+            <div class="filters"><span class="pill">全部类型</span><span class="pill">全部状态</span><span class="pill">最近编辑</span></div>
+          </div>
+          <div class="project-list">
+            <div class="project-row">
+              <div class="mini-cover">封面</div>
+              <div class="project-row-main"><b>项目 A</b><span>第 12 章 · 3 天前</span></div>
+              <span class="badge badge-warn">待修复 2</span>
+              <span class="badge">待确认 1</span>
+              <button class="btn btn-sm btn-ghost proto-action">打开</button>
+            </div>
+            <div class="project-row">
+              <div class="mini-cover alt">封面</div>
+              <div class="project-row-main"><b>项目 B</b><span>第 5 章 · 昨天</span></div>
+              <span class="badge badge-ok">状态良好</span>
+              <span class="badge">待确认 0</span>
+              <button class="btn btn-sm btn-ghost proto-action">打开</button>
+            </div>
+            <div class="project-row">
+              <div class="mini-cover alt2">封面</div>
+              <div class="project-row-main"><b>项目 C</b><span>第 2 章 · 上周</span></div>
+              <span class="badge">草稿</span>
+              <span class="badge">待确认 2</span>
+              <button class="btn btn-sm btn-ghost proto-action">打开</button>
+            </div>
+          </div>
+          <div class="library-foot"><span>本月用量占位 · 生成 xx 章 · 审阅 xx 次</span><button class="btn btn-sm btn-ghost proto-action">用量详情</button></div>
+        </div>
+        <footer class="statusbar">本地库 · 3 个项目 · 无云同步 · 数据在本机</footer>
+      </div>
+      <div class="screen-nav"><span class="screen-caption">01 库首页 · 多项目、继续写、待修复/待确认</span><div class="spacer"></div><button class="btn btn-primary" data-goto="screen-seed">新建故事 →</button></div>
+    </section>
+
+    <!-- 02 Seed -->
+    <section class="screen" id="screen-seed" data-title="02 故事种子">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">未命名故事 <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">保存草稿</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">故事工作室</div>
+            <div class="rail-item active">1 · 故事种子</div>
+            <div class="rail-item">2 · 蓝图</div>
+            <div class="rail-item">3 · 规划</div>
+            <div class="rail-item">4 · 章节</div>
+            <div class="rail-note">先写一句也行。AI 会帮你补全，不会替你决定核心。</div>
+          </aside>
+          <main class="main">
+            <div class="main-head"><h1>你的故事，从一句话开始</h1><p>不需要大纲、不需要提示词技巧。写下你想看的那个故事。</p></div>
+            <div class="card seed-card">
+              <div class="label">你的故事</div>
+              <textarea class="textarea" rows="7" placeholder="在这里写下任何东西：一句话、一个场景、一个人物、一个结局……"></textarea>
+              <div class="seed-foot"><span class="muted">自动保存草稿 · 不会上传</span><div class="row-gap"><button class="btn btn-ghost proto-action">跳过</button><button class="btn btn-primary proto-action">让 AI 理解我的故事</button></div></div>
+            </div>
+            <div class="hint-row">
+              <div class="hint"><b>AI 不会替你决定</b><span>它会先复述理解、列出锚点和空白，再让你选方向。</span></div>
+              <div class="hint"><b>你随时可以改</b><span>锚点、设定、方向都能在下一步修改或重新生成。</span></div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">AI 会做什么</div>
+            <ol class="steps">
+              <li><b>复述</b><span>用一段话确认它理解的核心</span></li>
+              <li><b>找锚点</b><span>提取“必须发生”的事件/关系/结局</span></li>
+              <li><b>标空白</b><span>列出还需要补的动机、代价、反派</span></li>
+            </ol>
+            <div class="note">不确定的地方会标“待确认”，不会假装知道。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">未命名 · 0 字 · 本地草稿 · AI 已配置（占位）</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-library">← 库首页</button><span class="screen-caption">02 故事种子 · 只演示布局与流程</span><button class="btn btn-primary" data-goto="screen-direction">让 AI 理解 →</button></div>
+    </section>
+
+    <!-- 03 Direction -->
+    <section class="screen" id="screen-direction" data-title="03 方向选择">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">未命名故事 <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">保存草稿</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">故事工作室</div>
+            <div class="rail-item done">1 · 故事种子</div>
+            <div class="rail-item active">2 · 蓝图</div>
+            <div class="rail-item">3 · 规划</div>
+            <div class="rail-item">4 · 章节</div>
+            <div class="rail-note">选方向不是选结局；是选气质和主要矛盾。</div>
+          </aside>
+          <main class="main">
+            <div class="main-head"><h1>AI 的理解</h1><p>先确认它有没有听懂你的故事。</p></div>
+            <div class="card">
+              <div class="card-title">一句话核心</div>
+              <div class="ph ph-line w90"></div><div class="ph ph-line w70"></div>
+              <div class="card-actions"><button class="btn btn-sm proto-action">这不对，重新理解</button><button class="btn btn-sm btn-ghost proto-action">我来改</button></div>
+            </div>
+            <div class="two-col">
+              <div class="card">
+                <div class="card-title">你已给的锚点</div>
+                <div class="chips"><span class="chip">锚点占位 A</span><span class="chip">锚点占位 B</span><span class="chip">结局占位</span></div>
+                <p class="muted small">这些是“必须发生”的；后面可以改，但需要你确认。</p>
+              </div>
+              <div class="card">
+                <div class="card-title">还缺的空白</div>
+                <div class="chips"><span class="chip ghost">动机？</span><span class="chip ghost">代价？</span><span class="chip ghost">反派？</span></div>
+                <p class="muted small">可以先跳过，AI 会在蓝图里给建议并标“待确认”。</p>
+              </div>
+            </div>
+            <div class="main-head small-head"><h2>选一个方向</h2><p>或者混合、都不对。</p></div>
+            <div class="grid-3">
+              <article class="direction-card selected"><div class="dir-kicker">方向 A</div><h3>气质占位</h3><p>走向占位：核心矛盾、关系张力、可能的气质。</p><button class="btn btn-sm btn-ghost proto-action">选这个</button></article>
+              <article class="direction-card"><div class="dir-kicker">方向 B</div><h3>气质占位</h3><p>走向占位：更冷/更暖/更快的版本。</p><button class="btn btn-sm btn-ghost proto-action">选这个</button></article>
+              <article class="direction-card"><div class="dir-kicker">方向 C</div><h3>气质占位</h3><p>走向占位：另一种可能。</p><button class="btn btn-sm btn-ghost proto-action">选这个</button></article>
+            </div>
+            <div class="row-end"><button class="btn btn-ghost proto-action">都不对，重新给方向</button><button class="btn btn-primary proto-action">生成蓝图</button></div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">生成设置</div>
+            <label class="field"><span>权限模式</span><select class="select"><option>导演模式（默认）</option><option>自动模式</option><option>逐章模式</option></select></label>
+            <label class="field"><span>审阅档位</span><select class="select"><option>标准（L0+L1+L2）</option><option>快速</option><option>深度</option></select></label>
+            <label class="field"><span>模型</span><select class="select"><option>默认模型（占位）</option></select></label>
+            <label class="field"><span>蓝图预算</span><div class="input">预估 ¥—</div></label>
+            <div class="note">先选方向再写蓝图，比直接生成更不容易跑偏；仍然只花一次蓝图的钱。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">草稿 · 方向选择中 · 预估花费占位</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-seed">← 故事种子</button><span class="screen-caption">03 方向选择 · 混合/重来/生成设置</span><button class="btn btn-primary" data-goto="screen-blueprint">生成蓝图 →</button></div>
+    </section>
+
+    <!-- 04 Blueprint -->
+    <section class="screen" id="screen-blueprint" data-title="04 蓝图审阅">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">未命名故事 <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <div class="job-chip">蓝图生成中 1</div>
+          <button class="btn btn-ghost proto-action">保存草稿</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">故事工作室</div>
+            <div class="rail-item done">1 · 故事种子</div>
+            <div class="rail-item active">2 · 蓝图</div>
+            <div class="rail-item">3 · 规划</div>
+            <div class="rail-item">4 · 章节</div>
+            <div class="rail-note">锚点必须逐条批准；未批准不能开写。</div>
+          </aside>
+          <main class="main">
+            <div class="stages"><div class="stage done">种子</div><div class="stage-line"></div><div class="stage active">蓝图</div><div class="stage-line"></div><div class="stage">规划</div><div class="stage-line"></div><div class="stage">章节</div></div>
+            <div class="card">
+              <div class="card-head"><div class="card-title">一句话核心</div><div class="card-actions"><button class="btn btn-sm btn-ghost proto-action">批准</button><button class="btn btn-sm btn-ghost proto-action">编辑</button><button class="btn btn-sm btn-ghost proto-action">重新生成</button></div></div>
+              <div class="ph ph-line w80"></div><div class="ph ph-line w60"></div>
+            </div>
+            <div class="two-col">
+              <div class="card">
+                <div class="card-head"><div class="card-title">世界与规则</div><span class="badge badge-info">提案</span></div>
+                <div class="ph ph-line w90"></div><div class="ph ph-line w85"></div><div class="ph ph-line w70"></div>
+                <div class="card-actions"><button class="btn btn-sm proto-action">批准</button><button class="btn btn-sm btn-ghost proto-action">编辑</button></div>
+              </div>
+              <div class="card">
+                <div class="card-head"><div class="card-title">主角与关键配角</div><span class="badge badge-info">提案</span></div>
+                <div class="character-row"><div class="avatar"></div><div><b>角色 A</b><div class="ph ph-line w60"></div></div><span class="badge badge-ok">主角</span></div>
+                <div class="character-row"><div class="avatar alt"></div><div><b>角色 B</b><div class="ph ph-line w50"></div></div><span class="badge">配角</span></div>
+                <div class="card-actions"><button class="btn btn-sm proto-action">批准</button><button class="btn btn-sm btn-ghost proto-action">编辑</button></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div class="card-title">关键剧情（锚点）</div><span class="badge badge-warn">必须逐条批准</span></div>
+              <div class="anchor-row"><span class="badge badge-danger">must</span><div><b>锚点占位 1</b><div class="ph ph-line w70"></div></div><button class="btn btn-sm proto-action">批准</button></div>
+              <div class="anchor-row"><span class="badge">should</span><div><b>锚点占位 2</b><div class="ph ph-line w60"></div></div><button class="btn btn-sm proto-action">批准</button></div>
+            </div>
+            <div class="card diff-card">
+              <div class="card-head"><div class="card-title">AI 补充的锚点</div><span class="badge badge-info">差异</span></div>
+              <div class="diff-line add"><span>+</span><div class="ph ph-line w75"></div></div>
+              <div class="diff-line add"><span>+</span><div class="ph ph-line w65"></div></div>
+              <div class="diff-line del"><span>−</span><div class="ph ph-line w55"></div></div>
+              <div class="card-actions"><button class="btn btn-sm btn-ghost proto-action">全部采纳</button><button class="btn btn-sm btn-ghost proto-action">逐条看</button></div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">待你拍板</div>
+            <div class="todo-card"><span class="badge badge-danger">必须</span><b>2 条锚点</b><p>批准后才能开写</p></div>
+            <div class="todo-card"><span class="badge badge-info">建议</span><b>世界规则 1 条</b><p>可以先跳过</p></div>
+            <div class="todo-card"><span class="badge">提示</span><b>1 个空白</b><p>反派动机待确认</p></div>
+            <button class="btn btn-primary full proto-action">批准蓝图并生成规划</button>
+            <div class="note">批准后锚点锁定；再改会走“规划变更”。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">蓝图中 · 2 条锚点待批准 · 预估费用占位</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-direction">← 方向选择</button><span class="screen-caption">04 蓝图审阅 · 锚点锁定、差异审批、单块重生成</span><button class="btn btn-primary" data-goto="screen-plan">批准并进入规划 →</button></div>
+    </section>
+
+    <!-- 05 Plan -->
+    <section class="screen" id="screen-plan" data-title="05 规划审阅">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">未命名故事 <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">保存草稿</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">故事工作室</div>
+            <div class="rail-item done">1 · 故事种子</div>
+            <div class="rail-item done">2 · 蓝图</div>
+            <div class="rail-item active">3 · 规划</div>
+            <div class="rail-item">4 · 章节</div>
+            <div class="rail-note">只规划当前卷 + 未来几章；到卷边界再规划下一卷。</div>
+          </aside>
+          <main class="main">
+            <div class="stages"><div class="stage done">种子</div><div class="stage-line"></div><div class="stage done">蓝图</div><div class="stage-line"></div><div class="stage active">规划</div><div class="stage-line"></div><div class="stage">章节</div></div>
+            <div class="plan-layout">
+              <div class="volume-list">
+                <div class="volume-item active"><b>卷一</b><span>当前</span></div>
+                <div class="volume-item"><b>卷二</b><span>待规划</span></div>
+              </div>
+              <div class="chapter-list">
+                <div class="chapter-card"><div class="chapter-num">第 1 章</div><div class="chapter-body"><div class="card-head"><h3>章节标题占位</h3><span class="badge badge-ok">锚点覆盖</span></div><p>节拍占位：目标 · 冲突 · 转折 · 钩子</p><div class="badges"><span class="chip">POV 角色</span><span class="chip">地点</span><span class="chip">伏笔埋设</span></div></div><button class="btn btn-sm btn-ghost proto-action">编辑</button></div>
+                <div class="chapter-card"><div class="chapter-num">第 2 章</div><div class="chapter-body"><div class="card-head"><h3>章节标题占位</h3><span class="badge">推进</span></div><p>节拍占位：目标 · 冲突 · 转折 · 钩子</p><div class="badges"><span class="chip">POV 角色</span><span class="chip">地点</span></div></div><button class="btn btn-sm btn-ghost proto-action">编辑</button></div>
+                <div class="chapter-card draft"><div class="chapter-num">第 3 章</div><div class="chapter-body"><div class="card-head"><h3>章节标题占位</h3><span class="badge badge-warn">待补节拍</span></div><div class="ph ph-line w80"></div><div class="ph ph-line w60"></div></div><button class="btn btn-sm btn-ghost proto-action">补充</button></div>
+                <div class="chapter-card"><div class="chapter-num">第 4 章</div><div class="chapter-body"><div class="card-head"><h3>卷末章节占位</h3><span class="badge badge-info">钩子</span></div><p>节拍占位：收束本卷 + 引出下一卷</p><div class="badges"><span class="chip">伏笔回收</span><span class="chip">锚点</span></div></div><button class="btn btn-sm btn-ghost proto-action">编辑</button></div>
+                <button class="btn btn-ghost proto-action">+ 添加章节节拍</button>
+              </div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">本卷体检</div>
+            <div class="metric"><span>节奏曲线</span><div class="spark"><i style="height:30%"></i><i style="height:45%"></i><i style="height:65%"></i><i style="height:40%"></i><i style="height:80%"></i><i style="height:55%"></i><i style="height:90%"></i></div></div>
+            <div class="check-row"><span class="dot ok"></span>锚点覆盖 2/2</div>
+            <div class="check-row"><span class="dot warn"></span>伏笔未回收 2</div>
+            <div class="check-row"><span class="dot"></span>支线推进：1 条待展开</div>
+            <button class="btn btn-primary full proto-action">批准本卷规划</button>
+            <div class="note">批准后可连续生成章节；后续卷到边界再规划。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">规划中 · 4 章节拍 · 2 条伏笔 · 待批准</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-blueprint">← 蓝图</button><span class="screen-caption">05 规划审阅 · 滚动规划、节奏/锚点/伏笔覆盖</span><button class="btn btn-primary" data-goto="screen-home">批准并开写 →</button></div>
+    </section>
+
+    <!-- 06 Home -->
+    <section class="screen" id="screen-home" data-title="06 回到故事">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <div class="job-chip">任务 1</div>
+          <div class="budget-chip">预算 ¥—</div>
+          <button class="btn btn-ghost proto-action">设置</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">项目 A</div>
+            <div class="rail-item active">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item">手稿</div>
+            <div class="rail-item">故事地图</div>
+            <div class="rail-item">审阅 <span class="badge badge-warn">2</span></div>
+            <div class="rail-item">一致性 <span class="badge badge-warn">2</span></div>
+            <div class="rail-item">设定</div>
+            <div class="rail-note">隔几天回来，先看这张卡。</div>
+          </aside>
+          <main class="main">
+            <div class="main-head"><h1>项目 A</h1><p>第 12 章 · 3 天前 · 上次写到这里</p></div>
+            <div class="home-grid">
+              <div class="card span-2 continue-card">
+                <div class="card-title">继续写</div>
+                <div class="last-line"><div class="ph ph-line w95"></div><div class="ph ph-line w80"></div><div class="ph ph-line w60"></div></div>
+                <div class="muted small">第 12 章 · 第 3 段 · 光标位置占位</div>
+                <div class="card-actions"><button class="btn btn-primary proto-action">继续写 →</button><button class="btn btn-ghost proto-action">看本章摘要</button></div>
+              </div>
+              <div class="card">
+                <div class="card-title">下一步</div>
+                <div class="next-beat"><span class="badge badge-info">第 13 章</span><div class="ph ph-line w80"></div><div class="ph ph-line w60"></div></div>
+                <button class="btn btn-sm proto-action">生成本章</button>
+              </div>
+              <div class="card">
+                <div class="card-title">未回收伏笔 <span class="badge badge-warn">3</span></div>
+                <div class="mini-row"><span class="dot warn"></span><span>伏笔占位 · 逾期 31 章</span></div>
+                <div class="mini-row"><span class="dot warn"></span><span>伏笔占位 · 逾期 18 章</span></div>
+                <div class="mini-row"><span class="dot"></span><span>伏笔占位 · 计划第 20 章</span></div>
+                <button class="btn btn-sm btn-ghost proto-action">看全部</button>
+              </div>
+              <div class="card">
+                <div class="card-title">待处理审阅 <span class="badge badge-warn">2</span></div>
+                <div class="mini-row"><span class="sev high"></span><span>问题占位 · 高优先</span></div>
+                <div class="mini-row"><span class="sev medium"></span><span>问题占位 · 中优先</span></div>
+                <button class="btn btn-sm btn-ghost proto-action">去审阅</button>
+              </div>
+              <div class="card">
+                <div class="card-title">待确认设定 <span class="badge">4</span></div>
+                <p class="muted small">低置信度候选 / 你的纠正提案。</p>
+                <button class="btn btn-sm btn-ghost proto-action">逐条确认</button>
+              </div>
+              <div class="card warning-card">
+                <div class="card-title">一致性债 <span class="badge badge-warn">2</span></div>
+                <p class="muted small">2 个章节受上游改动影响，待修复；导出/发布暂时阻断。</p>
+                <button class="btn btn-sm proto-action">查看影响</button>
+              </div>
+              <div class="card span-2">
+                <div class="card-title">最近摘要</div>
+                <div class="summary-row"><b>第 12 章</b><div class="ph ph-line w80"></div></div>
+                <div class="summary-row"><b>第 11 章</b><div class="ph ph-line w70"></div></div>
+                <div class="summary-row"><b>第 10 章</b><div class="ph ph-line w75"></div></div>
+              </div>
+              <div class="card">
+                <div class="card-title">预算</div>
+                <div class="meter"><i style="width:42%"></i></div>
+                <p class="muted small">本月已用占位 · 下一章预估占位</p>
+                <button class="btn btn-sm btn-ghost proto-action">用量详情</button>
+              </div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">项目状态</div>
+            <div class="check-row"><span class="dot ok"></span>蓝图已批准</div>
+            <div class="check-row"><span class="dot ok"></span>本卷规划已批准</div>
+            <div class="check-row"><span class="dot warn"></span>2 章待修复</div>
+            <div class="check-row"><span class="dot"></span>4 条待确认设定</div>
+            <div class="note">“待修复”不阻塞继续写新章；阻塞导出/发布。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">第 12 章 · 3,200 字 · 自动保存 ✓ · 预算 42% · 待修复 2</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-plan">← 规划</button><span class="screen-caption">06 回到故事 · 续写、下一步、伏笔、审阅、待确认、待修复</span><button class="btn btn-primary" data-goto="screen-generate">生成下一章 →</button></div>
+    </section>
+
+    <!-- 07 Generate -->
+    <section class="screen" id="screen-generate" data-title="07 章节生成">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <div class="job-chip">生成中</div>
+          <div class="budget-chip">预估 ¥—</div>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">项目 A</div>
+            <div class="rail-item">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item active">手稿</div>
+            <div class="rail-item">故事地图</div>
+            <div class="rail-item">审阅</div>
+            <div class="rail-item">一致性</div>
+            <div class="rail-note">生成只写草稿；定稿才进正史。</div>
+          </aside>
+          <main class="main">
+            <div class="editor-head"><div><div class="eyebrow">第 13 章 · 草稿</div><h1>章节标题占位</h1></div><div class="badges"><span class="badge">草稿</span><span class="badge">目标 3,500 字</span></div></div>
+            <div class="card">
+              <div class="label">本章指令（可空）</div>
+              <textarea class="textarea" rows="2" placeholder="例如：这一章重点写…… / 节奏快一点 / 结尾留钩子"></textarea>
+              <div class="seed-foot"><span class="muted">默认按本章已批准节拍生成；你可以补充执行细节。</span><button class="btn btn-primary proto-action">生成本章</button></div>
+            </div>
+            <div class="card draft-preview">
+              <div class="card-head"><div class="card-title">草稿预览（流式占位）</div><span class="badge badge-info">生成中</span></div>
+              <p class="prose">正文占位段落。这里只展示排版、行距、行长和流式光标的位置，不包含真实小说内容。</p>
+              <p class="prose">正文占位段落。生成过程中可取消；取消后保留已生成部分为草稿。</p>
+              <p class="prose">正文占位段落<span class="cursor"></span></p>
+              <div class="card-actions"><button class="btn btn-sm proto-action">取消生成</button><button class="btn btn-sm btn-ghost proto-action">保存草稿</button></div>
+            </div>
+            <div class="card">
+              <div class="card-title">本章节拍覆盖</div>
+              <div class="check-row"><span class="dot ok"></span>节拍 1：目标 / 冲突</div>
+              <div class="check-row"><span class="dot ok"></span>节拍 2：转折</div>
+              <div class="check-row"><span class="dot warn"></span>节拍 3：章末钩子（待补）</div>
+              <div class="check-row"><span class="dot"></span>锚点覆盖 1/1</div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">上下文检查器</div>
+            <div class="ctx-row"><span>本章节拍</span><div class="meter"><i style="width:18%"></i></div><span class="mono">1.2k</span></div>
+            <div class="ctx-row"><span>故事状态</span><div class="meter"><i style="width:42%"></i></div><span class="mono">3.4k</span></div>
+            <div class="ctx-row"><span>近章摘要</span><div class="meter"><i style="width:22%"></i></div><span class="mono">1.1k</span></div>
+            <div class="ctx-row"><span>规划 / 锚点</span><div class="meter"><i style="width:25%"></i></div><span class="mono">1.6k</span></div>
+            <div class="ctx-row"><span>风格样本</span><div class="meter"><i style="width:12%"></i></div><span class="mono">0.8k</span></div>
+            <div class="note">没有整本塞入；只带本章相关事实/摘要/规划。被丢弃项会显示在这里。</div>
+            <div class="cost-line">预估花费 <b>¥—</b> · 预算剩余占位</div>
+            <button class="btn btn-ghost full proto-action">查看注入详情</button>
+          </aside>
+        </div>
+        <footer class="statusbar">生成中 · 可取消 · 已生成部分会保留为草稿 · 花费占位</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-home">← 回到故事</button><span class="screen-caption">07 章节生成 · 指令、上下文检查器、流式、节拍覆盖</span><button class="btn btn-primary" data-goto="screen-draft">看草稿审阅 →</button></div>
+    </section>
+
+    <!-- 08 Draft -->
+    <section class="screen" id="screen-draft" data-title="08 草稿 / 定稿">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <div class="job-chip">L1 审阅中</div>
+          <button class="btn btn-ghost proto-action">保存草稿</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">项目 A</div>
+            <div class="rail-item">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item active">手稿</div>
+            <div class="rail-item">故事地图</div>
+            <div class="rail-item">审阅</div>
+            <div class="rail-item">一致性</div>
+            <div class="rail-note">硬冲突必须解决或标例外才能定稿。</div>
+          </aside>
+          <main class="main">
+            <div class="editor-head"><div><div class="eyebrow">第 13 章 · 草稿审阅</div><h1>章节标题占位</h1></div><div class="badges"><span class="badge">草稿</span><span class="badge badge-warn">1 待确认</span></div></div>
+            <div class="card">
+              <div class="card-title">本章抽取结果</div>
+              <div class="fact-row"><span class="badge badge-ok">新增</span><span>状态占位：能力/物品/位置</span><span class="mono">0.92</span></div>
+              <div class="fact-row"><span class="badge">变更</span><span>状态占位：关系/身份</span><span class="mono">0.88</span></div>
+              <div class="fact-row"><span class="badge badge-warn">待确认</span><span>候选占位：低置信度</span><span class="mono">0.61</span></div>
+              <div class="card-actions"><button class="btn btn-sm btn-ghost proto-action">看原文引文</button><button class="btn btn-sm proto-action">去待确认</button></div>
+            </div>
+            <div class="two-col">
+              <div class="card danger-card">
+                <div class="card-title">结构校验（L0）<span class="badge badge-danger">1 blocker</span></div>
+                <div class="issue"><span class="sev blocker"></span><div><b>硬冲突占位</b><p>使用了尚未获得的能力 / 已丢失的物品。</p></div></div>
+                <div class="card-actions"><button class="btn btn-sm proto-action">修复</button><button class="btn btn-sm btn-ghost proto-action">标例外</button></div>
+              </div>
+              <div class="card">
+                <div class="card-title">章级审阅（L1）<span class="badge">2 建议</span></div>
+                <div class="issue"><span class="sev medium"></span><div><b>节奏建议占位</b><p>中段解释性段落偏密。</p></div></div>
+                <div class="issue"><span class="sev low"></span><div><b>文笔建议占位</b><p>重复句式 / AI 味提示。</p></div></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-title">定稿检查</div>
+              <div class="check-row"><span class="dot danger"></span>blocker 级问题：1（需修复或例外）</div>
+              <div class="check-row"><span class="dot ok"></span>must 锚点：已覆盖</div>
+              <div class="check-row"><span class="dot warn"></span>关键节拍：章末钩子待补</div>
+              <div class="check-row"><span class="dot"></span>待确认设定：1 条（不阻塞）</div>
+              <div class="card-actions"><button class="btn proto-action">返回修改</button><button class="btn btn-ghost proto-action">标例外</button><button class="btn btn-primary proto-action">定稿</button></div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">定稿影响</div>
+            <div class="impact-mini"><span class="badge badge-warn">2 章</span><span>下游章节将被标为待修复</span></div>
+            <div class="impact-mini"><span class="badge badge-warn">1 伏笔</span><span>需检查回收依据</span></div>
+            <div class="impact-mini"><span class="badge">摘要</span><span>定稿后生成并冻结本章摘要</span></div>
+            <div class="note">定稿按章原子提交；下游影响不阻塞继续写，但阻塞导出/发布。</div>
+            <button class="btn btn-ghost full proto-action">预览影响</button>
+          </aside>
+        </div>
+        <footer class="statusbar">草稿 · 3,200 字 · 1 blocker · 1 待确认 · 定稿后下游待修复 2</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-generate">← 生成</button><span class="screen-caption">08 草稿/定稿 · 抽取、L0/L1、待确认、定稿检查</span><button class="btn btn-primary" data-goto="screen-editor">进入手稿 →</button></div>
+    </section>
+
+    <!-- 09 Editor -->
+    <section class="screen" id="screen-editor" data-title="09 手稿编辑器">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">定稿</button>
+          <button class="btn btn-ghost proto-action">专注模式</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">手稿</div>
+            <div class="rail-item">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item active">手稿</div>
+            <div class="rail-item">故事地图</div>
+            <div class="rail-item">审阅</div>
+            <div class="rail-item">一致性</div>
+            <div class="chapter-tree">
+              <div class="tree-label">卷一 · 卷名占位</div>
+              <div class="tree-item">第 10 章 <span class="dot ok"></span></div>
+              <div class="tree-item">第 11 章 <span class="dot ok"></span></div>
+              <div class="tree-item active">第 12 章 <span class="dot warn"></span></div>
+              <div class="tree-item">第 13 章 <span class="dot"></span></div>
+              <div class="tree-label">卷二 · 卷名占位</div>
+              <div class="tree-item">第 14 章 <span class="dot"></span></div>
+            </div>
+          </aside>
+          <main class="main editor-main">
+            <div class="editor-head"><div><div class="eyebrow">第 12 章 · 草稿</div><h1>章节标题占位</h1></div><div class="badges"><span class="badge">草稿</span><span class="badge badge-warn">待修复 2</span></div></div>
+            <div class="editor-toolbar"><span class="tool">B</span><span class="tool">I</span><span class="tool">改写</span><span class="tool">扩写</span><span class="tool">压缩</span><span class="tool">润色</span><span class="spacer"></span><span class="muted">选中文本后可局部处理</span></div>
+            <div class="prose-editor">
+              <p>正文占位段落。这里只展示排版、行距、行长和选中交互的位置，不包含真实小说内容。</p>
+              <p>正文占位段落。段落之间留白，正文使用衬线字体；行长控制在舒适范围。</p>
+              <p>正文占位段落。选中一段文字时，会出现“改写 / 扩写 / 压缩 / 润色 / 问为什么”的浮动工具条。</p>
+              <p>正文占位段落。这里展示第 12 章的待修复标记：上游改动影响了本章的某条状态，但正文还没修。</p>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="tabs"><span class="tab active">上下文</span><span class="tab">事实</span><span class="tab">审阅</span><span class="tab">历史</span><span class="tab">笔记</span></div>
+            <div class="panel-title">本章注入</div>
+            <div class="ctx-row"><span>故事状态</span><div class="meter"><i style="width:45%"></i></div><span class="mono">3.2k</span></div>
+            <div class="ctx-row"><span>近章摘要</span><div class="meter"><i style="width:20%"></i></div><span class="mono">1.1k</span></div>
+            <div class="ctx-row"><span>规划/锚点</span><div class="meter"><i style="width:22%"></i></div><span class="mono">1.4k</span></div>
+            <div class="ctx-row"><span>风格样本</span><div class="meter"><i style="width:10%"></i></div><span class="mono">0.6k</span></div>
+            <div class="note">点击任一事实可看“出自哪一章/哪句原文”。</div>
+            <div class="panel-subtitle">待确认设定</div>
+            <div class="mini-row"><span class="badge badge-warn">1</span><span>候选占位 · 置信度 0.61</span></div>
+            <button class="btn btn-sm btn-ghost proto-action">去故事医生</button>
+          </aside>
+        </div>
+        <footer class="statusbar">第 12 章 · 3,200 / 3,500 字 · 自动保存 ✓ · 模型占位 · 预算 42% · 待修复 2</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-draft">← 草稿审阅</button><span class="screen-caption">09 手稿编辑器 · 章节树、正文、检查器五 tab、状态栏</span><button class="btn btn-primary" data-goto="screen-map">看故事地图 →</button></div>
+    </section>
+
+    <!-- 10 Map -->
+    <section class="screen" id="screen-map" data-title="10 故事地图">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">筛选</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">项目 A</div>
+            <div class="rail-item">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item">手稿</div>
+            <div class="rail-item active">故事地图</div>
+            <div class="rail-item">审阅</div>
+            <div class="rail-item">一致性</div>
+            <div class="rail-item">设定</div>
+            <div class="rail-note">地图是账本的可视化，不是第二份真相。</div>
+          </aside>
+          <main class="main">
+            <div class="tabs big-tabs"><span class="tab active">人物关系</span><span class="tab">剧情线</span><span class="tab">伏笔</span><span class="tab">时间线</span><span class="tab">锚点</span></div>
+            <div class="card map-card">
+              <svg viewBox="0 0 640 360" class="graph" aria-label="人物关系图占位">
+                <line x1="160" y1="120" x2="320" y2="90" class="edge"/>
+                <line x1="160" y1="120" x2="260" y2="250" class="edge"/>
+                <line x1="320" y1="90" x2="480" y2="150" class="edge dashed"/>
+                <line x1="260" y1="250" x2="480" y2="150" class="edge"/>
+                <circle cx="160" cy="120" r="34" class="node"/>
+                <circle cx="320" cy="90" r="30" class="node alt"/>
+                <circle cx="260" cy="250" r="28" class="node alt2"/>
+                <circle cx="480" cy="150" r="32" class="node"/>
+                <text x="160" y="124" text-anchor="middle">角色 A</text>
+                <text x="320" y="94" text-anchor="middle">角色 B</text>
+                <text x="260" y="254" text-anchor="middle">地点/C</text>
+                <text x="480" y="154" text-anchor="middle">势力 D</text>
+                <text x="230" y="95" class="edge-label">关系占位</text>
+                <text x="390" y="135" class="edge-label">关系占位</text>
+              </svg>
+              <div class="map-legend"><span class="badge">实线：当前关系</span><span class="badge">虚线：待确认</span><span class="badge badge-warn">黄点：待修复</span></div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">角色 A</div>
+            <div class="character-row"><div class="avatar"></div><div><b>角色 A</b><div class="muted small">主角 · 当前状态占位</div></div></div>
+            <div class="panel-subtitle">状态时间轴</div>
+            <div class="timeline">
+              <div class="timeline-row"><span class="dot ok"></span><div><b>第 1 章</b><div class="ph ph-line w70"></div></div></div>
+              <div class="timeline-row"><span class="dot"></span><div><b>第 6 章</b><div class="ph ph-line w60"></div></div></div>
+              <div class="timeline-row"><span class="dot warn"></span><div><b>第 12 章</b><div class="ph ph-line w65"></div></div></div>
+            </div>
+            <button class="btn btn-sm btn-ghost proto-action">跳转到出场章节</button>
+            <div class="note">点节点看详情；地图与章节/账本实时一致。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">人物关系视图 · 节点占位 · 待修复章节黄点 · 可跳章节</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-editor">← 手稿</button><span class="screen-caption">10 故事地图 · 人物/剧情/伏笔/时间线/锚点、状态时间轴</span><button class="btn btn-primary" data-goto="screen-review">去审阅 →</button></div>
+    </section>
+
+    <!-- 11 Review -->
+    <section class="screen" id="screen-review" data-title="11 审阅收件箱">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">重审本章</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">项目 A</div>
+            <div class="rail-item">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item">手稿</div>
+            <div class="rail-item">故事地图</div>
+            <div class="rail-item active">审阅 <span class="badge badge-warn">2</span></div>
+            <div class="rail-item">一致性</div>
+            <div class="rail-note">硬问题可修/例外；软问题只提示。</div>
+          </aside>
+          <main class="main">
+            <div class="editor-head"><div><div class="eyebrow">审阅收件箱</div><h1>2 条待处理</h1></div><div class="filters"><span class="pill">全部</span><span class="pill">硬问题</span><span class="pill">软建议</span><span class="pill">已处理</span></div></div>
+            <div class="review-layout">
+              <div class="review-list">
+                <div class="review-item active"><span class="sev high"></span><div><b>硬冲突占位</b><p>第 13 章 · 结构校验</p></div><span class="badge badge-warn">open</span></div>
+                <div class="review-item"><span class="sev medium"></span><div><b>节奏建议占位</b><p>第 13 章 · 章级审阅</p></div><span class="badge">open</span></div>
+                <div class="review-item"><span class="sev low"></span><div><b>文笔建议占位</b><p>第 13 章 · 章级审阅</p></div><span class="badge">已驳回</span></div>
+              </div>
+              <div class="card review-detail">
+                <div class="card-head"><div class="card-title">硬冲突占位</div><span class="badge badge-danger">high</span></div>
+                <p>问题描述占位：这里会说明哪条状态冲突、为什么冲突。</p>
+                <div class="quote">“原文锚句占位，点击可跳转到编辑器对应位置。”</div>
+                <div class="panel-subtitle">证据</div>
+                <div class="fact-row"><span class="badge">事实</span><span>状态占位 · 出自第 X 章</span></div>
+                <div class="fact-row"><span class="badge">事实</span><span>状态占位 · 出自第 Y 章</span></div>
+                <div class="panel-subtitle">建议</div>
+                <p class="muted">在这里给出一键修复 / 改写建议 / 转规划变更。</p>
+                <div class="card-actions"><button class="btn btn-primary proto-action">生成修复草稿</button><button class="btn btn-ghost proto-action">转规划变更</button><button class="btn btn-ghost proto-action">标例外</button><button class="btn btn-ghost proto-action">驳回</button></div>
+              </div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">批量与重审</div>
+            <div class="check-row"><span class="dot"></span>按严重度筛选</div>
+            <div class="check-row"><span class="dot"></span>只重审改动 + 影响章</div>
+            <div class="check-row"><span class="dot"></span>已驳回问题不重复报</div>
+            <button class="btn btn-ghost full proto-action">批量驳回低风险</button>
+            <div class="note">软问题只提示，不阻断定稿；硬问题可修/例外。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">审阅收件箱 · 2 open · 1 已驳回 · 去重键生效</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-map">← 故事地图</button><span class="screen-caption">11 审阅收件箱 · 列表/详情、证据、修复/驳回/例外</span><button class="btn btn-primary" data-goto="screen-impact">看一致性债 →</button></div>
+    </section>
+
+    <!-- 12 Impact -->
+    <section class="screen" id="screen-impact" data-title="12 一致性与影响">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <div class="job-chip">影响分析中</div>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">项目 A</div>
+            <div class="rail-item">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item">手稿</div>
+            <div class="rail-item">故事地图</div>
+            <div class="rail-item">审阅</div>
+            <div class="rail-item active">一致性 <span class="badge badge-warn">2</span></div>
+            <div class="rail-note">改前文之后，先看影响清单，再逐项修复。</div>
+          </aside>
+          <main class="main">
+            <div class="editor-head"><div><div class="eyebrow">一致性</div><h1>2 处待修复</h1></div><div class="badges"><span class="badge badge-warn">导出/发布暂时阻断</span></div></div>
+            <div class="card">
+              <div class="card-head"><div class="card-title">改动摘要</div><span class="badge badge-info">第 3 章 · 能力设定变更</span></div>
+              <p class="muted">你修改了第 3 章的状态；系统重抽取后找到 3 个下游影响。</p>
+              <div class="diff-line del"><span>−</span><div class="ph ph-line w55"></div></div>
+              <div class="diff-line add"><span>+</span><div class="ph ph-line w60"></div></div>
+            </div>
+            <div class="card">
+              <div class="card-title">影响项</div>
+              <div class="impact-row"><span class="badge badge-danger">blocker</span><div><b>第 5 章 · 硬冲突</b><p>使用了已不存在的能力 / 物品。</p></div><button class="btn btn-sm proto-action">修复</button></div>
+              <div class="impact-row"><span class="badge badge-warn">high</span><div><b>第 8 章 · 认知冲突</b><p>角色提前知道了尚未得知的信息。</p></div><button class="btn btn-sm proto-action">修复</button></div>
+              <div class="impact-row"><span class="badge">medium</span><div><b>伏笔占位 · 失效</b><p>第 3 章埋设依据被改写。</p></div><button class="btn btn-sm proto-action">查看</button></div>
+            </div>
+            <div class="card">
+              <div class="card-title">修复顺序</div>
+              <div class="check-row"><span class="dot ok"></span>先修事实源头（Canon / 规划）</div>
+              <div class="check-row"><span class="dot"></span>再修受影响正文</div>
+              <div class="check-row"><span class="dot"></span>重新抽取 + 重审改动/影响章</div>
+              <div class="card-actions"><button class="btn btn-primary proto-action">应用全部修复</button><button class="btn btn-ghost proto-action">逐项处理</button><button class="btn btn-ghost proto-action">标例外</button></div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">修复预览</div>
+            <div class="quote">“受影响原文锚句占位。”</div>
+            <div class="diff-line del"><span>−</span><div class="ph ph-line w70"></div></div>
+            <div class="diff-line add"><span>+</span><div class="ph ph-line w75"></div></div>
+            <div class="note">应用后只重审改动章 + 影响章，不重读全书。</div>
+            <button class="btn btn-ghost full proto-action">预览全部</button>
+          </aside>
+        </div>
+        <footer class="statusbar">一致性债 2 · blocker 1 · high 1 · 导出/发布阻断 · 写作继续</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-review">← 审阅</button><span class="screen-caption">12 一致性与影响 · 改动摘要、影响项、修复预览</span><button class="btn btn-primary" data-goto="screen-doctor">去待确认/故事医生 →</button></div>
+    </section>
+
+    <!-- 13 Doctor -->
+    <section class="screen" id="screen-doctor" data-title="13 待确认 / 故事医生">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">导出诊断</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">项目 A</div>
+            <div class="rail-item">回到故事</div>
+            <div class="rail-item">故事工作室</div>
+            <div class="rail-item">手稿</div>
+            <div class="rail-item">故事地图</div>
+            <div class="rail-item">审阅</div>
+            <div class="rail-item">一致性</div>
+            <div class="rail-item active">待确认 / 故事医生</div>
+            <div class="rail-note">用说话的方式纠正设定，不用填表。</div>
+          </aside>
+          <main class="main">
+            <div class="editor-head"><div><div class="eyebrow">待确认设定</div><h1>4 条候选</h1></div><div class="badges"><span class="badge">不阻塞定稿</span></div></div>
+            <div class="card">
+              <div class="card-title">候选列表</div>
+              <div class="fact-row"><span class="badge badge-warn">待确认</span><span>候选占位：能力/物品/关系</span><span class="mono">0.61</span><button class="btn btn-sm btn-ghost proto-action">确认</button><button class="btn btn-sm btn-ghost proto-action">拒绝</button></div>
+              <div class="fact-row"><span class="badge badge-warn">待确认</span><span>候选占位：角色认知</span><span class="mono">0.64</span><button class="btn btn-sm btn-ghost proto-action">确认</button><button class="btn btn-sm btn-ghost proto-action">拒绝</button></div>
+              <div class="note">确认后进状态账本；拒绝后不再提示；修改会生成 override。</div>
+            </div>
+            <div class="card">
+              <div class="card-title">故事医生</div>
+              <div class="chat">
+                <div class="bubble user">用一句话纠正设定，例如：“角色 A 在第 3 章还不会这项能力，他第 6 章才学的。”</div>
+                <div class="bubble ai"><b>AI 的理解</b><div class="ph ph-line w80"></div><div class="ph ph-line w60"></div></div>
+                <div class="bubble ai"><b>修正提案</b><div class="chip">抑制一条抽取事实</div><span class="chip">补充一条“第 6 章习得”</span><div class="ph ph-line w70"></div></div>
+                <div class="bubble ai"><b>影响预览</b><div class="ph ph-line w75"></div><div class="ph ph-line w55"></div></div>
+              </div>
+              <div class="chat-input"><span>描述你想改的设定……</span><button class="btn btn-primary proto-action">发送</button></div>
+              <div class="note">修正不改原文；重抽取后仍生效。文本与修正冲突时会明确提示。</div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">修正会怎么生效</div>
+            <ol class="steps">
+              <li><b>定位</b><span>找到相关事实/章节/原文</span></li>
+              <li><b>提案</b><span>生成 override / 补充 / 抑制</span></li>
+              <li><b>预览</b><span>看影响范围，再应用</span></li>
+            </ol>
+            <div class="note">可以撤销；审计记录保留。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">待确认 4 · 故事医生可用 · 不修改原文 · 可撤销</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-impact">← 一致性</button><span class="screen-caption">13 待确认/故事医生 · 自然语言纠正、修正提案、影响预览</span><button class="btn btn-primary" data-goto="screen-settings">去设置/任务 →</button></div>
+    </section>
+
+    <!-- 14 Settings -->
+    <section class="screen" id="screen-settings" data-title="14 设置 / 任务">
+      <div class="app">
+        <header class="topbar">
+          <div class="brand">Novel Studio</div>
+          <div class="project-chip">项目 A <span class="pill">导演模式</span><span class="pill">标准审阅</span></div>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost proto-action">保存</button>
+        </header>
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-title">设置</div>
+            <div class="rail-item active">AI 服务</div>
+            <div class="rail-item">写作</div>
+            <div class="rail-item">外观</div>
+            <div class="rail-item">审阅</div>
+            <div class="rail-item">数据 / 隐私</div>
+            <div class="rail-item">任务中心</div>
+            <div class="rail-note">全局设置 + 项目覆盖。</div>
+          </aside>
+          <main class="main">
+            <div class="main-head"><h1>AI 服务</h1><p>Key 只存本机；渲染层永远拿不到明文。</p></div>
+            <div class="card">
+              <div class="card-title">Provider</div>
+              <label class="field"><span>协议</span><select class="select"><option>OpenAI 兼容</option><option>Anthropic</option><option>本地 Ollama</option></select></label>
+              <label class="field"><span>Base URL</span><div class="input">https://…（占位）</div></label>
+              <label class="field"><span>API Key</span><div class="input">sk-…（掩码占位）</div></label>
+              <label class="field"><span>默认模型</span><select class="select"><option>模型占位</option></select></label>
+              <div class="card-actions"><button class="btn btn-primary proto-action">测试连接</button><button class="btn btn-ghost proto-action">清除密钥</button></div>
+            </div>
+            <div class="two-col">
+              <div class="card"><div class="card-title">按功能覆盖模型</div><div class="ph ph-line w80"></div><div class="ph ph-line w65"></div><div class="ph ph-line w70"></div></div>
+              <div class="card"><div class="card-title">预算</div><div class="meter"><i style="width:42%"></i></div><p class="muted small">本月已用占位 · 上限占位</p><button class="btn btn-sm btn-ghost proto-action">调整预算</button></div>
+            </div>
+            <div class="card">
+              <div class="card-title">任务中心</div>
+              <div class="task-row"><span class="badge badge-info">运行中</span><span>第 13 章 · L1 审阅</span><div class="meter"><i style="width:60%"></i></div><span class="mono">60%</span><button class="btn btn-sm btn-ghost proto-action">取消</button></div>
+              <div class="task-row"><span class="badge badge-ok">完成</span><span>第 12 章 · 抽取</span><span class="muted">刚刚</span><button class="btn btn-sm btn-ghost proto-action">详情</button></div>
+              <div class="task-row"><span class="badge badge-warn">暂停</span><span>第 14 章 · 生成（切项目）</span><span class="muted">切换不取消</span><button class="btn btn-sm btn-ghost proto-action">继续</button></div>
+            </div>
+          </main>
+          <aside class="inspector">
+            <div class="panel-title">全局 vs 项目</div>
+            <div class="check-row"><span class="dot ok"></span>Key / 主题 / 语言：全局</div>
+            <div class="check-row"><span class="dot"></span>模式 / 审阅档位 / 预算：项目</div>
+            <div class="check-row"><span class="dot"></span>项目覆盖优先</div>
+            <div class="note">关闭应用时运行中任务暂停；重开恢复。切换项目不取消任务。</div>
+          </aside>
+        </div>
+        <footer class="statusbar">设置 · 任务中心 · 全局/项目设置 · Key 安全姿态</footer>
+      </div>
+      <div class="screen-nav"><button class="btn btn-ghost" data-goto="screen-doctor">← 故事医生</button><span class="screen-caption">14 设置/任务 · AI、预算、任务中心、全局/项目</span><button class="btn btn-primary" data-goto="screen-library">回到库首页 →</button></div>
+    </section>
+  </main>
+</div>
+<div id="toast" class="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>
