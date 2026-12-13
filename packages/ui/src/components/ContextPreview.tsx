@@ -1,0 +1,128 @@
+import type { ChapterContextPreview } from '@novel-studio/core'
+import { useId, useState } from 'react'
+import { Button } from './Button'
+
+export interface ContextPreviewProps {
+  /** Budgeted preview for the selected chapter, or null before one is chosen. */
+  preview: ChapterContextPreview | null
+  /** True while the preview request is in flight. */
+  loading?: boolean
+  /** Chinese error message when the preview request failed. */
+  error?: string | null
+  onRetry?(): void
+}
+
+/** Deterministic thousands separators for token counts (12,000). */
+function formatTokens(value: number): string {
+  return String(Math.max(0, Math.round(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+/**
+ * Read-only chapter context inspector. Collapsed by default: the summary shows
+ * the estimated total against the budget, and expanding lists each section's
+ * label, estimate, and inclusion state plus the labels dropped for budget.
+ */
+export function ContextPreview({
+  preview,
+  loading = false,
+  error = null,
+  onRetry
+}: ContextPreviewProps) {
+  const [open, setOpen] = useState(false)
+  const headingId = useId()
+  const bodyId = useId()
+
+  if (loading) {
+    return (
+      <section className="context-preview" aria-labelledby={headingId} aria-busy="true">
+        <h2 id={headingId} className="context-preview-title">
+          上下文预览
+        </h2>
+        <p className="context-preview-loading" role="status">
+          正在估算上下文…
+        </p>
+      </section>
+    )
+  }
+
+  if (error !== null) {
+    return (
+      <section className="context-preview" aria-labelledby={headingId}>
+        <h2 id={headingId} className="context-preview-title">
+          上下文预览
+        </h2>
+        <div className="alert alert-danger" role="alert">
+          <div className="alert-body">
+            <strong>上下文预览载入失败</strong>
+            <p>{error}</p>
+          </div>
+          {onRetry ? (
+            <Button size="sm" onClick={onRetry}>
+              重试
+            </Button>
+          ) : null}
+        </div>
+      </section>
+    )
+  }
+
+  if (preview === null) {
+    return (
+      <section className="context-preview" aria-labelledby={headingId}>
+        <h2 id={headingId} className="context-preview-title">
+          上下文预览
+        </h2>
+        <p className="context-preview-loading">选择章节后，这里会显示生成时会读到的内容。</p>
+      </section>
+    )
+  }
+
+  return (
+    <section className="context-preview" aria-labelledby={headingId}>
+      <div className="context-preview-head">
+        <h2 id={headingId} className="context-preview-title">
+          上下文预览
+        </h2>
+        <button
+          type="button"
+          className="context-preview-toggle"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <span>上下文约 {formatTokens(preview.totalEstimatedTokens)} tokens</span>
+          <span className="context-preview-budget">
+            总预算 {formatTokens(preview.budgetTokens)} tokens
+          </span>
+          <span>{open ? '收起' : '展开'}</span>
+        </button>
+      </div>
+
+      {open ? (
+        <div id={bodyId} className="context-preview-body">
+          <ul className="context-sections">
+            {preview.sections.map((section) => (
+              <li
+                key={section.id}
+                className={section.included ? 'context-section' : 'context-section dropped'}
+              >
+                <span className="context-section-label">{section.label}</span>
+                <span className="context-section-tokens">
+                  约 {formatTokens(section.estimatedTokens)} tokens
+                </span>
+                {section.included ? null : (
+                  <span className="context-section-flag">已丢弃</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {preview.droppedFor.length > 0 ? (
+            <p className="context-dropped">已丢弃：{preview.droppedFor.join('、')}</p>
+          ) : (
+            <p className="context-dropped">全部上下文都在预算内。</p>
+          )}
+        </div>
+      ) : null}
+    </section>
+  )
+}

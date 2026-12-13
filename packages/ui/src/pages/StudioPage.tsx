@@ -1,0 +1,653 @@
+import type {
+  ChapterContextPreview,
+  ChapterGenerateInput,
+  ChapterListItem,
+  ChapterStatus
+} from '@novel-studio/core'
+import { useEffect, useId, useRef, useState } from 'react'
+import { AppShell } from '../components/AppShell'
+import { Badge, type BadgeTone } from '../components/Badge'
+import { Button } from '../components/Button'
+import { ContextPreview } from '../components/ContextPreview'
+import { EmptyState } from '../components/EmptyState'
+import { GenerationProgress } from '../components/GenerationProgress'
+import { Rail, type RailItem } from '../components/Rail'
+import { Statusbar } from '../components/Statusbar'
+import { Topbar } from '../components/Topbar'
+import { useJob } from '../hooks/useJob'
+import type { UiApi } from '../lib/api'
+import { errorMessage } from '../lib/errors'
+import { formatWordCount } from '../lib/format'
+
+export interface StudioPageProps {
+  api: UiApi
+  onOpenChapter: (chapterId: string) => void
+  onBlueprint: () => void
+  onBack: () => void
+}
+
+type ChaptersState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'empty' }
+  | { status: 'ready'; chapters: ChapterListItem[] }
+
+type PreviewState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; preview: ChapterContextPreview }
+
+interface ChapterGroup {
+  key: string
+  title: string
+  chapters: ChapterListItem[]
+}
+
+interface ParsedPlan {
+  title: string
+  summary: string
+  beats: string[]
+}
+
+interface StudioAction {
+  kind: 'generate' | 'open'
+  label: string
+}
+
+const STATUS_LABELS: Record<ChapterStatus, string> = {
+  planned: '待写',
+  drafting: '草稿',
+  reviewing: '待审阅',
+  canon: '已定稿'
+}
+
+const STATUS_TONES: Record<ChapterStatus, BadgeTone> = {
+  planned: 'neutral',
+  drafting: 'info',
+  reviewing: 'warn',
+  canon: 'ok'
+}
+
+const LIVE_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'paused'])
+
+/** First writable chapter wins; when everything is canon, the last one wins. */
+function pickDefaultChapter(chapters: ChapterListItem[]): string | null {
+  const writable = chapters.find((chapter) => chapter.status !== 'canon')
+  if (writable !== undefined) return writable.id
+  const last = chapters.at(-1)
+  return last !== undefined ? last.id : null
+}
+
+/** Groups the flat chapter list by volume while preserving its order. */
+function groupChapters(chapters: ChapterListItem[]): ChapterGroup[] {
+  const groups: ChapterGroup[] = []
+  for (const chapter of chapters) {
+    const key = chapter.volumeId ?? 'unassigned'
+    let group = groups.find((candidate) => candidate.key === key)
+    if (group === undefined) {
+      group = {
+        key,
+        title: chapter.volumeTitle ?? '未分卷',
+        chapters: []
+      }
+      groups.push(group)
+    }
+    group.chapters.push(chapter)
+  }
+  return groups
+}
+
+/**
+ * The server renders the approved plan into the `chapter-plan` context section
+ * as `title`, summary lines, then `节拍：` and `- beat` lines. The studio shows
+ * that section as structured read-only content, so the plan and the context
+ * preview share one source of truth.
+ */
+function parsePlanContent(content: string): ParsedPlan | null {
+  const lines = content
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+  if (lines.length === 0) return null
+
+  const [title, ...rest] = lines
+  const summary: string[] = []
+  const beats: string[] = []
+  let inBeats = false
+
+  for (const line of rest) {
+    if (line === '节拍：' || line === '节拍:') {
+      inBeats = true
+      continue
+    }
+    if (line.startsWith('- ')) {
+      beats.push(line.slice(2).trim())
+      continue
+    }
+    if (!inBeats) {
+      summary.push(line)
+    }
+  }
+
+  return { title, summary: summary.join('\n'), beats }
+}
+
+function actionForStatus(status: ChapterStatus): StudioAction {
+  if (status === 'canon') return { kind: 'open', label: '打开定稿' }
+  if (status === 'planned') return { kind: 'generate', label: '生成本章' }
+  // Drafting and reviewing both have a draft to open.
+  return { kind: 'open', label: '打开草稿' }
+}
+
+/**
+ * P05 chapter studio: the materialized chapter tree, the approved plan and
+ * budgeted context, an optional instruction, and one generation at a time.
+ *
+ * The context preview is best-effort: a preview failure never blocks the list
+ * or generation. A live generation is tied to the chapter it was started for,
+ * so late snapshots cannot navigate to a different selection.
+ */
+export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPageProps) {
+  const [chaptersState, setChaptersState] = useState<ChaptersState>({ status: 'loading' })
+  const [chaptersAttempt, setChaptersAttempt] = useState(0)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [previewState, setPreviewState] = useState<PreviewState>({ status: 'loading' })
+  const [previewAttempt, setPreviewAttempt] = useState(0)
+  const [instruction, setInstruction] = useState('')
+  const [jobId, setJobId] = useState<string | null>(null)
+  const [generationChapterId, setGenerationChapterId] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [restarting, setRestarting] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  const handledJobRef = useRef<string | null>(null)
+  const ignoredJobsRef = useRef<Set<string>>(new Set())
+  const mountedRef = useRef(true)
+  const planHeadingId = useId()
+  const instructionId = useId()
+
+  const { job, error: pollError, refresh } = useJob(jobId, api)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    setChaptersState({ status: 'loading' })
+    setSelectedId(null)
+    setPreviewState({ status: 'loading' })
+
+    api.chapters
+      .list()
+      .then((chapters) => {
+        if (!active) return
+        if (chapters.length === 0) {
+          setChaptersState({ status: 'empty' })
+          return
+        }
+        setChaptersState({ status: 'ready', chapters })
+        setSelectedId(pickDefaultChapter(chapters))
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setChaptersState({ status: 'error', message: errorMessage(error) })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [api, chaptersAttempt])
+
+  // The preview follows selection changes (and explicit retries). It never
+  // blocks generation: a failed preview only replaces this card's body.
+  useEffect(() => {
+    if (selectedId === null) {
+      setPreviewState({ status: 'loading' })
+      return
+    }
+
+    let active = true
+    setPreviewState({ status: 'loading' })
+    api.chapters
+      .previewContext({ chapterId: selectedId })
+      .then((preview) => {
+        if (!active) return
+        setPreviewState({ status: 'ready', preview })
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setPreviewState({ status: 'error', message: errorMessage(error) })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [api, selectedId, previewAttempt])
+
+  // Terminal job handling is idempotent and only navigates for the chapter the
+  // job was started for. Cancelled jobs are ignored if a late snapshot arrives.
+  useEffect(() => {
+    if (job === null) return
+    if (ignoredJobsRef.current.has(job.id)) {
+      setJobId(null)
+      setGenerationChapterId(null)
+      return
+    }
+    const key = `${job.id}:${job.status}`
+    if (handledJobRef.current === key) return
+
+    if (job.status === 'done') {
+      handledJobRef.current = key
+      const target = generationChapterId
+      setJobId(null)
+      setGenerationChapterId(null)
+      if (target !== null) onOpenChapter(target)
+      return
+    }
+
+    if (job.status === 'cancelled') {
+      handledJobRef.current = key
+      setJobId(null)
+      setGenerationChapterId(null)
+      return
+    }
+
+    if (job.status === 'error') {
+      handledJobRef.current = key
+    }
+  }, [job, generationChapterId, onOpenChapter])
+
+  const selectedChapter =
+    chaptersState.status === 'ready'
+      ? (chaptersState.chapters.find((chapter) => chapter.id === selectedId) ?? null)
+      : null
+
+  const planSection =
+    previewState.status === 'ready'
+      ? previewState.preview.sections.find((section) => section.id === 'chapter-plan')
+      : undefined
+  const parsedPlan =
+    planSection !== undefined ? parsePlanContent(planSection.content) : null
+  const plan: ParsedPlan =
+    parsedPlan ??
+    (selectedChapter !== null
+      ? { title: selectedChapter.title, summary: '', beats: [] }
+      : { title: '', summary: '', beats: [] })
+
+  const jobRunning = jobId !== null && (job === null || LIVE_STATUSES.has(job.status))
+  // A `done` snapshot still counts as live for one render until the effect
+  // above clears the job id, so the primary action cannot flash while
+  // navigation is in flight.
+  const jobIsLive =
+    jobId !== null && (job === null || LIVE_STATUSES.has(job.status) || job.status === 'done')
+
+  const jobErrorMessage =
+    job !== null && job.status === 'error'
+      ? job.error !== undefined && job.error.trim().length > 0
+        ? job.error
+        : 'AI 任务失败，请重试。'
+      : null
+
+  async function startGeneration() {
+    if (selectedChapter === null || starting || restarting || cancelling) return
+    if (selectedChapter.status === 'canon') return
+
+    const chapterId = selectedChapter.id
+    const trimmed = instruction.trim()
+    setStarting(true)
+    setStartError(null)
+    setCancelError(null)
+    handledJobRef.current = null
+
+    try {
+      const payload: ChapterGenerateInput =
+        trimmed.length > 0 ? { chapterId, instruction: trimmed } : { chapterId }
+      const started = await api.chapters.generate(payload)
+      if (!mountedRef.current) return
+      setGenerationChapterId(chapterId)
+      setJobId(started.id)
+    } catch (error) {
+      if (!mountedRef.current) return
+      setStartError(`无法开始生成本章：${errorMessage(error)}`)
+    } finally {
+      if (mountedRef.current) setStarting(false)
+    }
+  }
+
+  async function handleCancelJob() {
+    if (jobId === null || cancelling) return
+
+    const id = jobId
+    const target = generationChapterId
+    setCancelError(null)
+    setCancelling(true)
+    // Stop polling before the cancel round-trip so a late `done` snapshot
+    // cannot call onOpenChapter after the author has cancelled.
+    ignoredJobsRef.current.add(id)
+    setJobId(null)
+    setGenerationChapterId(null)
+
+    try {
+      await api.jobs.cancel({ jobId: id })
+    } catch (error) {
+      if (!mountedRef.current) return
+      ignoredJobsRef.current.delete(id)
+      setJobId(id)
+      setGenerationChapterId(target)
+      setCancelError(`取消生成失败：${errorMessage(error)}`)
+    } finally {
+      if (mountedRef.current) setCancelling(false)
+    }
+  }
+
+  /**
+   * Poll failures do not prove the job stopped, so restarting first cancels the
+   * old job. Only a successful cancel starts a new (billed) generation.
+   */
+  async function handleRestartJob() {
+    if (restarting || starting) return
+
+    const oldJobId = jobId
+    setRestarting(true)
+    setCancelError(null)
+    setStartError(null)
+
+    if (oldJobId !== null) {
+      ignoredJobsRef.current.add(oldJobId)
+      setJobId(null)
+      try {
+        await api.jobs.cancel({ jobId: oldJobId })
+      } catch (error) {
+        if (!mountedRef.current) return
+        ignoredJobsRef.current.delete(oldJobId)
+        setJobId(oldJobId)
+        setRestarting(false)
+        setCancelError(`无法取消旧任务：${errorMessage(error)}`)
+        return
+      }
+    }
+
+    if (!mountedRef.current) return
+    setGenerationChapterId(null)
+    setRestarting(false)
+    await startGeneration()
+  }
+
+  const railItems: RailItem[] = [
+    { id: 'studio', label: '章节工作室', active: true },
+    { id: 'blueprint', label: '蓝图纸', onSelect: onBlueprint }
+  ]
+  const groups = chaptersState.status === 'ready' ? groupChapters(chaptersState.chapters) : []
+  const action = selectedChapter !== null ? actionForStatus(selectedChapter.status) : null
+
+  return (
+    <AppShell
+      topbar={
+        <Topbar
+          subtitle="章节工作室"
+          actions={
+            <Button variant="ghost" onClick={onBack}>
+              返回书库
+            </Button>
+          }
+        />
+      }
+      rail={<Rail title="项目导航" items={railItems} footer="生成会按批准的蓝图上下文进行。" />}
+      statusbar={<Statusbar>章节工作室 · 数据在本机</Statusbar>}
+    >
+      {chaptersState.status === 'loading' ? (
+        <section className="studio-loading" aria-busy="true" data-testid="studio-loading">
+          <p className="visually-hidden" role="status">
+            正在载入章节…
+          </p>
+          {[0, 1, 2].map((index) => (
+            <div className="studio-loading-line" key={index} aria-hidden="true" />
+          ))}
+        </section>
+      ) : null}
+
+      {chaptersState.status === 'error' ? (
+        <div className="alert alert-danger" role="alert">
+          <div className="alert-body">
+            <strong>章节载入失败</strong>
+            <p>{chaptersState.message}</p>
+          </div>
+          <Button onClick={() => setChaptersAttempt((value) => value + 1)}>重试</Button>
+        </div>
+      ) : null}
+
+      {chaptersState.status === 'empty' ? (
+        <EmptyState
+          title="这份蓝图还没有可写的章节"
+          description="批准蓝图里的卷章规划后，章节会出现在这里。"
+          action={
+            <Button variant="primary" onClick={onBlueprint}>
+              去审阅蓝图
+            </Button>
+          }
+        />
+      ) : null}
+
+      {chaptersState.status === 'ready' && selectedChapter !== null ? (
+        <div className="studio-page">
+          <header className="studio-head">
+            <div>
+              <p className="eyebrow">章节工作室</p>
+              <h1 className="studio-title">章节工作室</h1>
+              <p className="studio-subtitle">
+                从批准的计划开写；生成前先看清 AI 会读到什么，再决定要不要补一句指令。
+              </p>
+            </div>
+          </header>
+
+          <div className="studio-layout">
+            <nav className="studio-chapters" aria-label="章节列表">
+              {groups.map((group) => (
+                <section className="studio-volume" key={group.key}>
+                  <h2 className="studio-volume-title">{group.title}</h2>
+                  <div className="studio-chapter-list">
+                    {group.chapters.map((chapter) => {
+                      const isSelected = chapter.id === selectedChapter.id
+                      return (
+                        <button
+                          key={chapter.id}
+                          type="button"
+                          className={isSelected ? 'studio-chapter active' : 'studio-chapter'}
+                          aria-current={isSelected ? 'true' : undefined}
+                          disabled={jobRunning || starting || restarting || cancelling}
+                          onClick={() => setSelectedId(chapter.id)}
+                        >
+                          <span className="studio-chapter-title">{chapter.title}</span>
+                          <span className="studio-chapter-meta">
+                            <Badge tone={STATUS_TONES[chapter.status]}>
+                              {STATUS_LABELS[chapter.status]}
+                            </Badge>
+                            <span>
+                              {chapter.wordCount > 0
+                                ? formatWordCount(chapter.wordCount)
+                                : '未开写'}
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
+              ))}
+            </nav>
+
+            <div className="studio-main">
+              <section className="studio-plan" aria-labelledby={planHeadingId}>
+                <h2 id={planHeadingId} className="studio-section-title">
+                  本章计划
+                </h2>
+                <h3 className="studio-plan-title">{plan.title}</h3>
+                {plan.summary.length > 0 ? (
+                  <p className="studio-plan-summary">{plan.summary}</p>
+                ) : null}
+                {plan.beats.length > 0 ? (
+                  <>
+                    <h4 className="studio-plan-beats-title">节拍</h4>
+                    <ul className="studio-beats">
+                      {plan.beats.map((beat, index) => (
+                        <li key={`${beat}-${index}`}>{beat}</li>
+                      ))}
+                    </ul>
+                  </>
+                ) : previewState.status === 'ready' ? (
+                  <p className="studio-empty">这一章还没有可用的批准节拍。</p>
+                ) : null}
+              </section>
+
+              <ContextPreview
+                preview={previewState.status === 'ready' ? previewState.preview : null}
+                loading={previewState.status === 'loading'}
+                error={previewState.status === 'error' ? previewState.message : null}
+                onRetry={() => setPreviewAttempt((value) => value + 1)}
+              />
+
+              {selectedChapter.status !== 'canon' ? (
+                <section className="studio-instruction">
+                  <label className="studio-label" htmlFor={instructionId}>
+                    本章指令（可选）
+                  </label>
+                  <textarea
+                    id={instructionId}
+                    className="studio-textarea"
+                    rows={3}
+                    value={instruction}
+                    disabled={jobRunning || starting || restarting || cancelling}
+                    placeholder="例如：这一章重点写雨夜的试探，节奏快一点。"
+                    onChange={(event) => setInstruction(event.target.value)}
+                  />
+                  <p className="studio-hint">
+                    指令只影响这一次生成，不会写入蓝图；留空就按计划与上下文来写。
+                  </p>
+                </section>
+              ) : (
+                <p className="studio-hint">本章已定稿，只能阅读，不能再生成。</p>
+              )}
+
+              {pollError !== null ? (
+                <div className="alert alert-danger alert-stack" role="alert">
+                  <div className="alert-body">
+                    <strong>生成状态读取失败</strong>
+                    <p>{pollError}</p>
+                    <p className="studio-hint">
+                      任务可能仍在后台运行。先重新查询；如需重来，会先取消旧任务。
+                    </p>
+                  </div>
+                  <div className="alert-actions">
+                    <Button onClick={refresh} disabled={restarting || cancelling}>
+                      重新查询状态
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        void handleRestartJob()
+                      }}
+                      disabled={restarting || starting || cancelling}
+                    >
+                      重试生成
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        void handleCancelJob()
+                      }}
+                      disabled={cancelling || restarting}
+                    >
+                      取消生成
+                    </Button>
+                  </div>
+                </div>
+              ) : jobErrorMessage !== null ? (
+                <div className="alert alert-danger alert-stack" role="alert">
+                  <div className="alert-body">
+                    <strong>生成失败</strong>
+                    <p>{jobErrorMessage}</p>
+                  </div>
+                  <div className="alert-actions">
+                    <Button
+                      onClick={() => {
+                        void startGeneration()
+                      }}
+                      disabled={starting}
+                    >
+                      重试生成
+                    </Button>
+                  </div>
+                </div>
+              ) : startError !== null ? (
+                <div className="alert alert-danger alert-stack" role="alert">
+                  <div className="alert-body">
+                    <strong>生成没有开始</strong>
+                    <p>{startError}</p>
+                  </div>
+                  <div className="alert-actions">
+                    <Button
+                      onClick={() => {
+                        void startGeneration()
+                      }}
+                      disabled={starting}
+                    >
+                      重试生成
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {jobRunning && pollError === null ? (
+                <GenerationProgress
+                  title="正在生成本章"
+                  description="AI 正在按批准的计划与上下文写草稿。"
+                  progress={job?.progress ?? 0}
+                  status={job?.status}
+                  cancelLabel="取消生成"
+                  cancelling={cancelling}
+                  onCancel={() => {
+                    void handleCancelJob()
+                  }}
+                />
+              ) : null}
+
+              {jobIsLive ? null : action !== null ? (
+                <div className="studio-actions">
+                  <Button
+                    variant="primary"
+                    disabled={starting || restarting || cancelling}
+                    onClick={
+                      action.kind === 'generate'
+                        ? () => {
+                            void startGeneration()
+                          }
+                        : () => onOpenChapter(selectedChapter.id)
+                    }
+                  >
+                    {starting ? '正在开始…' : action.label}
+                  </Button>
+                  <span className="studio-action-hint">
+                    {action.kind === 'generate'
+                      ? '生成会先按当前上下文组装提示词，可随时取消。'
+                      : '在编辑器里继续写这一章。'}
+                  </span>
+                </div>
+              ) : null}
+
+              {cancelError !== null ? (
+                <p className="wizard-inline-error" role="alert">
+                  {cancelError}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </AppShell>
+  )
+}

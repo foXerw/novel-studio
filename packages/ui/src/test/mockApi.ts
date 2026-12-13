@@ -5,6 +5,12 @@ import type {
   AnchorRow,
   BibleEntryRow,
   BlueprintView,
+  ChapterContextPreview,
+  ChapterDetail,
+  ChapterListItem,
+  ChapterPlan,
+  ChapterRevisionView,
+  ChapterView,
   EntityRow,
   JobRecord,
   PlanItemRow,
@@ -200,6 +206,104 @@ export function reviseBlueprintView(
   })
 }
 
+export function makeChapter(overrides: Partial<ChapterListItem> = {}): ChapterListItem {
+  return {
+    id: 'chapter-1',
+    volumeId: null,
+    volumeTitle: null,
+    order: 1,
+    title: '第一章',
+    status: 'planned',
+    wordCount: 0,
+    ...overrides
+  }
+}
+
+export function makeChapterDetail(overrides: Partial<ChapterDetail> = {}): ChapterDetail {
+  return {
+    id: 'chapter-1',
+    volumeId: null,
+    volumeTitle: null,
+    arcId: null,
+    order: 1,
+    title: '第一章',
+    status: 'planned',
+    canonRevisionId: null,
+    consistencyStatus: 'ok',
+    staleSince: null,
+    verifiedLedgerVersion: null,
+    povEntityId: null,
+    narratorType: 'limited',
+    storyTimeStartTick: null,
+    storyTimeEndTick: null,
+    storyTimeLabel: null,
+    targetWordCount: null,
+    wordCount: 0,
+    summaryId: null,
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+export function makeChapterRevision(
+  overrides: Partial<ChapterRevisionView> = {}
+): ChapterRevisionView {
+  return {
+    id: 'rev-1',
+    chapterId: 'chapter-1',
+    revisionNo: 1,
+    parentRevisionId: null,
+    rootRevisionId: null,
+    content: '',
+    format: 'markdown',
+    source: 'ai',
+    model: null,
+    promptVersionId: null,
+    status: 'draft',
+    wordCount: 0,
+    diffSummary: null,
+    createdAt: TIMESTAMP,
+    approvedAt: null,
+    ...overrides
+  }
+}
+
+export interface ChapterViewOverrides {
+  chapter?: Partial<ChapterDetail>
+  plan?: Partial<ChapterPlan>
+  revision?: ChapterRevisionView | null
+  summary?: string | null
+}
+
+export function makeChapterView(overrides: ChapterViewOverrides = {}): ChapterView {
+  const chapter = makeChapterDetail(overrides.chapter)
+  return {
+    chapter,
+    plan: {
+      id: chapter.id,
+      title: chapter.title,
+      summary: '',
+      beats: [],
+      ...overrides.plan
+    },
+    revision: overrides.revision ?? null,
+    summary: overrides.summary ?? null
+  }
+}
+
+export function makeChapterContextPreview(
+  overrides: Partial<ChapterContextPreview> = {}
+): ChapterContextPreview {
+  return {
+    sections: [],
+    totalEstimatedTokens: 0,
+    budgetTokens: 12_000,
+    droppedFor: [],
+    ...overrides
+  }
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -224,54 +328,99 @@ export interface MockJobsOverrides {
   cancel?: UiApi['jobs']['cancel']
 }
 
+export interface MockChaptersOverrides {
+  list?: UiApi['chapters']['list']
+  get?: UiApi['chapters']['get']
+  previewContext?: UiApi['chapters']['previewContext']
+  generate?: UiApi['chapters']['generate']
+  updateDraft?: UiApi['chapters']['updateDraft']
+  commit?: UiApi['chapters']['commit']
+}
+
 export interface MockApiOverrides {
   list?: UiApi['projects']['list']
   create?: UiApi['projects']['create']
   open?: UiApi['projects']['open']
   ai?: MockAiOverrides
   blueprint?: MockBlueprintOverrides
+  chapters?: MockChaptersOverrides
   jobs?: MockJobsOverrides
 }
 
 /**
- * Partial `UiApi` mock: tests provide only the methods they exercise and the
- * helper casts to the full interface, so every test does not need all methods.
+ * Complete `UiApi` mock: tests provide only the methods they exercise and every
+ * other method falls back to a typed default. Each namespace is annotated with
+ * its `UiApi` slice so adding a client method without a mock default fails the
+ * typecheck instead of being hidden by a cast.
  */
 export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const ai = overrides.ai ?? {}
   const blueprint = overrides.blueprint ?? {}
+  const chapters = overrides.chapters ?? {}
   const jobs = overrides.jobs ?? {}
 
+  const app: UiApi['app'] = {
+    getInfo: async () => ({
+      version: '0.0.0',
+      platform: 'test',
+      workspaceDir: 'C:/novel-studio'
+    })
+  }
+
+  const projects: UiApi['projects'] = {
+    list: overrides.list ?? (async () => []),
+    create:
+      overrides.create ??
+      (async (input) => makeProject({ id: 'p-new', name: input.title })),
+    open: overrides.open ?? (async ({ projectId }) => makeProject({ id: projectId })),
+    close: async () => undefined,
+    delete: async () => undefined,
+    rename: async ({ projectId, name }) => makeProject({ id: projectId, name })
+  }
+
+  const aiApi: UiApi['ai'] = {
+    getSettings: ai.getSettings ?? (async () => makeSettingsView()),
+    saveSettings: ai.saveSettings ?? (async (input) => viewFromInput(input)),
+    clearKey: ai.clearKey ?? (async () => makeSettingsView()),
+    testConnection: ai.testConnection ?? (async () => ({ ok: true, message: '连接成功' }))
+  }
+
+  const blueprintApi: UiApi['blueprint'] = {
+    intake: blueprint.intake ?? (async () => makeJob({ id: 'job-intake' })),
+    generate: blueprint.generate ?? (async () => makeJob({ id: 'job-generate' })),
+    get: blueprint.get ?? (async () => null),
+    approveAnchor: blueprint.approveAnchor ?? (async () => makeBlueprintView()),
+    updateAnchor: blueprint.updateAnchor ?? (async () => makeBlueprintView()),
+    updateEntity: blueprint.updateEntity ?? (async () => makeBlueprintView()),
+    updateBibleEntry: blueprint.updateBibleEntry ?? (async () => makeBlueprintView()),
+    updatePlanItem: blueprint.updatePlanItem ?? (async () => makeBlueprintView()),
+    approve: blueprint.approve ?? (async () => makeBlueprintView())
+  }
+
+  const chaptersApi: UiApi['chapters'] = {
+    list: chapters.list ?? (async () => []),
+    get: chapters.get ?? (async () => makeChapterView()),
+    previewContext: chapters.previewContext ?? (async () => makeChapterContextPreview()),
+    generate:
+      chapters.generate ??
+      (async () => makeJob({ id: 'job-chapter', type: 'generation' })),
+    updateDraft: chapters.updateDraft ?? (async () => makeChapterView()),
+    commit:
+      chapters.commit ?? (async () => makeChapterView({ chapter: { status: 'canon' } }))
+  }
+
+  const jobsApi: UiApi['jobs'] = {
+    get: jobs.get ?? (async () => null),
+    cancel:
+      jobs.cancel ?? (async ({ jobId }) => makeJob({ id: jobId, status: 'cancelled' }))
+  }
+
   return {
-    projects: {
-      list: overrides.list ?? (async () => []),
-      create:
-        overrides.create ??
-        (async (input) => makeProject({ id: 'p-new', name: input.title })),
-      open: overrides.open ?? (async ({ projectId }) => makeProject({ id: projectId }))
-    },
-    ai: {
-      getSettings: ai.getSettings ?? (async () => makeSettingsView()),
-      saveSettings: ai.saveSettings ?? (async (input) => viewFromInput(input)),
-      clearKey: ai.clearKey ?? (async () => makeSettingsView()),
-      testConnection: ai.testConnection ?? (async () => ({ ok: true, message: '连接成功' }))
-    },
-    blueprint: {
-      intake: blueprint.intake ?? (async () => makeJob({ id: 'job-intake' })),
-      generate: blueprint.generate ?? (async () => makeJob({ id: 'job-generate' })),
-      get: blueprint.get ?? (async () => null),
-      approveAnchor: blueprint.approveAnchor ?? (async () => makeBlueprintView()),
-      updateAnchor: blueprint.updateAnchor ?? (async () => makeBlueprintView()),
-      updateEntity: blueprint.updateEntity ?? (async () => makeBlueprintView()),
-      updateBibleEntry: blueprint.updateBibleEntry ?? (async () => makeBlueprintView()),
-      updatePlanItem: blueprint.updatePlanItem ?? (async () => makeBlueprintView()),
-      approve: blueprint.approve ?? (async () => makeBlueprintView())
-    },
-    jobs: {
-      get: jobs.get ?? (async () => null),
-      cancel:
-        jobs.cancel ??
-        (async ({ jobId }) => makeJob({ id: jobId, status: 'cancelled' }))
-    }
-  } as unknown as UiApi
+    app,
+    projects,
+    ai: aiApi,
+    blueprint: blueprintApi,
+    chapters: chaptersApi,
+    jobs: jobsApi
+  }
 }
