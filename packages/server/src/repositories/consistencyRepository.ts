@@ -887,12 +887,17 @@ export class ConsistencyRepository {
   }
 
   /**
-   * Dedup keys of every dismissed L1 issue for one chapter, across all
-   * revisions. New runs skip these keys so a rejected finding is not re-created.
+   * Dedup keys author-dismissed across all L1 revisions of one chapter. New
+   * runs skip these keys so a rejected finding is not re-created. System
+   * replacement dismissals (`L1_REPLACED_RESOLUTION_REASON`) are excluded: they
+   * only close a previous run's copy of a finding, and must stay reportable.
    */
   listDismissedL1Keys(chapterId: string): string[] {
     return this.db
-      .select({ dedupKey: reviewIssues.dedupKey })
+      .select({
+        dedupKey: reviewIssues.dedupKey,
+        resolutionReason: reviewIssues.resolutionReason
+      })
       .from(reviewIssues)
       .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
       .where(
@@ -904,8 +909,11 @@ export class ConsistencyRepository {
       )
       .orderBy(sql`review_issues.rowid asc`)
       .all()
-      .map((row) => row.dedupKey)
-      .filter((key): key is string => key !== null)
+      .flatMap((row) =>
+        row.dedupKey !== null && row.resolutionReason !== L1_REPLACED_RESOLUTION_REASON
+          ? [row.dedupKey]
+          : []
+      )
   }
 
   /** Open blocker L0 issues for one revision, in insertion order. */

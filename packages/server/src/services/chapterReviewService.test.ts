@@ -779,6 +779,67 @@ describe('ChapterReviewService.run', () => {
     }
   })
 
+  it('re-reports an issue replaced by a prior run while keeping author dismissals suppressed', async () => {
+    const fixture = createFixture()
+    try {
+      const issues = [
+        makeIssue({ title: '问题 A', category: 'pacing', anchorQuote: null }),
+        makeIssue({ title: '问题 B', category: 'style', anchorQuote: null })
+      ]
+
+      const first = await fixture.service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: makeProvider(issues),
+        model: 'review-model'
+      })
+      const issueB = first.issues.find((issue) => issue.title === '问题 B')!
+      fixture.service.dismissIssue(issueB.id, '接受现状')
+
+      const second = await fixture.service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: makeProvider(issues),
+        model: 'review-model'
+      })
+      expect(
+        second.issues.filter((issue) => issue.title === '问题 A' && issue.status === 'open')
+      ).toHaveLength(1)
+      // The author dismissal still suppresses B on the second run.
+      expect(second.issues.filter((issue) => issue.title === '问题 B')).toHaveLength(1)
+
+      const third = await fixture.service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: makeProvider(issues),
+        model: 'review-model'
+      })
+      // Run 2's replacement dismissal must not suppress A on the third run.
+      expect(
+        third.issues.filter((issue) => issue.title === '问题 A' && issue.status === 'open')
+      ).toHaveLength(1)
+      expect(third.issues.filter((issue) => issue.title === '问题 B')).toHaveLength(1)
+      expect(third.issues.filter((issue) => issue.title === '问题 B')[0]?.status).toBe(
+        'dismissed'
+      )
+
+      const rows = issueRows(fixture)
+      expect(rows.map((row) => row.title)).toEqual(['问题 A', '问题 B', '问题 A', '问题 A'])
+      expect(rows.map((row) => row.status)).toEqual([
+        'dismissed',
+        'dismissed',
+        'dismissed',
+        'open'
+      ])
+      expect(rows[0]?.resolution_reason).toBe(REPLACED_REASON)
+      expect(rows[1]?.resolution_reason).toBe('接受现状')
+      expect(rows[2]?.resolution_reason).toBe(REPLACED_REASON)
+      expect(rows[3]?.dedup_key).toBe(rows[0]?.dedup_key)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('collapses duplicate dedup keys within one response, keeping the first', async () => {
     const fixture = createFixture()
     try {
