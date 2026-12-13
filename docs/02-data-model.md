@@ -317,6 +317,8 @@ Workspace/
 | status | TEXT | `draft`/`canon`/`superseded` |
 | word_count | INTEGER | NOT NULL |
 | diff_summary | TEXT | NULL，相对父版本 |
+| analysis_status | TEXT | M3：`none`/`running`/`ready`/`stale`/`error`，默认 `none` |
+| analysis_error | TEXT | NULL，最近一次抽取/分析失败的中文错误信息 |
 | created_at | TEXT | |
 | approved_at | TEXT | NULL |
 
@@ -790,6 +792,11 @@ CREATE VIRTUAL TABLE search_index USING fts5(
 
 索引：`run_id`、`status`、`severity`、`dedup_key`。
 
+M3 只写入 L0 运行：每次章节分析生成一条已完成的 `review_runs` 行（`layer='L0'`、
+`scope='chapter'`、`model=NULL`），规则问题写入 `review_issues`。同一 revision 重新分析时，
+上一轮仍为 `open` 的 L0 问题会被置为 `dismissed`，避免过期问题继续阻断定稿；L1–L3 运行与
+问题处理 UI 留待 M4+。
+
 #### `review_issue_links`
 
 | 列 | 类型 | 说明 |
@@ -878,7 +885,7 @@ CREATE VIRTUAL TABLE search_index USING fts5(
 
 #### `fact_candidates`
 
-低置信度抽取候选，不自动进 Canon。
+抽取候选（M3 含事实/事件/认知/伏笔四种），低置信度候选不自动进 Canon。
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -886,9 +893,10 @@ CREATE VIRTUAL TABLE search_index USING fts5(
 | extraction_run_id | TEXT | NOT NULL，FK extraction_runs |
 | chapter_id | TEXT | NOT NULL |
 | revision_id | TEXT | NOT NULL |
-| payload_json | TEXT | NOT NULL |
-| confidence | REAL | |
-| source_quote | TEXT | |
+| kind | TEXT | M3：`fact`/`event`/`knowledge`/`foreshadow`，决定 `payload_json` 结构 |
+| payload_json | TEXT | NOT NULL，对应 kind 的完整抽取载荷 |
+| confidence | REAL | 0..1；`>= 0.8` 为高置信度 |
+| source_quote | TEXT | 正文逐字引文 |
 | status | TEXT | `pending`/`accepted`/`rejected`/`merged` |
 | created_at / resolved_at | TEXT | |
 
@@ -1067,6 +1075,51 @@ M2 只落地“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”的�
 - **生成**：结构化非流式 `{ content, summary }`，一次一章；不做流式、行内改写或批量生成。
 - **推迟**：事实/认知/事件、L0/L1 审阅、影响分析与 Canon 修订均未在 M2 落地；
   `facts` 等表与相关查询暂为设计占位。
+
+### 4.10 M3 一致性引擎实现说明
+
+M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态切片”的闭环，以下为已实现的
+约定（`docs/02-data-model.md` §4.3–4.7、§5.1 的落地子集）：
+
+- **分析状态**：`chapter_revisions.analysis_status` / `analysis_error` 是版本级生命周期。
+  新建草稿为 `none`；分析开始置 `running`；抽取成功且同一事务写入候选/L0/统计后置
+  `ready`；任何失败置 `error` 并写入错误信息；编辑正文（`updateDraft`）置 `stale` 并清空
+  错误。定稿只接受 `ready`，且要求存在该版本的已完成抽取运行；抽取期间正文被并发修改时，
+  完成事务以“正文未变”CAS 拒绝，不会把旧文本的分析标成 `ready`。
+- **抽取运行**：每次分析写一条 `extraction_runs`（`status` `running`→`done`/`error`，
+  `prompt_version_id='chapter.extract.v1'`）。`stats_json` 保存
+  `{ chapterTime, total, pending, accepted, rejected }`；`total` 是校验前条目数。定稿后
+  同一 run 的统计会被重写为实际接受/待定计数，`chapterTime` 保留。
+- **候选**：`fact_candidates.kind` 区分 `fact`/`event`/`knowledge`/`foreshadow`，
+  `payload_json` 保存对应类型的完整载荷，`confidence`/`source_quote` 提升为列。抽取后所有
+  有效候选以 `pending` 写入；重新分析同一 revision 时旧 `pending` 行置 `rejected` 后再插入
+  新行，不会留下两批待定候选。M3 不写 `facts`/`events`/`knowledge`/`foreshadows`。
+- **L0 审阅运行**：每次分析写一条已完成的 `review_runs`（`layer='L0'`、`scope='chapter'`、
+  `model=NULL`）及其 `review_issues`。M3 的阻断规则是：矛盾的世界事实、使用未习得能力、
+  使用未持有物品、已死亡角色行动、时间区间倒置/事件超出本章时间、伏笔回收缺少埋设；
+  “伏笔逾期未回收”为 `high` 警告。`open` 的 `blocker` 阻止定稿；重新分析会关闭上一轮
+  `open` 问题（记为 `dismissed`）。
+- **状态切片**：`ConsistencyRepository.stateSlice(order, storyTick)` 按 §5.1 的简化版实现：
+  只读取已提交账本；事实要求 `status='active'`、`revealed_in_order <= N`、在 `storyTick`
+  有效（空 tick 表示不限），并由 `order <= N` 的最新 `fact_reveals` 决定有效真值/叙述模式；
+  `true` + `reality`/`flashback` 进入世界状态桶，`claim`/`belief`/`unknown` 进入声称桶；
+  认知要求 `learned_in_order <= N`、状态为 `knows`/`suspects`/`false_belief`，并受
+  `learned_at_tick` 约束；伏笔要求 `status='open'` 且 `planted_in_order <= N`。M3 不做
+  §5.1 Step 1 的实体预过滤（数据规模小，按全表选择），实体进展线留待 M4+。
+- **0.8 自动接受阈值**：`confidence >= 0.8`（含）为高置信度。高置信度候选参与 L0，并在
+  Canon 定稿时应用；低置信度（`< 0.8`）保持 `pending`，不参与 L0 阻断、不进入状态切片、
+  不进入上下文。M3 没有 `fact_overrides`/`fact_corrections`，作者不能在接受前修正候选；
+  接受/拒绝 UI 属 M4。
+- **定稿应用**：单个 SQLite 事务内先完成既有 Canon 校验（`ready`、无 blocker、正文非空、
+  摘要存在、规划已批准），再提升版本/摘要/章节、递增 `ledger_version`、写审计，并应用
+  最新已完成 run 的高置信度候选：事实行 + 章节 order 上的初始 `fact_reveals`、事件行、
+  认知行、伏笔埋设行 + `foreshadow_links`（mention 仅在已有同名伏笔时链接；payoff 解析
+  同名 open 伏笔，缺少埋设会中止并整体回滚）。章节 `story_time_*` 来自 run 的
+  `chapterTime`；低置信度候选保持 `pending`。任一应用步骤失败都回滚整个定稿，不留下
+  canon/ledger/账本半状态。
+- **M3 未使用**：`fact_dependencies`、`fact_corrections`、`fact_overrides`、
+  `change_sets`、`impact_items`/`impact_evidence`、`consistency_exceptions` 仍为设计占位；
+  L1–L3、语义/锚点检查、Canon 修订与影响分析留待 M4+。
 
 ---
 
