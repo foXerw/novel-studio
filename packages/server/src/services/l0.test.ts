@@ -256,17 +256,33 @@ describe('runL0 contradictory facts', () => {
     expect(issues[0].title).toContain('待确认')
   })
 
-  it('compares the value when the fact has no object id', () => {
+  it('compares alive values when the fact has no object id', () => {
     const issues = run({
       prior: priorSlice({
-        worldFacts: [priorFact({ predicate: 'status', value: '学徒' })]
+        worldFacts: [priorFact({ predicate: 'alive', value: 'true' })]
       }),
-      candidates: [factCandidate({ predicate: 'status', value: '宗师' })]
+      candidates: [factCandidate({ predicate: 'alive', value: 'false' })]
     })
 
     expect(issues).toHaveLength(1)
     expect(issues[0].severity).toBe('blocker')
-    expect(issues[0].dedupKey).toBe('l0:contradiction:entity-hero:status:学徒|宗师')
+    expect(issues[0].dedupKey).toBe('l0:contradiction:entity-hero:alive:false|true')
+  })
+
+  it('does not contradict additive ability or ownership facts (R9)', () => {
+    const secondAbility = run({
+      prior: priorSlice({ worldFacts: [priorFact({ predicate: 'has_ability', value: '影语' })] }),
+      candidates: [factCandidate({ predicate: 'has_ability', value: '火焰' })]
+    })
+    expect(secondAbility).toEqual([])
+
+    const secondItem = run({
+      prior: priorSlice({
+        worldFacts: [priorFact({ predicate: 'owns', objectId: 'item-sword', value: null })]
+      }),
+      candidates: [factCandidate({ predicate: 'owns', objectId: 'item-amulet', value: null })]
+    })
+    expect(secondItem).toEqual([])
   })
 })
 
@@ -311,6 +327,51 @@ describe('runL0 ability and item use', () => {
     expect(issues[0].dedupKey).toBe('l0:ability:entity-hero')
   })
 
+  it('downgrades an ability use when the only acquisition evidence has unknown precision (R8)', () => {
+    const unknownAcquisition = factCandidate({
+      predicate: 'has_ability',
+      timePrecision: 'unknown'
+    })
+    const issues = run({ candidates: [factCandidate(), unknownAcquisition] })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].severity).toBe('medium')
+    expect(issues[0].title).toContain('待确认')
+    expect(issues[0].dedupKey).toBe('l0:ability:entity-hero')
+
+    const priorUnknown = priorFact({ timePrecision: 'unknown' })
+    const priorIssues = run({
+      prior: priorSlice({ worldFacts: [priorUnknown] }),
+      candidates: [factCandidate()]
+    })
+    expect(priorIssues).toHaveLength(1)
+    expect(priorIssues[0].severity).toBe('medium')
+  })
+
+  it('matches the ability object/value key when both sides carry one', () => {
+    const prior = priorFact({ predicate: 'has_ability', value: '影语' })
+    const wrongAbility = run({
+      prior: priorSlice({ worldFacts: [prior] }),
+      candidates: [factCandidate({ value: '火焰' })]
+    })
+    expect(wrongAbility).toHaveLength(1)
+    expect(wrongAbility[0].severity).toBe('blocker')
+
+    const wrongUnknownKey = run({
+      candidates: [
+        factCandidate({ value: '火焰' }),
+        factCandidate({ predicate: 'has_ability', value: '影语', timePrecision: 'unknown' })
+      ]
+    })
+    expect(wrongUnknownKey).toHaveLength(1)
+    expect(wrongUnknownKey[0].severity).toBe('blocker')
+
+    const subjectOnlyUse = run({
+      prior: priorSlice({ worldFacts: [prior] }),
+      candidates: [factCandidate({ objectId: null, value: null })]
+    })
+    expect(subjectOnlyUse).toEqual([])
+  })
+
   it('ignores pending low-confidence ability uses', () => {
     expect(run({ candidates: [factCandidate({ confidence: 0.79 })] })).toEqual([])
     expect(run({ candidates: [factCandidate({ confidence: 0.8 })] })).toHaveLength(1)
@@ -341,6 +402,39 @@ describe('runL0 ability and item use', () => {
       candidates: [factCandidate({ predicate: 'uses_item', objectId: null, value: '青铜钥匙' })]
     })
     expect(valued).toEqual([])
+  })
+
+  it('downgrades an item use when ownership evidence has unknown precision (R8)', () => {
+    const candidateIssues = run({
+      candidates: [
+        factCandidate({ predicate: 'uses_item', objectId: 'item-amulet', value: null }),
+        factCandidate({
+          predicate: 'owns',
+          objectId: 'item-amulet',
+          value: null,
+          timePrecision: 'unknown'
+        })
+      ]
+    })
+    expect(candidateIssues).toHaveLength(1)
+    expect(candidateIssues[0].severity).toBe('medium')
+    expect(candidateIssues[0].dedupKey).toBe('l0:item:entity-hero:item-amulet')
+
+    const priorIssues = run({
+      prior: priorSlice({
+        worldFacts: [
+          priorFact({
+            predicate: 'owns',
+            objectId: 'item-amulet',
+            value: null,
+            timePrecision: 'unknown'
+          })
+        ]
+      }),
+      candidates: [factCandidate({ predicate: 'uses_item', objectId: 'item-amulet', value: null })]
+    })
+    expect(priorIssues).toHaveLength(1)
+    expect(priorIssues[0].severity).toBe('medium')
   })
 
   it('ignores an item use with no object or value to verify', () => {
@@ -390,7 +484,7 @@ describe('runL0 dead participants', () => {
     expect(issues[0].description).toContain('雨夜追击')
   })
 
-  it('uses the chapter start when the event has no story tick', () => {
+  it('downgrades a dead-participant event with no story tick to medium (R11)', () => {
     const issues = run({
       prior: priorSlice({
         worldFacts: [
@@ -401,6 +495,21 @@ describe('runL0 dead participants', () => {
     })
 
     expect(issues).toHaveLength(1)
+    expect(issues[0].severity).toBe('medium')
+    expect(issues[0].title).toContain('待确认')
+    expect(issues[0].dedupKey).toBe('l0:dead:entity-hero')
+  })
+
+  it('downgrades a dead participant when the death fact has unknown precision (R8)', () => {
+    const issues = run({
+      prior: priorSlice({
+        worldFacts: [priorFact({ predicate: 'alive', value: 'false', timePrecision: 'unknown' })]
+      }),
+      candidates: [eventCandidate()]
+    })
+
+    expect(issues).toHaveLength(1)
+    expect(issues[0].severity).toBe('medium')
     expect(issues[0].dedupKey).toBe('l0:dead:entity-hero')
   })
 
@@ -457,16 +566,36 @@ describe('runL0 timeline', () => {
     ).toEqual([])
   })
 
-  it('does not apply the event range check to dream or claim events', () => {
+  it('does not apply the event range check to dream, claim, or flashback events (R10)', () => {
     expect(
       run({ candidates: [eventCandidate({ storyTick: 999, narrativeMode: 'dream' })] })
     ).toEqual([])
     expect(run({ candidates: [eventCandidate({ storyTick: 999, truthStatus: 'claim' })] })).toEqual(
       []
     )
+    expect(
+      run({ candidates: [eventCandidate({ storyTick: 999, narrativeMode: 'flashback' })] })
+    ).toEqual([])
   })
 
-  it('blocks an inverted fact validity interval even without precise time', () => {
+  it('blocks an inverted world fact interval with exact or approximate precision', () => {
+    const issues = run({
+      candidates: [
+        factCandidate({
+          predicate: 'has_ability',
+          validFromTick: 180,
+          validToTick: 120,
+          timePrecision: 'exact'
+        })
+      ]
+    })
+
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toMatchObject({ severity: 'blocker', category: 'timeline' })
+    expect(issues[0].dedupKey).toBe('l0:timeline:fact:entity-hero:has_ability')
+  })
+
+  it('downgrades an inverted fact interval with unknown precision to medium (R8)', () => {
     const issues = run({
       candidates: [
         factCandidate({
@@ -479,8 +608,37 @@ describe('runL0 timeline', () => {
     })
 
     expect(issues).toHaveLength(1)
-    expect(issues[0]).toMatchObject({ severity: 'blocker', category: 'timeline' })
+    expect(issues[0].severity).toBe('medium')
+    expect(issues[0].title).toContain('待确认')
     expect(issues[0].dedupKey).toBe('l0:timeline:fact:entity-hero:has_ability')
+  })
+
+  it('does not hard-block an inverted claim or dream fact interval (R8)', () => {
+    const claim = run({
+      candidates: [
+        factCandidate({
+          predicate: 'has_ability',
+          validFromTick: 180,
+          validToTick: 120,
+          truthStatus: 'claim'
+        })
+      ]
+    })
+    expect(claim).toHaveLength(1)
+    expect(claim[0].severity).toBe('medium')
+
+    const dream = run({
+      candidates: [
+        factCandidate({
+          predicate: 'has_ability',
+          validFromTick: 180,
+          validToTick: 120,
+          narrativeMode: 'dream'
+        })
+      ]
+    })
+    expect(dream).toHaveLength(1)
+    expect(dream[0].severity).toBe('medium')
   })
 })
 

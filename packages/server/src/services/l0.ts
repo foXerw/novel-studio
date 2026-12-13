@@ -33,9 +33,10 @@ const WORLD_NARRATIVE_MODES: ReadonlySet<ExtractedFact['narrativeMode']> = new S
   'reality',
   'flashback'
 ])
-const ACTION_PREDICATES: ReadonlySet<ExtractedFact['predicate']> = new Set([
-  'uses_ability',
-  'uses_item'
+/** Only these state predicates are single-valued enough for contradiction checks (R9). */
+const CONTRADICTION_PREDICATES: ReadonlySet<ExtractedFact['predicate']> = new Set([
+  'located_at',
+  'alive'
 ])
 
 const SEVERITY_RANK: Record<L0Severity, number> = {
@@ -146,15 +147,6 @@ function chapterReferenceTick(input: L0Input): number | null {
   }
   const range = knownChapterRange(input.chapterTime)
   return range === null ? null : range.start
-}
-
-/** Chapter start for event checks: the known range start, else the slice tick. */
-function chapterStartTick(input: L0Input): number | null {
-  const range = knownChapterRange(input.chapterTime)
-  if (range !== null) {
-    return range.start
-  }
-  return input.prior.storyTick
 }
 
 function isValidAt(interval: TickInterval, tick: number | null): boolean {
@@ -291,31 +283,57 @@ function isFalseAliveValue(value: string | null): boolean {
   return value !== null && value.trim().toLocaleLowerCase('zh-CN') === 'false'
 }
 
-function hasActiveStateFact(
+type EvidenceStatus = 'active' | 'uncertain' | 'missing'
+
+interface StateFactLike extends TickInterval {
+  subjectId: string | null
+  predicate: ExtractedFact['predicate']
+  objectId: string | null
+  value: string | null
+  timePrecision: ExtractedFact['timePrecision']
+}
+
+/**
+ * Resolves acquisition/ownership evidence for a use:
+ * - `active`: a matching exact/approx fact is valid at the chapter tick;
+ * - `uncertain`: the only matching evidence has `unknown` time precision (R8);
+ * - `missing`: no matching fact exists, so the hard blocker stands.
+ */
+function stateFactStatus(
   priorFacts: readonly FactView[],
   candidateFacts: readonly ExtractedFact[],
   predicate: ExtractedFact['predicate'],
   subjectId: string,
   tick: number | null,
-  requiresObjectKey: string | null = null
-): boolean {
-  const matches = (fact: {
-    subjectId: string | null
-    predicate: ExtractedFact['predicate']
-    objectId: string | null
-    value: string | null
-    validFromTick: number | null
-    validToTick: number | null
-  }): boolean => {
+  requiresObjectKey: string | null
+): EvidenceStatus {
+  let active = false
+  let uncertain = false
+  const inspect = (fact: StateFactLike): void => {
     if (fact.predicate !== predicate || fact.subjectId !== subjectId) {
-      return false
+      return
     }
     if (requiresObjectKey !== null && objectKey(fact.objectId, fact.value) !== requiresObjectKey) {
-      return false
+      return
     }
-    return isValidAt(fact, tick)
+    if (fact.timePrecision === 'unknown') {
+      uncertain = true
+      return
+    }
+    if (isValidAt(fact, tick)) {
+      active = true
+    }
   }
-  return priorFacts.some(matches) || candidateFacts.some(matches)
+  for (const fact of priorFacts) {
+    inspect(fact)
+  }
+  for (const fact of candidateFacts) {
+    inspect(fact)
+  }
+  if (active) {
+    return 'active'
+  }
+  return uncertain ? 'uncertain' : 'missing'
 }
 
 /**
@@ -339,7 +357,7 @@ export function runL0(input: L0Input): L0Issue[] {
     if (left.subjectId !== right.subjectId || left.predicate !== right.predicate) {
       continue
     }
-    if (ACTION_PREDICATES.has(left.predicate)) {
+    if (!CONTRADICTION_PREDICATES.has(left.predicate)) {
       continue
     }
     const leftKey = objectKey(left.objectId, left.value)
@@ -380,18 +398,33 @@ export function runL0(input: L0Input): L0Issue[] {
     const acquisitionFacts = worldFacts.filter((fact) => fact.predicate === 'has_ability')
     const tick = chapterReferenceTick(input)
     for (const use of abilityUses) {
-      if (
-        hasActiveStateFact(
-          input.prior.worldFacts,
-          acquisitionFacts,
-          'has_ability',
-          use.subjectId,
-          tick
-        )
-      ) {
+      const abilityKey = objectKey(use.objectId, use.value)
+      const status = stateFactStatus(
+        input.prior.worldFacts,
+        acquisitionFacts,
+        'has_ability',
+        use.subjectId,
+        tick,
+        abilityKey === '' ? null : abilityKey
+      )
+      if (status === 'active') {
         continue
       }
-      const ability = objectKey(use.objectId, use.value) || '未命名能力'
+      const ability = abilityKey || '未命名能力'
+      if (status === 'uncertain') {
+        add(RULE.ability, {
+          severity: 'medium',
+          category: 'consistency',
+          title: '能力来源待确认',
+          description: `角色「${use.subjectId}」使用了能力「${ability}」，但现有「已习得」证据的时间精度不足，无法确认使用时已经掌握。`,
+          suggestion: '补充精确的能力习得时间，或人工确认该次使用是否成立。',
+          anchorQuote: use.quote,
+          dedupKey: `l0:ability:${use.subjectId}`,
+          targetType: 'fact',
+          targetId: null
+        })
+        continue
+      }
       add(RULE.ability, {
         severity: 'blocker',
         category: 'consistency',
@@ -416,16 +449,29 @@ export function runL0(input: L0Input): L0Issue[] {
       if (itemKey === '') {
         continue
       }
-      if (
-        hasActiveStateFact(
-          input.prior.worldFacts,
-          ownershipFacts,
-          'owns',
-          use.subjectId,
-          tick,
-          itemKey
-        )
-      ) {
+      const status = stateFactStatus(
+        input.prior.worldFacts,
+        ownershipFacts,
+        'owns',
+        use.subjectId,
+        tick,
+        itemKey
+      )
+      if (status === 'active') {
+        continue
+      }
+      if (status === 'uncertain') {
+        add(RULE.item, {
+          severity: 'medium',
+          category: 'consistency',
+          title: '物品来源待确认',
+          description: `角色「${use.subjectId}」使用了物品「${itemKey}」，但现有「持有」证据的时间精度不足，无法确认使用时已经持有。`,
+          suggestion: '补充精确的物品获得时间，或人工确认该次使用是否成立。',
+          anchorQuote: use.quote,
+          dedupKey: `l0:item:${use.subjectId}:${itemKey}`,
+          targetType: 'fact',
+          targetId: null
+        })
         continue
       }
       add(RULE.item, {
@@ -442,33 +488,62 @@ export function runL0(input: L0Input): L0Issue[] {
     }
   }
 
-  // Rule 4: a dead prior participant acting in a true/reality event.
+  // Rule 4: a dead prior participant acting in a true/reality event. R11: the
+  // event needs an explicit story tick; unknown time is medium at most.
   for (const event of events) {
     if (event.truthStatus !== 'true' || event.narrativeMode !== 'reality') {
       continue
     }
-    const tick = event.storyTick ?? chapterStartTick(input)
-    if (tick === null) {
-      continue
-    }
     const participants = new Set(event.participantIds)
     for (const participantId of participants) {
-      const dead = input.prior.worldFacts.some(
+      const deathFacts = input.prior.worldFacts.filter(
         (fact) =>
           fact.predicate === 'alive' &&
           fact.subjectId === participantId &&
-          isFalseAliveValue(fact.value) &&
-          isValidAt(fact, tick)
+          isFalseAliveValue(fact.value)
       )
-      if (!dead) {
+      if (deathFacts.length === 0) {
         continue
       }
+
+      let confirmedDeath = false
+      let uncertainDeath = event.storyTick === null
+      if (event.storyTick !== null) {
+        for (const fact of deathFacts) {
+          if (fact.timePrecision === 'unknown') {
+            uncertainDeath = true
+            continue
+          }
+          if (isValidAt(fact, event.storyTick)) {
+            confirmedDeath = true
+          }
+        }
+      }
+      if (!confirmedDeath && !uncertainDeath) {
+        continue
+      }
+
+      if (confirmedDeath) {
+        add(RULE.dead, {
+          severity: 'blocker',
+          category: 'consistency',
+          title: '已死亡角色参与事件',
+          description: `角色「${participantId}」已被标记为死亡，却在事件「${event.title}」中行动。`,
+          suggestion: '确认死亡设定、复活或闪回说明，或修改事件参与者。',
+          anchorQuote: event.quote,
+          dedupKey: `l0:dead:${participantId}`,
+          targetType: 'event',
+          targetId: null
+        })
+        continue
+      }
+
       add(RULE.dead, {
-        severity: 'blocker',
+        severity: 'medium',
         category: 'consistency',
-        title: '已死亡角色参与事件',
-        description: `角色「${participantId}」已被标记为死亡，却在事件「${event.title}」中行动。`,
-        suggestion: '确认死亡设定、复活或闪回说明，或修改事件参与者。',
+        title: '死亡状态待确认',
+        description: `角色「${participantId}」已被标记为死亡，但事件「${event.title}」的时间或其死亡时间精度不足，无法确认事件发生时是否已经死亡。`,
+        suggestion: '补充精确的事件时间或死亡时间，或人工确认该事件是否成立。',
         anchorQuote: event.quote,
         dedupKey: `l0:dead:${participantId}`,
         targetType: 'event',
@@ -477,11 +552,15 @@ export function runL0(input: L0Input): L0Issue[] {
     }
   }
 
-  // Rule 5a: world event story time outside a fully known chapter range.
+  // Rule 5a: reality event story time outside a fully known chapter range (R10).
   const chapterRange = knownChapterRange(input.chapterTime)
   if (chapterRange !== null) {
     for (const event of events) {
-      if (!isWorldFact(event) || event.storyTick === null) {
+      if (
+        event.truthStatus !== 'true' ||
+        event.narrativeMode !== 'reality' ||
+        event.storyTick === null
+      ) {
         continue
       }
       if (event.storyTick >= chapterRange.start && event.storyTick <= chapterRange.end) {
@@ -501,7 +580,8 @@ export function runL0(input: L0Input): L0Issue[] {
     }
   }
 
-  // Rule 5b: an inverted fact validity interval is always structurally wrong.
+  // Rule 5b: an inverted fact validity interval. Unknown precision or a
+  // claim/dream fact is uncertain time, so it is medium at most (R8).
   for (const fact of facts) {
     if (
       fact.validFromTick === null ||
@@ -510,12 +590,17 @@ export function runL0(input: L0Input): L0Issue[] {
     ) {
       continue
     }
+    const hardBlock = isWorldFact(fact) && fact.timePrecision !== 'unknown'
     add(RULE.timeline, {
-      severity: 'blocker',
+      severity: hardBlock ? 'blocker' : 'medium',
       category: 'timeline',
-      title: '事实时间区间无效',
-      description: `事实「${fact.subjectId}/${fact.predicate}」的起始时间 ${fact.validFromTick} 晚于结束时间 ${fact.validToTick}。`,
-      suggestion: '修正事实的生效时间区间。',
+      title: hardBlock ? '事实时间区间无效' : '事实时间区间待确认',
+      description: hardBlock
+        ? `事实「${fact.subjectId}/${fact.predicate}」的起始时间 ${fact.validFromTick} 晚于结束时间 ${fact.validToTick}。`
+        : `事实「${fact.subjectId}/${fact.predicate}」的起始时间 ${fact.validFromTick} 晚于结束时间 ${fact.validToTick}，但时间精度不足或该事实不属于世界状态，暂不阻断。`,
+      suggestion: hardBlock
+        ? '修正事实的生效时间区间。'
+        : '补充精确的故事时间，或人工确认并修正该事实的时间区间。',
       anchorQuote: fact.quote,
       dedupKey: `l0:timeline:fact:${fact.subjectId}:${fact.predicate}`,
       targetType: 'fact',
