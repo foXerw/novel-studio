@@ -195,7 +195,11 @@ export function NewProjectPage({
           }
         })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Intentional dependency list: this effect must run only when the job
+    // snapshot, step, api, or completion callback changes. `resetToSeed` is
+    // redefined on every render (it only calls stable setters/refs), so listing
+    // it would re-run the effect each render; `handledJobRef` makes repeated
+    // evaluations of the same job snapshot a no-op.
   }, [job, step, api, onComplete])
 
   async function startIntake() {
