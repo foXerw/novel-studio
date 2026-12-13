@@ -280,6 +280,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       context: new ChapterContextService({ blueprint: repo, chapters })
     })
     const chapterJobs = new ChapterJobService({
+      projectId: active.summary.id,
       chapters: chapterService,
       jobs,
       usage: deps.usage,

@@ -305,6 +305,15 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
   for (const entry of [first, second]) {
     registry.projects.set(entry.summary.id, entry.summary)
     registry.dbs.set(entry.summary.id, entry.db)
+
+    // Usage rows are attributed to the active project, so the library needs it.
+    const now = nowIso()
+    library
+      .prepare<[string, string, string, string, string]>(
+        `INSERT INTO projects (id, name, folder_path, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(entry.summary.id, entry.summary.name, entry.summary.folderPath, now, now)
   }
   registry.activeProject = { summary: first.summary, db: first.db }
 
@@ -816,12 +825,16 @@ describe('createIpcHandlers', () => {
     })
     expect(fixture.usage.list()).toContainEqual(
       expect.objectContaining({
+        projectId: fixture.project.id,
         feature: 'generation',
         providerId: 'stub-provider',
         model: 'stub-model',
         inputTokens: 40
       })
     )
+    // The runtime wires the active project id into the chapter job service.
+    expect(fixture.usage.list(fixture.project.id)).toHaveLength(1)
+    expect(fixture.usage.list(fixture.secondProject.id)).toEqual([])
   })
 
   it('rejects generating a canon chapter through IPC', async () => {

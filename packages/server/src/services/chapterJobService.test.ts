@@ -125,6 +125,14 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
     )
     .run(projectId, '测试项目', now, now)
 
+  // Usage rows are attributed to the project, so the library row must exist.
+  librarySqlite
+    .prepare<[string, string, string, string, string]>(
+      `INSERT INTO projects (id, name, folder_path, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(projectId, '测试项目', join(dir, 'project-1'), now, now)
+
   const blueprint = new BlueprintRepository(projectSqlite)
   const chapters = new ChapterRepository(projectSqlite)
   const view = blueprint.saveDraft(makeDraft())
@@ -158,6 +166,7 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
   const context = new ChapterContextService({ blueprint, chapters })
   const chapterService = new ChapterService({ chapters, context })
   const jobs = new ChapterJobService({
+    projectId,
     chapters: chapterService,
     jobs: runner,
     usage,
@@ -306,6 +315,7 @@ describe('ChapterJobService', () => {
 
       expect(fixture.usage.list()).toContainEqual(
         expect.objectContaining({
+          projectId: fixture.projectId,
           feature: 'generation',
           providerId: 'provider-1',
           model: 'test-model',
@@ -313,6 +323,8 @@ describe('ChapterJobService', () => {
           outputTokens: 20
         })
       )
+      // The row is attributed to the supplied project, not a null project.
+      expect(fixture.usage.list(fixture.projectId)).toHaveLength(1)
 
       const request = (fixture.provider as FakeAiProvider).calls[0]
       expect(request?.prompt).toContain('节奏快一点')
@@ -365,6 +377,7 @@ describe('ChapterJobService', () => {
       const rows = fixture.usage.list()
       expect(rows).toHaveLength(2)
       expect(rows.every((row) => row.feature === 'generation')).toBe(true)
+      expect(rows.every((row) => row.projectId === fixture.projectId)).toBe(true)
       expect(rows.reduce((total, row) => total + row.inputTokens, 0)).toBe(20)
       expect(fixture.chapters.get(fixture.chapterId).revision?.status).toBe('draft')
     } finally {

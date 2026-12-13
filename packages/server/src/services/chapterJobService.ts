@@ -5,6 +5,8 @@ import { JobRunner } from '../jobs/jobRunner'
 import { ChapterService } from './chapterService'
 
 export interface ChapterJobServiceDeps {
+  /** Active project id; every usage row is attributed to it. */
+  projectId: string
   chapters: ChapterService
   jobs: JobRunner
   usage: UsageRepository
@@ -14,17 +16,20 @@ export interface ChapterJobServiceDeps {
 /**
  * Chapter generation as a persisted `generation` job: resolves the configured
  * AI provider, generates and saves a draft through `ChapterService`, and records
- * every provider call's usage with feature `generation`. A canon chapter is
+ * every provider call's usage with feature `generation`, attributed to the
+ * active project. A canon chapter is
  * rejected before the job row is written; the service re-checks it when the
  * handler runs so a chapter committed while queued is also protected.
  */
 export class ChapterJobService {
+  private readonly projectId: string
   private readonly chapters: ChapterService
   private readonly jobs: JobRunner
   private readonly usage: UsageRepository
   private readonly resolveAi: ChapterJobServiceDeps['resolveAi']
 
   constructor(deps: ChapterJobServiceDeps) {
+    this.projectId = deps.projectId
     this.chapters = deps.chapters
     this.jobs = deps.jobs
     this.usage = deps.usage
@@ -74,6 +79,7 @@ export class ChapterJobService {
     usage: AiGenerationUsage
   ): void {
     this.usage.record({
+      projectId: this.projectId,
       feature: 'generation',
       providerId: resolved.providerId,
       model: resolved.model,
