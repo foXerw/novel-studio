@@ -9,7 +9,7 @@ import {
   openSqlite,
   type SqliteDatabase
 } from '@novel-studio/server'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import { registerIpcHandlers } from './ipc'
 import { EncryptedFileSecretStore } from './secretStore'
 
@@ -104,18 +104,38 @@ function closeServices(): void {
   library = null
 }
 
-void app.whenReady().then(() => {
+/**
+ * Initialization failures (unopenable library DB, failed migrations, ...) must
+ * reach the user: a packaged build has no visible stderr and would otherwise
+ * quit without a window or an explanation.
+ */
+function reportStartupFailure(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error)
+  // Keep the dev console visible for the full stack.
+  console.error('[novel-studio] 启动失败：', error)
+  dialog.showErrorBox('Novel Studio 启动失败', message)
+  app.quit()
+}
+
+function startApp(): void {
   app.setName(APP_NAME)
 
-  initializeServices()
-  createWindow()
+  try {
+    initializeServices()
+    createWindow()
+  } catch (error) {
+    reportStartupFailure(error)
+    return
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow()
     }
   })
-})
+}
+
+void app.whenReady().then(startApp).catch(reportStartupFailure)
 
 app.on('will-quit', () => {
   closeServices()
