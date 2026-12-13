@@ -155,7 +155,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - 生成蓝图前必须选择一个方向；跳过/混合方向留待后续里程碑（M4+）。
 - 生成设置固定为 director / standard / 默认模型；每次生成/每项目的设置留待后续里程碑
   （M4+）。
-- `jobs.prompt_version_id` 与 `audit_log.prompt_version_id` 列已预留，M1/M2 均不写入。
+- `jobs.prompt_version_id` 与 `audit_log.prompt_version_id` 列已预留，M1–M3 均不写入。
 - `package-lock.json` 在当前环境有意通过 `registry.npmmirror.com` 解析；未提交 `.npmrc`。
 - `app.setName` 已接入；userData 路径迁移/清理留待后续里程碑（M4+）。
   `%APPDATA%/@novel-studio/desktop` 下已有的冒烟数据保持不动。
