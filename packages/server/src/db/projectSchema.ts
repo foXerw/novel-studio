@@ -47,7 +47,8 @@ import {
 /**
  * Drizzle mirror of the `project.db` tables created by
  * `migrations/project/001_init.sql` (M1), `002_chapters.sql` (M2),
- * `003_consistency.sql` (M3), and `004_review.sql` (M4); see
+ * `003_consistency.sql` (M3), `004_review.sql` (M4), and
+ * `005_review_prompt_version.sql` (M4); see
  * `docs/02-data-model.md` §3.2, §4.1, §4.2, §4.3, §4.4, §4.5, §4.6, §4.7, §4.8.
  *
  * The SQL migration owns the physical schema; these definitions provide typed
@@ -640,7 +641,9 @@ export const reviewRuns = sqliteTable(
     startedAt: text('started_at'),
     finishedAt: text('finished_at'),
     error: text('error'),
-    createdAt: text('created_at').notNull()
+    createdAt: text('created_at').notNull(),
+    /** Prompt version added by migration v5; L0 (deterministic) runs keep null. */
+    promptVersionId: text('prompt_version_id')
   },
   (table) => [
     index('idx_review_runs_target_id').on(table.targetId),

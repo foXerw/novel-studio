@@ -2,13 +2,19 @@ import {
   FACT_PREDICATES,
   FORESHADOW_ACTIONS,
   KNOWLEDGE_STATUSES,
+  L1_CATEGORIES,
+  L1_SEVERITIES,
   NARRATIVE_MODES,
   TRUTH_STATUSES,
+  type AnchorRow,
   type BlueprintDirection,
   type BlueprintIntake,
   type ChapterContextPreview,
+  type ChapterPlan,
   type EntityRow
 } from '@novel-studio/core'
+import type { RecentChapterSummary } from '../repositories/chapterRepository'
+import type { StateSlice } from '../services/stateSlice'
 
 /**
  * Prompt versions recorded with generated artifacts. Bump a version whenever
@@ -21,6 +27,9 @@ export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v1'
 
 /** Prompt version recorded on every chapter extraction run. */
 export const EXTRACTION_PROMPT_VERSION_ID = 'chapter.extract.v1'
+
+/** Prompt version recorded on every chapter-level (L1) review run. */
+export const L1_REVIEW_PROMPT_VERSION_ID = 'chapter.reviewL1.v1'
 
 const JSON_ONLY_RULE = '只输出 JSON，不要 Markdown 围栏，不要任何解释文字。'
 
@@ -385,6 +394,211 @@ ${EXTRACTION_ENUM_LINES}
 - chapterTime 填写本章故事时间（label、startTick、endTick）；无法确定时用 null。
 ${monotonicRule}
 - 只报告正文明确支持的内容；不要推断后续章节。梦境、回忆、幻觉、传闻、谎言与不可靠叙述必须如实标注 narrativeMode 与 truthStatus（claim/belief 等），不要把一切当作现实。`
+}
+
+// ---------------------------------------------------------------------------
+// Chapter-level (L1) review
+// ---------------------------------------------------------------------------
+
+/**
+ * Review rubric handed to the L1 model. Hard dimensions carry the most weight
+ * but L1 issues are advisory: every finding is a suggestion, never a gate.
+ */
+export const L1_REVIEW_RUBRIC = `硬性维度（优先检查，仍需给出原文依据；只作为建议，不阻断定稿）：
+- 一致性（consistency）：人物状态、物品归属、地点与关系是否与状态切片、本章计划和已批准设定一致。
+- 因果（causality）：动机、选择与结果之间是否有可信的因果链，是否存在无铺垫的转折。
+- 时间线（timeline）：事件先后、时间跨度与已建立的故事时间是否自洽。
+- 认知（knowledge）：角色是否知道了不该知道的信息，或表现出与已知认知状态矛盾的行为。
+- 伏笔（foreshadow）：已埋设伏笔的提及与回收是否自然，是否出现缺少埋设的回收或明显遗忘。
+- 锚点（anchors）：本章是否偏离已批准锚点与本章计划的标题、摘要、节拍。
+
+软性维度（只给改进建议，绝不阻断定稿）：
+- 节奏（pacing）：场景张弛、信息密度，是否存在拖沓或仓促。
+- 钩子（hooks）：章末是否留下有效的悬念、反转、情绪或新信息。
+- 人物弧（character arc）：主要人物的欲望、恐惧、缺陷或关系是否在本章有可感的变化。
+- 对话（dialogue）：对话是否符合人物声音，是否出现“谁都能说”的台词。
+- 文风（style）：叙述视角、时态、句长与用词是否稳定统一。
+- 情感（emotion）：情绪转折是否可信、有层次，而非直接宣告。
+- 原创性（originality）：桥段与意象是否落入陈词滥调。
+- AI 味（AI-flavor）：是否出现重复句式、空泛总结、过度比喻或明显的模型腔。`
+
+/** System prompt for chapter-level L1 review (`L1Review`). */
+export const L1_REVIEW_SYSTEM = `你是资深中文小说编辑，负责章级（L1）语义审阅。你会收到本章正文、本章计划、已批准锚点、审阅时的状态切片（世界事实、不确定信息、角色认知、伏笔）、近章摘要与审阅标准。
+
+${JSON_ONLY_RULE}
+
+JSON 必须严格符合以下结构：
+{
+  "issues": [
+    {
+      "severity": "${L1_SEVERITIES.join(' | ')}",
+      "category": "${L1_CATEGORIES.join(' | ')}",
+      "title": "问题标题（字符串，不能为空）",
+      "description": "问题说明（字符串）",
+      "suggestion": "修改建议（字符串）",
+      "anchorQuote": "本章正文中逐字出现的原文（≤300 字）或 null",
+      "confidence": 0.0
+    }
+  ]
+}
+
+要求：
+- 只报告问题，不写赞美、通过评语或总结；没有问题时输出 {"issues": []}。
+- 审阅是建议性质，不阻断定稿：不要输出“必须修复”“不能定稿”之类的阻断指令。
+- severity 只能取 ${L1_SEVERITIES.join('、')}；category 只能取 ${L1_CATEGORIES.join('、')}。枚举值必须使用上面的英文原值，不要翻译。
+- 每条问题都必须有非空 title、description 与可执行的 suggestion。
+- anchorQuote 必须是从本章正文逐字复制的连续文字（1–300 字），不得改写、拼接、省略或使用省略号；无法引用具体原文时必须为 null。正文中找不到的引文会被系统丢弃。
+- confidence 为 0 到 1 之间的小数；证据不足时降低 confidence，不要编造。
+- 只依据本章正文、本章计划、已批准锚点、状态切片与近章摘要判断；不要推断后续章节。
+- 语言要求：标题、说明与建议使用中文；severity 与 category 必须使用上面列出的英文原值，不要翻译。`
+
+/** Inputs for the L1 user prompt. `entities` resolves state-slice ids to names. */
+export interface L1ReviewPromptInput {
+  chapter: { order: number; title: string; content: string }
+  plan: ChapterPlan
+  anchors: readonly AnchorRow[]
+  entities: readonly EntityRow[]
+  stateSlice: StateSlice
+  recentSummaries: readonly RecentChapterSummary[]
+  rubric: string
+}
+
+function entityLabel(entities: ReadonlyMap<string, EntityRow>, id: string | null): string {
+  if (id === null) {
+    return '无'
+  }
+  const entity = entities.get(id)
+  return entity === undefined ? `未知实体（${id}）` : `${entity.name}（${id}）`
+}
+
+function formatTickRange(fact: StateSlice['worldFacts'][number]): string {
+  if (fact.validFromTick === null && fact.validToTick === null) {
+    return '不限'
+  }
+  const from = fact.validFromTick === null ? '不限' : String(fact.validFromTick)
+  const to = fact.validToTick === null ? '不限' : String(fact.validToTick)
+  return `${from} 至 ${to}`
+}
+
+function formatStateFactLine(
+  fact: StateSlice['worldFacts'][number],
+  entities: ReadonlyMap<string, EntityRow>
+): string {
+  return `- 主体：${entityLabel(entities, fact.subjectId)}；谓词：${fact.predicate}；对象：${entityLabel(entities, fact.objectId)}；值：${fact.value ?? '无'}；真值：${fact.truthStatus}；叙事模式：${fact.narrativeMode}；有效时间：${formatTickRange(fact)}`
+}
+
+function formatKnowledgeLine(
+  item: StateSlice['knowledge'][number],
+  entities: ReadonlyMap<string, EntityRow>
+): string {
+  const learned =
+    item.learnedInOrder === null ? '未知' : `第 ${item.learnedInOrder} 章`
+  return `- 角色：${entityLabel(entities, item.characterId)}；状态：${item.status}；目标：${entityLabel(entities, item.targetId)}；内容：${item.propositionText ?? '无'}；得知于：${learned}`
+}
+
+function formatForeshadowLine(item: StateSlice['foreshadows'][number]): string {
+  const planted = item.plantedInOrder === null ? '未知' : `第 ${item.plantedInOrder} 章`
+  const due = item.dueByOrder === null ? '未指定' : `第 ${item.dueByOrder} 章`
+  return `- 标题：${item.title}；状态：${item.status}；重要度：${item.importance}；埋设于：${planted}；计划回收：${due}；说明：${item.description ?? '无'}`
+}
+
+function renderLines<T>(
+  items: readonly T[],
+  format: (item: T) => string,
+  empty: string
+): string {
+  return items.length === 0 ? empty : items.map(format).join('\n')
+}
+
+/**
+ * User prompt for chapter-level L1 review: the chapter plan, approved anchors,
+ * the prior state slice with entity names resolved, recent canon summaries,
+ * the rubric, the verbatim chapter body, and strict JSON output rules.
+ */
+export function buildL1ReviewPrompt(input: L1ReviewPromptInput): string {
+  const entities = new Map(input.entities.map((entity) => [entity.id, entity]))
+  const anchors =
+    input.anchors.length === 0
+      ? '- （无已批准锚点。）'
+      : input.anchors
+          .map(
+            (anchor) =>
+              `- 标题：${anchor.title}；类型：${anchor.type}；硬度：${anchor.hardness}；说明：${anchor.description.trim() === '' ? '无' : anchor.description.trim()}`
+          )
+          .join('\n')
+  const summaries =
+    input.recentSummaries.length === 0
+      ? '- （无近章摘要。）'
+      : input.recentSummaries
+          .map(
+            (summary) =>
+              `- 第 ${summary.chapterOrder} 章《${summary.chapterTitle}》：${summary.content}`
+          )
+          .join('\n')
+  const beats =
+    input.plan.beats.length === 0
+      ? '- （无结构化节拍。）'
+      : input.plan.beats.map((beat) => `- ${beat}`).join('\n')
+  const worldFacts = renderLines(
+    input.stateSlice.worldFacts,
+    (fact) => formatStateFactLine(fact, entities),
+    '- （无已确认的世界事实。）'
+  )
+  const claims = renderLines(
+    input.stateSlice.claims,
+    (claim) => formatStateFactLine(claim, entities),
+    '- （无传闻或不确定信息。）'
+  )
+  const knowledge = renderLines(
+    input.stateSlice.knowledge,
+    (item) => formatKnowledgeLine(item, entities),
+    '- （无角色认知记录。）'
+  )
+  const foreshadows = renderLines(
+    input.stateSlice.foreshadows,
+    formatForeshadowLine,
+    '- （无伏笔记录。）'
+  )
+
+  return `请对本章进行章级（L1）语义审阅。
+
+## 本章
+第 ${input.chapter.order} 章：${input.chapter.title}
+
+## 本章计划
+标题：${input.plan.title}
+摘要：${input.plan.summary}
+节拍：
+${beats}
+
+## 已批准锚点
+${anchors}
+
+## 状态切片（第 ${input.stateSlice.chapterOrder} 章之前）
+### 世界事实
+${worldFacts}
+### 不确定信息
+${claims}
+### 角色认知
+${knowledge}
+### 伏笔
+${foreshadows}
+
+## 近章摘要
+${summaries}
+
+## 审阅标准
+${input.rubric}
+
+## 正文
+${input.chapter.content}
+
+## 输出要求
+${JSON_ONLY_RULE}
+- 只输出 {"issues": [...]}；没有问题时输出 {"issues": []}。
+- severity 只能取 ${L1_SEVERITIES.join('、')}；category 只能取 ${L1_CATEGORIES.join('、')}。
+- anchorQuote 必须逐字出现在正文中（≤300 字）或为 null；confidence 为 0 到 1 之间的小数。
+- 只报告问题，不写赞美；所有建议都不阻断定稿。`
 }
 
 /**

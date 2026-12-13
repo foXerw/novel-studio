@@ -1,0 +1,266 @@
+import {
+  L1_CATEGORIES,
+  L1_SEVERITIES,
+  type AnchorRow,
+  type ChapterPlan,
+  type EntityRow
+} from '@novel-studio/core'
+import { describe, expect, it } from 'vitest'
+import type { RecentChapterSummary } from '../repositories/chapterRepository'
+import type { StateSlice } from '../services/stateSlice'
+import {
+  L1_REVIEW_PROMPT_VERSION_ID,
+  L1_REVIEW_RUBRIC,
+  L1_REVIEW_SYSTEM,
+  buildL1ReviewPrompt
+} from './prompts'
+
+const TIMESTAMP = '2026-01-01T00:00:00.000Z'
+
+function makeEntity(id: string, name: string): EntityRow {
+  return {
+    id,
+    type: 'character',
+    name,
+    aliases: [],
+    summary: '',
+    status: 'active',
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP
+  }
+}
+
+function makeAnchor(overrides: Partial<AnchorRow> = {}): AnchorRow {
+  return {
+    id: 'anchor-1',
+    title: '雨夜初遇',
+    description: '林昼第一次听见影说话。',
+    type: 'event',
+    hardness: 'must',
+    status: 'planned',
+    approvedAt: TIMESTAMP,
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+const plan: ChapterPlan = {
+  id: 'chapter-plan-1',
+  title: '第三章 钟楼',
+  summary: '林昼在钟楼发现青铜钥匙的秘密。',
+  beats: ['林昼抵达钟楼', '影第一次完整说话', '钥匙发出微光']
+}
+
+const recentSummaries: RecentChapterSummary[] = [
+  {
+    chapterId: 'chapter-1',
+    chapterOrder: 1,
+    chapterTitle: '第一章 雨夜',
+    content: '林昼第一次听见影说话。'
+  },
+  {
+    chapterId: 'chapter-2',
+    chapterOrder: 2,
+    chapterTitle: '第二章 无光之城',
+    content: '林昼跟随影进入无光之城。'
+  }
+]
+
+const stateSlice: StateSlice = {
+  chapterOrder: 3,
+  storyTick: null,
+  worldFacts: [
+    {
+      id: 'fact-1',
+      subjectId: 'hero-id',
+      predicate: 'has_ability',
+      objectId: null,
+      value: '听见影子说话',
+      validFromTick: null,
+      validToTick: null,
+      timePrecision: 'unknown',
+      revealedInChapterId: 'chapter-1',
+      revealedInOrder: 1,
+      assertedInChapterId: 'chapter-1',
+      sourceRevisionId: null,
+      sourceQuote: null,
+      truthStatus: 'true',
+      narrativeMode: 'reality',
+      confidence: 0.9
+    }
+  ],
+  claims: [
+    {
+      id: 'fact-2',
+      subjectId: 'shadow-id',
+      predicate: 'knows',
+      objectId: null,
+      value: '被抹去的王国真相',
+      validFromTick: null,
+      validToTick: null,
+      timePrecision: 'unknown',
+      revealedInChapterId: 'chapter-1',
+      revealedInOrder: 1,
+      assertedInChapterId: 'chapter-1',
+      sourceRevisionId: null,
+      sourceQuote: null,
+      truthStatus: 'claim',
+      narrativeMode: 'reality',
+      confidence: 0.6
+    }
+  ],
+  knowledge: [
+    {
+      id: 'knowledge-1',
+      characterId: 'hero-id',
+      targetType: 'entity',
+      targetId: 'shadow-id',
+      propositionText: '影拥有王国记忆',
+      learnedAtTick: 10,
+      learnedInChapterId: 'chapter-1',
+      learnedInOrder: 1,
+      status: 'knows',
+      confidence: 0.85,
+      sourceRevisionId: null,
+      sourceQuote: null
+    }
+  ],
+  foreshadows: [
+    {
+      id: 'foreshadow-1',
+      title: '青铜钥匙的秘密',
+      description: '钥匙将在后续开启无光之城。',
+      plantedChapterId: 'chapter-1',
+      plantedInOrder: 1,
+      plannedPayoffChapterId: null,
+      dueByChapterId: null,
+      dueByOrder: 5,
+      status: 'open',
+      importance: 'medium',
+      relatedEntityIds: [],
+      setupQuote: null
+    }
+  ]
+}
+
+const entities: EntityRow[] = [makeEntity('hero-id', '林昼'), makeEntity('shadow-id', '影')]
+
+const content = '雨夜，林昼在钟楼下听见影说话。他握紧青铜钥匙。'
+
+describe('buildL1ReviewPrompt', () => {
+  it('renders the chapter, plan, anchors, state slice names, summaries, rubric, and JSON rules', () => {
+    const rubric = '测试专用审阅标准：重点检查因果与节奏。'
+    const prompt = buildL1ReviewPrompt({
+      chapter: { order: 3, title: '第三章 钟楼', content },
+      plan,
+      anchors: [makeAnchor()],
+      entities,
+      stateSlice,
+      recentSummaries,
+      rubric
+    })
+
+    expect(prompt).toContain('第 3 章：第三章 钟楼')
+    expect(prompt).toContain(content)
+    expect(prompt).toContain(plan.title)
+    expect(prompt).toContain(plan.summary)
+    for (const beat of plan.beats) {
+      expect(prompt).toContain(beat)
+    }
+
+    expect(prompt).toContain('雨夜初遇')
+    expect(prompt).toContain('林昼第一次听见影说话。')
+
+    // State-slice rows carry ids only; the prompt must resolve id → name.
+    expect(prompt).toContain('林昼')
+    expect(prompt).toContain('影')
+    expect(prompt).toContain('听见影子说话')
+    expect(prompt).toContain('影拥有王国记忆')
+    expect(prompt).toContain('青铜钥匙的秘密')
+
+    expect(prompt).toContain('第一章 雨夜')
+    expect(prompt).toContain('林昼跟随影进入无光之城。')
+    expect(prompt).toContain(rubric)
+
+    expect(prompt).toContain('只输出 JSON')
+    expect(prompt).toContain('{"issues": []}')
+    expect(prompt).toContain('anchorQuote')
+    expect(prompt).toContain('confidence')
+  })
+
+  it('renders empty-state markers when there are no anchors, summaries, or state rows', () => {
+    const prompt = buildL1ReviewPrompt({
+      chapter: { order: 1, title: '第一章', content: '空章节。' },
+      plan: { id: 'plan-1', title: '第一章', summary: '', beats: [] },
+      anchors: [],
+      entities: [],
+      stateSlice: {
+        chapterOrder: 1,
+        storyTick: null,
+        worldFacts: [],
+        claims: [],
+        knowledge: [],
+        foreshadows: []
+      },
+      recentSummaries: [],
+      rubric: L1_REVIEW_RUBRIC
+    })
+
+    expect(prompt).toContain('无已批准锚点')
+    expect(prompt).toContain('无近章摘要')
+  })
+})
+
+describe('L1_REVIEW_SYSTEM', () => {
+  it('mirrors L1ReviewSchema severities and categories while staying advisory', () => {
+    expect(L1_REVIEW_PROMPT_VERSION_ID).toBe('chapter.reviewL1.v1')
+
+    for (const severity of L1_SEVERITIES) {
+      expect(L1_REVIEW_SYSTEM).toContain(severity)
+    }
+    // L1 never uses the L0-only blocker severity.
+    expect(L1_REVIEW_SYSTEM).not.toContain('blocker')
+    for (const category of L1_CATEGORIES) {
+      expect(L1_REVIEW_SYSTEM).toContain(category)
+    }
+
+    expect(L1_REVIEW_SYSTEM).toContain('issues')
+    expect(L1_REVIEW_SYSTEM).toContain('title')
+    expect(L1_REVIEW_SYSTEM).toContain('description')
+    expect(L1_REVIEW_SYSTEM).toContain('suggestion')
+    expect(L1_REVIEW_SYSTEM).toContain('anchorQuote')
+    expect(L1_REVIEW_SYSTEM).toContain('300')
+    expect(L1_REVIEW_SYSTEM).toContain('null')
+    expect(L1_REVIEW_SYSTEM).toContain('confidence')
+    expect(L1_REVIEW_SYSTEM).toContain('0 到 1')
+
+    // Advisory-only, issues-only prompt copy (no praise, never blocks Canon).
+    expect(L1_REVIEW_SYSTEM).toContain('只报告问题')
+    expect(L1_REVIEW_SYSTEM).toContain('不写赞美')
+    expect(L1_REVIEW_SYSTEM).toContain('不阻断定稿')
+    expect(L1_REVIEW_SYSTEM).toContain('只输出 JSON')
+    expect(L1_REVIEW_SYSTEM).toContain('中文')
+  })
+
+  it('documents every hard and soft rubric dimension', () => {
+    for (const dimension of [
+      '一致性',
+      '因果',
+      '时间线',
+      '认知',
+      '伏笔',
+      '锚点',
+      '节奏',
+      '钩子',
+      '人物弧',
+      '对话',
+      '文风',
+      '情感',
+      '原创性',
+      'AI 味'
+    ]) {
+      expect(L1_REVIEW_RUBRIC).toContain(dimension)
+    }
+  })
+})

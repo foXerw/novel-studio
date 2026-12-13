@@ -1,4 +1,11 @@
-import { newId, nowIso, type UsageFeature } from '@novel-studio/core'
+import {
+  USAGE_FEATURES,
+  newId,
+  nowIso,
+  type UsageFeature,
+  type UsageFeatureSummary,
+  type UsageSummary
+} from '@novel-studio/core'
 import type { SqliteDatabase } from '../db/sqlite'
 
 /** One AI call's token/cost record, written to `library.db.usage_ledger`. */
@@ -127,5 +134,58 @@ export class UsageRepository {
             )
             .all(projectId)
     return rows.map(toUsageRow)
+  }
+
+  /**
+   * Token totals for one project. `byFeature` lists only features that have
+   * ledger rows, in `USAGE_FEATURES` enum order, so the review panel renders a
+   * stable, compact summary. Cached tokens are reported separately and stay out
+   * of the per-run totals (review_runs has no cached column).
+   */
+  summary(projectId: string): UsageSummary {
+    const rows = this.library
+      .prepare<
+        [string],
+        {
+          feature: UsageFeature
+          input_tokens: number
+          output_tokens: number
+          cached_tokens: number
+        }
+      >(
+        `SELECT feature,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens
+         FROM usage_ledger
+         WHERE project_id = ?
+         GROUP BY feature`
+      )
+      .all(projectId)
+
+    let inputTokens = 0
+    let outputTokens = 0
+    let cachedTokens = 0
+    const features = new Map<UsageFeature, UsageFeatureSummary>()
+    for (const row of rows) {
+      inputTokens += row.input_tokens
+      outputTokens += row.output_tokens
+      cachedTokens += row.cached_tokens
+      features.set(row.feature, {
+        feature: row.feature,
+        inputTokens: row.input_tokens,
+        outputTokens: row.output_tokens
+      })
+    }
+
+    return {
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      byFeature: USAGE_FEATURES.flatMap((feature) => {
+        const summary = features.get(feature)
+        return summary === undefined ? [] : [summary]
+      })
+    }
   }
 }

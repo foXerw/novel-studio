@@ -1,0 +1,268 @@
+import {
+  AppError,
+  L1ReviewSchema,
+  type ChapterReviewView,
+  type L1IssuePayload
+} from '@novel-studio/core'
+import {
+  L1_REVIEW_PROMPT_VERSION_ID,
+  L1_REVIEW_RUBRIC,
+  L1_REVIEW_SYSTEM,
+  buildL1ReviewPrompt
+} from '../ai/prompts'
+import { generateStructured } from '../ai/structured'
+import type { AiGenerationUsage, AiProvider } from '../ai/types'
+import type { UsageRepository } from '../ai/usage'
+import type { BlueprintRepository } from '../repositories/blueprintRepository'
+import type { ChapterRepository } from '../repositories/chapterRepository'
+import type {
+  ConsistencyRepository,
+  L1ReviewIssueInput
+} from '../repositories/consistencyRepository'
+
+/** One L1 review attempt against the chapter's current revision. */
+export interface ChapterReviewRunInput {
+  chapterId: string
+  revisionId: string
+  provider: AiProvider
+  model: string
+  signal?: AbortSignal
+  /**
+   * Called with usage for every provider call that reports it, including the
+   * repair retry, so the job can ledger every consumed call.
+   */
+  onUsage?: (usage: AiGenerationUsage) => void
+}
+
+/** Dependencies for `ChapterReviewService`. */
+export interface ChapterReviewServiceDeps {
+  projectId: string
+  chapters: ChapterRepository
+  blueprints: BlueprintRepository
+  consistency: ConsistencyRepository
+  usage: UsageRepository
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** R10 normalization: trim, collapse whitespace, lowercase. */
+function normalizeDedupBasis(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/** Dedup basis is the anchor quote when present, otherwise the title. */
+function l1DedupKey(chapterId: string, issue: L1IssuePayload): string {
+  const basis = issue.anchorQuote ?? issue.title
+  return `l1:${chapterId}:${issue.category}:${normalizeDedupBasis(basis)}`
+}
+
+/**
+ * Chapter-level (L1) advisory review over the M3/M4 repositories.
+ *
+ * L1 never mutates Canon and never blocks a commit: it reads the current
+ * revision, the approved blueprint, the prior state slice, and recent canon
+ * summaries, runs one structured model call, and persists the surviving issues
+ * as advisory `open` findings. Each run is written `running` before the
+ * provider call and completed transactionally with its accumulated tokens, so
+ * failures stay attributable and the content CAS prevents stale quotes from
+ * reaching the panel. Re-runs supersede prior open L1 issues and never
+ * re-report a finding the author already dismissed.
+ */
+export class ChapterReviewService {
+  private readonly projectId: string
+  private readonly chapters: ChapterRepository
+  private readonly blueprints: BlueprintRepository
+  private readonly consistency: ConsistencyRepository
+  private readonly usage: UsageRepository
+
+  constructor(deps: ChapterReviewServiceDeps) {
+    this.projectId = deps.projectId
+    this.chapters = deps.chapters
+    this.blueprints = deps.blueprints
+    this.consistency = deps.consistency
+    this.usage = deps.usage
+  }
+
+  async run(input: ChapterReviewRunInput): Promise<ChapterReviewView> {
+    const { chapterId, revisionId } = input
+    const chapterView = this.chapters.get(chapterId)
+    const revision = chapterView.revision
+    // R7: only the chapter's current revision may be reviewed; canon is allowed
+    // because L1 is advisory and never writes the ledger.
+    if (revision === null) {
+      throw new AppError('NOT_FOUND', '版本不存在')
+    }
+    if (revision.id !== revisionId) {
+      throw new AppError('INVALID_INPUT', '只能审阅当前版本')
+    }
+
+    const blueprint = this.blueprints.get()
+    if (blueprint === null) {
+      throw new AppError('BLUEPRINT_NOT_READY', '尚未生成故事蓝图')
+    }
+
+    const content = revision.content
+    const prompt = buildL1ReviewPrompt({
+      chapter: {
+        order: chapterView.chapter.order,
+        title: chapterView.chapter.title,
+        content
+      },
+      plan: chapterView.plan,
+      // Only approved anchors inform the review.
+      anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null),
+      entities: blueprint.entities,
+      // R12: M4 renders the full prior state slice without a review token budget.
+      stateSlice: this.consistency.stateSlice(chapterView.chapter.order, null),
+      recentSummaries: this.chapters.listRecentSummaries(3, chapterView.chapter.order),
+      rubric: L1_REVIEW_RUBRIC
+    })
+
+    let runId: string | null = null
+    let inputTokens = 0
+    let outputTokens = 0
+    try {
+      // R11: attribute every provider call to a run row created beforehand.
+      runId = this.consistency.startL1Run({
+        chapterId,
+        revisionId,
+        model: input.model,
+        promptVersionId: L1_REVIEW_PROMPT_VERSION_ID
+      })
+
+      const review = await generateStructured({
+        provider: input.provider,
+        model: input.model,
+        schema: L1ReviewSchema,
+        system: L1_REVIEW_SYSTEM,
+        prompt,
+        label: '章级审阅',
+        maxTokens: 4000,
+        signal: input.signal,
+        onUsage: (usage) => {
+          inputTokens += usage.inputTokens
+          outputTokens += usage.outputTokens
+          input.onUsage?.(usage)
+        }
+      })
+
+      // Read the dismissal history before completing: issues still open from a
+      // previous run are about to be closed as replaced and must remain
+      // reportable, while author-dismissed keys stay suppressed (R10).
+      const dismissedKeys = new Set(this.consistency.listDismissedL1Keys(chapterId))
+      const seenKeys = new Set<string>()
+      const issues: L1ReviewIssueInput[] = []
+      for (const issue of review.issues) {
+        // R14: only non-null quotes must be verbatim; null quotes are kept.
+        if (issue.anchorQuote !== null && !content.includes(issue.anchorQuote)) {
+          continue
+        }
+        const dedupKey = l1DedupKey(chapterId, issue)
+        if (seenKeys.has(dedupKey)) {
+          continue
+        }
+        seenKeys.add(dedupKey)
+        if (dismissedKeys.has(dedupKey)) {
+          continue
+        }
+        issues.push({ ...issue, dedupKey })
+      }
+
+      this.consistency.completeL1Review({
+        runId,
+        chapterId,
+        revisionId,
+        expectedContent: content,
+        issues,
+        inputTokens,
+        outputTokens
+      })
+
+      return this.getView(chapterId)
+    } catch (error) {
+      const message = errorMessage(error)
+      if (runId !== null) {
+        try {
+          this.consistency.failL1Run({
+            runId,
+            error: message,
+            inputTokens,
+            outputTokens,
+            // Cancellation keeps its own terminal status; everything else is
+            // an error. Accumulated tokens stay visible in either case.
+            ...(error instanceof AppError && error.code === 'AI_CANCELLED'
+              ? { status: 'cancelled' as const }
+              : {})
+          })
+        } catch {
+          // Preserve the original typed failure if error bookkeeping also fails.
+        }
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Combined review read model for the chapter's current revision. An explicit
+   * `revisionId` must be that current revision; a chapter without revisions
+   * yields the empty view with the project's usage summary.
+   */
+  getView(chapterId: string, revisionId?: string): ChapterReviewView {
+    const chapterView = this.chapters.get(chapterId)
+    const current = chapterView.revision
+    if (revisionId !== undefined && (current === null || current.id !== revisionId)) {
+      throw new AppError('INVALID_INPUT', '只能查看当前版本')
+    }
+
+    const usage = this.usage.summary(this.projectId)
+    if (current === null) {
+      return {
+        chapterId,
+        revisionId: null,
+        runs: [],
+        issues: [],
+        candidates: [],
+        context: null,
+        usage
+      }
+    }
+
+    return {
+      chapterId,
+      revisionId: current.id,
+      runs: this.consistency.listReviewRuns(chapterId, current.id),
+      issues: this.consistency.listReviewIssues(chapterId, current.id),
+      candidates: this.consistency.listCandidates(chapterId, current.id),
+      context: this.chapters.getContext(chapterId, current.id),
+      usage
+    }
+  }
+
+  /**
+   * Dismisses one open issue with a required reason. L0 blockers stay gated
+   * (M5 owns the exception flow); every L1 issue and every non-blocker L0
+   * finding may be dismissed. Returns the chapter's current review view.
+   */
+  dismissIssue(issueId: string, reason: string): ChapterReviewView {
+    const trimmed = reason.trim()
+    if (trimmed === '') {
+      throw new AppError('INVALID_INPUT', '驳回理由不能为空')
+    }
+
+    const issue = this.consistency.getReviewIssue(issueId)
+    if (issue === null) {
+      throw new AppError('NOT_FOUND', '问题不存在')
+    }
+    if (issue.status !== 'open') {
+      throw new AppError('INVALID_INPUT', '只能驳回未处理的问题')
+    }
+    if (issue.layer === 'L0' && issue.severity === 'blocker') {
+      throw new AppError('INVALID_INPUT', 'L0 硬冲突不能驳回，请修复或走 M5 例外流程')
+    }
+
+    this.consistency.dismissReviewIssue(issueId, trimmed)
+    return this.getView(issue.chapterId)
+  }
+}

@@ -14,7 +14,13 @@ import {
   type ExtractedForeshadow,
   type ExtractedKnowledge,
   type ExtractionCandidate,
-  type L0Issue
+  type L0Issue,
+  type L1IssuePayload,
+  type ReviewIssueLayer,
+  type ReviewIssueSeverity,
+  type ReviewIssueStatus,
+  type ReviewIssueView,
+  type ReviewRunView
 } from '@novel-studio/core'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
@@ -85,6 +91,50 @@ export interface FailAnalysisInput {
   error: string
 }
 
+/** Input for one chapter-level L1 review attempt against a current revision. */
+export interface StartL1ReviewRunInput {
+  chapterId: string
+  revisionId: string
+  model: string | null
+  promptVersionId: string | null
+}
+
+/** One deduplicated L1 finding ready to persist. */
+export interface L1ReviewIssueInput extends L1IssuePayload {
+  dedupKey: string
+}
+
+/** Atomic completion of one L1 review attempt (CAS + issue replacement). */
+export interface CompleteL1ReviewInput {
+  runId: string
+  chapterId: string
+  revisionId: string
+  /** Exact revision text the model reviewed; a mismatch aborts the write. */
+  expectedContent: string
+  issues: readonly L1ReviewIssueInput[]
+  inputTokens: number
+  outputTokens: number
+}
+
+/** Failure bookkeeping for one L1 review attempt, keeping spent tokens. */
+export interface FailL1ReviewRunInput {
+  runId: string
+  error: string
+  inputTokens: number
+  outputTokens: number
+  status?: 'error' | 'cancelled'
+}
+
+/** Routing metadata a dismissal needs before it may write. */
+export interface ReviewIssueRef {
+  issueId: string
+  chapterId: string
+  revisionId: string | null
+  layer: ReviewIssueLayer
+  severity: ReviewIssueSeverity
+  status: ReviewIssueStatus
+}
+
 interface CandidateRowBase {
   id: string
   extractionRunId: string
@@ -147,6 +197,9 @@ function emptyCounts(): CandidateCounts {
 
 /** Message stored when a project open finds analyses orphaned by a restart. */
 export const INTERRUPTED_ANALYSIS_ERROR = '应用重启，分析已中断'
+
+/** Dismissal reason for open L1 issues superseded by a newer chapter review. */
+export const L1_REPLACED_RESOLUTION_REASON = '已被新一轮章级审阅替换'
 
 /** Synchronous Drizzle transaction handle shared by the analysis write helpers. */
 type AnalysisWriteTransaction = Parameters<
@@ -555,6 +608,304 @@ export class ConsistencyRepository {
         )
         .run()
     })
+  }
+
+  /**
+   * Creates one running L1 review run before the provider call so failures and
+   * spent tokens stay attributable. Tokens start at zero and are filled in by
+   * `completeL1Review`/`failL1Run`.
+   */
+  startL1Run(input: StartL1ReviewRunInput): string {
+    const id = newId()
+    const now = nowIso()
+    this.db
+      .insert(reviewRuns)
+      .values({
+        id,
+        scope: 'chapter',
+        targetId: input.chapterId,
+        revisionId: input.revisionId,
+        layer: 'L1',
+        preset: null,
+        status: 'running',
+        model: input.model,
+        promptVersionId: input.promptVersionId,
+        inputTokens: 0,
+        outputTokens: 0,
+        costEstimate: null,
+        startedAt: now,
+        finishedAt: null,
+        error: null,
+        createdAt: now
+      })
+      .run()
+    return id
+  }
+
+  /**
+   * Applies one successful L1 review in a single transaction. The revision text
+   * must still equal what the model reviewed (the CAS that stops a late review
+   * from quoting a superseded body); on mismatch nothing is inserted or closed.
+   * Prior open L1 issues for the same chapter+revision are dismissed as
+   * replaced, the new issues are inserted open, and the run is completed with
+   * the accumulated tokens.
+   */
+  completeL1Review(input: CompleteL1ReviewInput): void {
+    const now = nowIso()
+    this.db.transaction((tx) => {
+      const revision = tx
+        .select({ contentText: chapterRevisions.contentText })
+        .from(chapterRevisions)
+        .where(
+          and(
+            eq(chapterRevisions.id, input.revisionId),
+            eq(chapterRevisions.chapterId, input.chapterId)
+          )
+        )
+        .get()
+      if (revision === undefined) {
+        throw new AppError('NOT_FOUND', '版本不存在')
+      }
+      if (revision.contentText !== input.expectedContent) {
+        throw new AppError('INVALID_INPUT', '正文已修改，请重新运行章级审阅')
+      }
+
+      const run = tx
+        .select({
+          targetId: reviewRuns.targetId,
+          revisionId: reviewRuns.revisionId,
+          layer: reviewRuns.layer,
+          status: reviewRuns.status
+        })
+        .from(reviewRuns)
+        .where(eq(reviewRuns.id, input.runId))
+        .get()
+      if (
+        run === undefined ||
+        run.layer !== 'L1' ||
+        run.targetId !== input.chapterId ||
+        run.revisionId !== input.revisionId ||
+        run.status !== 'running'
+      ) {
+        throw new AppError('INVALID_INPUT', '审阅任务状态已变化，请重新运行章级审阅')
+      }
+
+      const priorRunIds = tx
+        .select({ id: reviewRuns.id })
+        .from(reviewRuns)
+        .where(
+          and(
+            eq(reviewRuns.layer, 'L1'),
+            eq(reviewRuns.targetId, input.chapterId),
+            eq(reviewRuns.revisionId, input.revisionId)
+          )
+        )
+        .all()
+        .map((row) => row.id)
+      if (priorRunIds.length > 0) {
+        tx.update(reviewIssues)
+          .set({
+            status: 'dismissed',
+            resolutionReason: L1_REPLACED_RESOLUTION_REASON,
+            updatedAt: now
+          })
+          .where(
+            and(inArray(reviewIssues.runId, priorRunIds), eq(reviewIssues.status, 'open'))
+          )
+          .run()
+      }
+
+      if (input.issues.length > 0) {
+        tx.insert(reviewIssues)
+          .values(
+            input.issues.map((issue) => ({
+              id: newId(),
+              runId: input.runId,
+              severity: issue.severity,
+              category: issue.category,
+              title: issue.title,
+              description: issue.description,
+              suggestion: issue.suggestion,
+              anchorQuote: issue.anchorQuote,
+              status: 'open' as const,
+              resolutionReason: null,
+              dedupKey: issue.dedupKey,
+              targetType: null,
+              targetId: null,
+              createdAt: now,
+              updatedAt: now
+            }))
+          )
+          .run()
+      }
+
+      tx.update(reviewRuns)
+        .set({
+          status: 'done',
+          inputTokens: input.inputTokens,
+          outputTokens: input.outputTokens,
+          finishedAt: now,
+          error: null
+        })
+        .where(and(eq(reviewRuns.id, input.runId), eq(reviewRuns.status, 'running')))
+        .run()
+    })
+  }
+
+  /**
+   * Marks an L1 run failed (or cancelled) while keeping the tokens already spent
+   * across every provider call, including repair retries.
+   */
+  failL1Run(input: FailL1ReviewRunInput): void {
+    this.db
+      .update(reviewRuns)
+      .set({
+        status: input.status ?? 'error',
+        error: input.error,
+        inputTokens: input.inputTokens,
+        outputTokens: input.outputTokens,
+        finishedAt: nowIso()
+      })
+      .where(and(eq(reviewRuns.id, input.runId), eq(reviewRuns.status, 'running')))
+      .run()
+  }
+
+  /** L0 and L1 runs for one chapter revision, newest first. */
+  listReviewRuns(chapterId: string, revisionId: string): ReviewRunView[] {
+    return this.db
+      .select({
+        id: reviewRuns.id,
+        layer: reviewRuns.layer,
+        status: reviewRuns.status,
+        model: reviewRuns.model,
+        promptVersionId: reviewRuns.promptVersionId,
+        inputTokens: reviewRuns.inputTokens,
+        outputTokens: reviewRuns.outputTokens,
+        createdAt: reviewRuns.createdAt,
+        finishedAt: reviewRuns.finishedAt
+      })
+      .from(reviewRuns)
+      .where(
+        and(
+          eq(reviewRuns.targetId, chapterId),
+          eq(reviewRuns.revisionId, revisionId),
+          inArray(reviewRuns.layer, ['L0', 'L1'])
+        )
+      )
+      .orderBy(desc(reviewRuns.createdAt), sql`review_runs.rowid desc`)
+      .all()
+  }
+
+  /**
+   * Every persisted L0/L1 issue for one chapter revision, all statuses: open
+   * findings first, then severity blocker→info, then insertion order.
+   */
+  listReviewIssues(chapterId: string, revisionId: string): ReviewIssueView[] {
+    return this.db
+      .select({
+        id: reviewIssues.id,
+        runId: reviewIssues.runId,
+        layer: reviewRuns.layer,
+        severity: reviewIssues.severity,
+        category: reviewIssues.category,
+        title: reviewIssues.title,
+        description: reviewIssues.description,
+        suggestion: reviewIssues.suggestion,
+        anchorQuote: reviewIssues.anchorQuote,
+        status: reviewIssues.status,
+        dedupKey: reviewIssues.dedupKey,
+        resolutionReason: reviewIssues.resolutionReason,
+        createdAt: reviewIssues.createdAt
+      })
+      .from(reviewIssues)
+      .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+      .where(
+        and(
+          eq(reviewRuns.targetId, chapterId),
+          eq(reviewRuns.revisionId, revisionId),
+          inArray(reviewRuns.layer, ['L0', 'L1'])
+        )
+      )
+      .orderBy(
+        sql`CASE ${reviewIssues.status} WHEN 'open' THEN 0 ELSE 1 END`,
+        sql`CASE ${reviewIssues.severity} WHEN 'blocker' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`,
+        sql`review_issues.rowid asc`
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        runId: row.runId,
+        layer: row.layer as ReviewIssueLayer,
+        severity: row.severity,
+        category: row.category,
+        title: row.title,
+        description: row.description ?? '',
+        suggestion: row.suggestion ?? '',
+        anchorQuote: row.anchorQuote,
+        status: row.status,
+        dedupKey: row.dedupKey ?? '',
+        resolutionReason: row.resolutionReason,
+        createdAt: row.createdAt
+      }))
+  }
+
+  /** Chapter/revision/layer/severity/status routing for one issue, or null. */
+  getReviewIssue(issueId: string): ReviewIssueRef | null {
+    const row = this.db
+      .select({
+        id: reviewIssues.id,
+        chapterId: reviewRuns.targetId,
+        revisionId: reviewRuns.revisionId,
+        layer: reviewRuns.layer,
+        severity: reviewIssues.severity,
+        status: reviewIssues.status
+      })
+      .from(reviewIssues)
+      .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+      .where(eq(reviewIssues.id, issueId))
+      .get()
+    if (row === undefined) {
+      return null
+    }
+    return {
+      issueId: row.id,
+      chapterId: row.chapterId,
+      revisionId: row.revisionId,
+      layer: row.layer as ReviewIssueLayer,
+      severity: row.severity,
+      status: row.status
+    }
+  }
+
+  /** Persists one dismissal; the service owns the open/blocker policy checks. */
+  dismissReviewIssue(issueId: string, reason: string): void {
+    this.db
+      .update(reviewIssues)
+      .set({ status: 'dismissed', resolutionReason: reason, updatedAt: nowIso() })
+      .where(eq(reviewIssues.id, issueId))
+      .run()
+  }
+
+  /**
+   * Dedup keys of every dismissed L1 issue for one chapter, across all
+   * revisions. New runs skip these keys so a rejected finding is not re-created.
+   */
+  listDismissedL1Keys(chapterId: string): string[] {
+    return this.db
+      .select({ dedupKey: reviewIssues.dedupKey })
+      .from(reviewIssues)
+      .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+      .where(
+        and(
+          eq(reviewRuns.layer, 'L1'),
+          eq(reviewRuns.targetId, chapterId),
+          eq(reviewIssues.status, 'dismissed')
+        )
+      )
+      .orderBy(sql`review_issues.rowid asc`)
+      .all()
+      .map((row) => row.dedupKey)
+      .filter((key): key is string => key !== null)
   }
 
   /** Open blocker L0 issues for one revision, in insertion order. */

@@ -69,4 +69,53 @@ describe('UsageRepository', () => {
     expect(usage.list('project-1')).toEqual([second])
     expect(usage.list('project-2')).toEqual([])
   })
+
+  it('sums project totals and lists only populated features in enum order', () => {
+    // Recorded out of enum order to prove the summary reorders deterministically.
+    usage.record({
+      projectId: 'project-1',
+      feature: 'review_l1',
+      inputTokens: 10,
+      outputTokens: 20,
+      cachedTokens: 1
+    })
+    usage.record({
+      projectId: 'project-1',
+      feature: 'generation',
+      inputTokens: 3,
+      outputTokens: 4
+    })
+    usage.record({
+      projectId: 'project-1',
+      feature: 'review_l1',
+      inputTokens: 5,
+      outputTokens: 6,
+      cachedTokens: 2
+    })
+    usage.record({
+      projectId: null,
+      feature: 'extraction',
+      inputTokens: 100,
+      outputTokens: 200,
+      cachedTokens: 50
+    })
+
+    expect(usage.summary('project-1')).toEqual({
+      inputTokens: 18,
+      outputTokens: 30,
+      cachedTokens: 3,
+      byFeature: [
+        { feature: 'generation', inputTokens: 3, outputTokens: 4 },
+        { feature: 'review_l1', inputTokens: 15, outputTokens: 26 }
+      ]
+    })
+
+    // Another project's rows and unattributed rows are excluded entirely.
+    expect(usage.summary('missing-project')).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      byFeature: []
+    })
+  })
 })
