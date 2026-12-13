@@ -308,6 +308,19 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
         : 'AI 任务失败，请重试。'
       : null
 
+  /**
+   * Selection changes dismiss any leftover terminal job banner. Live jobs keep
+   * the chapter list disabled, and done/cancelled jobs are already cleared.
+   */
+  function selectChapter(nextId: string): void {
+    if (nextId === selectedId) return
+    setSelectedId(nextId)
+    setJobId(null)
+    setGenerationChapterId(null)
+    setStartError(null)
+    setCancelError(null)
+  }
+
   async function startGeneration() {
     if (selectedChapter === null || starting || restarting || cancelling) return
     if (selectedChapter.status === 'canon') return
@@ -317,6 +330,9 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
     setStarting(true)
     setStartError(null)
     setCancelError(null)
+    // Drop a previous terminal job so its banner cannot mask this start error.
+    setJobId(null)
+    setGenerationChapterId(null)
     handledJobRef.current = null
 
     try {
@@ -475,7 +491,7 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
                           className={isSelected ? 'studio-chapter active' : 'studio-chapter'}
                           aria-current={isSelected ? 'true' : undefined}
                           disabled={jobRunning || starting || restarting || cancelling}
-                          onClick={() => setSelectedId(chapter.id)}
+                          onClick={() => selectChapter(chapter.id)}
                         >
                           <span className="studio-chapter-title">{chapter.title}</span>
                           <span className="studio-chapter-meta">

@@ -460,6 +460,28 @@ describe('StudioPage', () => {
     expect(cancel).not.toHaveBeenCalled()
   })
 
+  it('clears a terminal job error when the selection changes and shows a fresh start error', async () => {
+    const generate = vi
+      .fn<UiApi['chapters']['generate']>()
+      .mockResolvedValueOnce(makeJob({ id: 'job-1', type: 'generation' }))
+      .mockRejectedValueOnce(new UiError('INTERNAL', '生成服务不可用'))
+    const jobsGet = vi.fn(async () =>
+      makeJob({ id: 'job-1', type: 'generation', status: 'error', error: 'AI 服务额度不足' })
+    )
+    renderStudio({ chapters: plannedChapters(), generate, jobsGet })
+
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    expect(await screen.findByText('AI 服务额度不足')).toBeInTheDocument()
+
+    // The old chapter's banner must not follow the selection.
+    fireEvent.click(screen.getByRole('button', { name: /第二章 反目/ }))
+    await waitFor(() => expect(screen.queryByText('AI 服务额度不足')).not.toBeInTheDocument())
+
+    // A failed start for the new chapter is visible instead of masked by it.
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    expect(await screen.findByText(/生成服务不可用/)).toBeInTheDocument()
+  })
+
   it('cancels the old job before restarting after a poll failure', async () => {
     const generate = vi
       .fn<UiApi['chapters']['generate']>()
