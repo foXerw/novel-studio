@@ -1,11 +1,19 @@
-import { countCharacters, type ChapterView } from '@novel-studio/core'
+import {
+  countCharacters,
+  type AnalysisStatus,
+  type ChapterAnalysisView,
+  type ChapterView,
+  type L0Issue
+} from '@novel-studio/core'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
+  makeChapterAnalysisView,
   makeChapterDetail,
   makeChapterRevision,
   makeChapterView,
+  makeJob,
   mockApi
 } from '../test/mockApi'
 import { ChapterPage } from './ChapterPage'
@@ -20,7 +28,34 @@ const PLAN = {
   beats: ['影子开口', '铜铃示警']
 }
 
-function draftView(content: string = DRAFT_CONTENT): ChapterView {
+const BLOCKER_ISSUE: L0Issue = {
+  severity: 'blocker',
+  category: 'timeline',
+  title: '死亡时间冲突',
+  description: '林昼在死亡之后仍然行动。',
+  suggestion: '调整事件顺序。',
+  anchorQuote: '林昼推门而入。',
+  dedupKey: 'l0:timeline:dead-actor',
+  targetType: 'event',
+  targetId: 'event-1'
+}
+
+const FORESHADOW_ISSUE: L0Issue = {
+  severity: 'medium',
+  category: 'foreshadow',
+  title: '伏笔逾期',
+  description: '铜铃伏笔超过应回收章节。',
+  suggestion: '补充回收场景。',
+  anchorQuote: null,
+  dedupKey: 'l0:foreshadow:overdue',
+  targetType: 'foreshadow',
+  targetId: null
+}
+
+function draftView(
+  content: string = DRAFT_CONTENT,
+  analysisStatus: AnalysisStatus = 'ready'
+): ChapterView {
   return makeChapterView({
     chapter: makeChapterDetail({
       id: 'chapter-1',
@@ -34,7 +69,8 @@ function draftView(content: string = DRAFT_CONTENT): ChapterView {
       chapterId: 'chapter-1',
       content,
       status: 'draft',
-      wordCount: countCharacters(content)
+      wordCount: countCharacters(content),
+      analysisStatus
     }),
     summary: '林昼遇见旧友，铜铃示警。'
   })
@@ -54,9 +90,23 @@ function canonView(): ChapterView {
       id: 'rev-1',
       chapterId: 'chapter-1',
       content: CANON_CONTENT,
-      status: 'canon'
+      status: 'canon',
+      analysisStatus: 'ready'
     }),
     summary: '林昼遇见旧友，铜铃示警。'
+  })
+}
+
+/** A complete analysis view, ready with no issues unless overridden. */
+function readyAnalysis(overrides: Partial<ChapterAnalysisView> = {}): ChapterAnalysisView {
+  return makeChapterAnalysisView({
+    chapterId: 'chapter-1',
+    revisionId: 'rev-1',
+    status: 'ready',
+    candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 },
+    issues: [],
+    chapterTime: null,
+    ...overrides
   })
 }
 
@@ -66,24 +116,42 @@ interface RenderEditorOptions {
   get?: UiApi['chapters']['get']
   updateDraft?: UiApi['chapters']['updateDraft']
   commit?: UiApi['chapters']['commit']
+  analysis?: UiApi['chapters']['analysis']
+  analyze?: UiApi['chapters']['analyze']
+  jobsGet?: UiApi['jobs']['get']
+  jobsCancel?: UiApi['jobs']['cancel']
 }
 
 function renderEditor(options: RenderEditorOptions = {}) {
-  const get =
-    options.get ??
-    (async () => options.view ?? (options.canon === true ? canonView() : draftView()))
+  const view = options.view ?? (options.canon === true ? canonView() : draftView())
+  const get = options.get ?? (async () => view)
+  const defaultAnalysis =
+    view.revision === null ? null : readyAnalysis({ revisionId: view.revision.id })
+  const analysis = vi.fn<UiApi['chapters']['analysis']>(
+    options.analysis ?? (async () => defaultAnalysis)
+  )
   const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>(
-    options.updateDraft ?? (async (input) => draftView(input.content))
+    options.updateDraft ?? (async (input) => draftView(input.content, 'stale'))
   )
   const commit = vi.fn<UiApi['chapters']['commit']>(
     options.commit ?? (async () => canonView())
   )
-  const api = mockApi({ chapters: { get, updateDraft, commit } })
+  const analyze = vi.fn<UiApi['chapters']['analyze']>(
+    options.analyze ??
+      (async () => makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' }))
+  )
+  const api = mockApi({
+    chapters: { get, updateDraft, commit, analysis, analyze },
+    jobs: {
+      ...(options.jobsGet !== undefined ? { get: options.jobsGet } : {}),
+      ...(options.jobsCancel !== undefined ? { cancel: options.jobsCancel } : {})
+    }
+  })
   const onBack = vi.fn()
 
   render(<ChapterPage api={api} chapterId="chapter-1" onBack={onBack} />)
 
-  return { api, get, updateDraft, commit, onBack }
+  return { api, get, updateDraft, commit, analysis, analyze, onBack }
 }
 
 describe('ChapterPage', () => {
@@ -110,6 +178,7 @@ describe('ChapterPage', () => {
   it('flushes unsaved content before commit and then renders canon read-only', async () => {
     const { updateDraft, commit } = renderEditor()
 
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
     fireEvent.change(await screen.findByLabelText('正文'), {
       target: { value: '定稿正文。' }
     })
@@ -192,6 +261,7 @@ describe('ChapterPage', () => {
   it('disables commit for an empty body and re-enables it after typing', async () => {
     renderEditor({ view: draftView('  \n ') })
 
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
     const textarea = await screen.findByLabelText('正文')
     const commitButton = screen.getByRole('button', { name: '定稿' })
     expect(commitButton).toBeDisabled()
@@ -337,6 +407,7 @@ describe('ChapterPage', () => {
     })
     renderEditor({ commit })
 
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
     fireEvent.change(await screen.findByLabelText('正文'), {
       target: { value: '待定稿正文。' }
     })
@@ -344,6 +415,352 @@ describe('ChapterPage', () => {
 
     expect(await screen.findByText('数据库写入失败')).toBeInTheDocument()
     expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
+    // The pre-commit flush marked the local analysis stale, so the gate stays
+    // closed until the author re-analyzes the new body.
+    expect(screen.getByText('已过期')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+  })
+
+  it('renders analysis status, candidate counts, story time, and L0 issue details', async () => {
+    const analysis = readyAnalysis({
+      candidates: { total: 4, pending: 2, accepted: 1, rejected: 1 },
+      chapterTime: { label: '第一夜', startTick: 10, endTick: 20 },
+      issues: [BLOCKER_ISSUE, FORESHADOW_ISSUE]
+    })
+    renderEditor({ analysis: async () => analysis })
+
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    expect(screen.getByText('待确认 2')).toBeInTheDocument()
+    expect(screen.getByText('已接受 1')).toBeInTheDocument()
+    expect(screen.getByText('已拒绝 1')).toBeInTheDocument()
+    expect(screen.getByText('第一夜')).toBeInTheDocument()
+    expect(screen.getByText('L0 问题 2')).toBeInTheDocument()
+    expect(screen.getByText('硬冲突')).toBeInTheDocument()
+    expect(screen.getByText('阻断定稿')).toBeInTheDocument()
+    expect(screen.getByText('时间线')).toBeInTheDocument()
+    expect(screen.getByText('死亡时间冲突')).toBeInTheDocument()
+    expect(screen.getByText('调整事件顺序。')).toBeInTheDocument()
+    expect(screen.getByText('林昼推门而入。')).toBeInTheDocument()
+    expect(screen.getByText('伏笔')).toBeInTheDocument()
+    expect(screen.getByText('伏笔逾期')).toBeInTheDocument()
+    expect(screen.getByText('补充回收场景。')).toBeInTheDocument()
+  })
+
+  it('collapses and expands the analysis panel', async () => {
+    renderEditor()
+
+    expect(await screen.findByText('L0 问题 0')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+
+    expect(screen.queryByText('L0 问题 0')).not.toBeInTheDocument()
+    expect(screen.getByText('就绪')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '展开' }))
+    expect(await screen.findByText('L0 问题 0')).toBeInTheDocument()
+  })
+
+  it('enables commit when analysis is ready with no blockers and a summary exists', async () => {
+    renderEditor()
+
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '定稿' })).toBeEnabled()
+    expect(screen.queryByText('定稿已禁用')).not.toBeInTheDocument()
+  })
+
+  it('shows 未分析 and disables commit when no analysis exists', async () => {
+    renderEditor({ view: draftView(DRAFT_CONTENT, 'none'), analysis: async () => null })
+
+    expect(await screen.findByText('未分析')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    expect(screen.getByText('本章尚未分析，无法定稿。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重新分析' })).toBeInTheDocument()
+  })
+
+  it.each<[AnalysisStatus, string, string]>([
+    ['none', '未分析', '本章尚未分析，无法定稿。'],
+    ['running', '分析中', '本章正在分析，完成后才能定稿。'],
+    ['stale', '已过期', '正文已修改，分析已过期；请重新分析后再定稿。'],
+    ['error', '失败', '本章分析失败，请重新分析后再定稿。']
+  ])(
+    'disables commit and shows the reason for %s analysis',
+    async (status, label, reason) => {
+      renderEditor({
+        view: draftView(DRAFT_CONTENT, status),
+        analysis: async () => readyAnalysis({ status })
+      })
+
+      expect(await screen.findByText(label)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+      expect(screen.getByText('定稿已禁用')).toBeInTheDocument()
+      expect(screen.getByText(reason)).toBeInTheDocument()
+      if (status !== 'running') {
+        expect(screen.getByRole('button', { name: '重新分析' })).toBeInTheDocument()
+      } else {
+        expect(screen.queryByRole('button', { name: '重新分析' })).not.toBeInTheDocument()
+      }
+    }
+  )
+
+  it('blocks commit when a ready analysis has an L0 blocker', async () => {
+    renderEditor({ analysis: async () => readyAnalysis({ issues: [BLOCKER_ISSUE] }) })
+
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    expect(screen.getByText('存在 1 个硬冲突，解决后才能定稿。')).toBeInTheDocument()
+    expect(screen.getByText('阻断定稿')).toBeInTheDocument()
+  })
+
+  it('disables commit when the chapter has no summary', async () => {
+    const view: ChapterView = { ...draftView(), summary: null }
+    renderEditor({ view })
+
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    expect(screen.getByText('本章还没有摘要，无法定稿。')).toBeInTheDocument()
+  })
+
+  it('keeps the draft editable and autosaving when analysis cannot be loaded', async () => {
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockRejectedValueOnce(new UiError('INTERNAL', '分析服务不可用'))
+      .mockResolvedValueOnce(readyAnalysis())
+    const { updateDraft } = renderEditor({ analysis })
+
+    const textarea = await screen.findByLabelText('正文')
+    expect(await screen.findByText('分析读取失败')).toBeInTheDocument()
+    expect(screen.getByText('分析服务不可用')).toBeInTheDocument()
+    expect(screen.getByText('分析状态读取失败，重试后才能定稿。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    expect(textarea).not.toHaveAttribute('readonly')
+
+    fireEvent.click(screen.getByRole('button', { name: '重试读取' }))
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeEnabled()
+
+    fireEvent.change(textarea, { target: { value: '分析恢复后继续写。' } })
+    await waitFor(
+      () =>
+        expect(updateDraft).toHaveBeenCalledWith({
+          chapterId: 'chapter-1',
+          revisionId: 'rev-1',
+          content: '分析恢复后继续写。'
+        }),
+      { timeout: 1500 }
+    )
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
+  })
+
+  it('marks analysis stale after autosave and offers reanalysis', async () => {
+    const { updateDraft } = renderEditor()
+
+    const textarea = await screen.findByLabelText('正文')
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+
+    fireEvent.change(textarea, { target: { value: '改写后的正文。' } })
+    await waitFor(() => expect(updateDraft).toHaveBeenCalled(), { timeout: 1500 })
+
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    expect(screen.getByText('正文已修改，分析已过期；请重新分析后再定稿。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重新分析' })).toBeInTheDocument()
+  })
+
+  it('reanalyzes the draft, polls the job, and reloads analysis and chapter', async () => {
+    const stale = readyAnalysis({
+      status: 'stale',
+      candidates: { total: 1, pending: 1, accepted: 0, rejected: 0 }
+    })
+    const fresh = readyAnalysis({
+      status: 'ready',
+      candidates: { total: 2, pending: 0, accepted: 2, rejected: 0 }
+    })
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce(fresh)
+    const get = vi
+      .fn<UiApi['chapters']['get']>()
+      .mockResolvedValueOnce(draftView(DRAFT_CONTENT, 'stale'))
+      .mockResolvedValueOnce(draftView(DRAFT_CONTENT, 'ready'))
+    const jobsGet = vi
+      .fn<UiApi['jobs']['get']>()
+      .mockResolvedValueOnce(
+        makeJob({ id: 'job-analysis', type: 'extraction', status: 'running', progress: 0.5 })
+      )
+      .mockResolvedValueOnce(
+        makeJob({
+          id: 'job-analysis',
+          type: 'extraction',
+          status: 'done',
+          progress: 1,
+          outputJson: JSON.stringify({ chapterId: 'chapter-1', revisionId: 'rev-1' })
+        })
+      )
+    const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
+    )
+
+    renderEditor({ get, analysis, analyze, jobsGet })
+
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
+
+    await waitFor(() =>
+      expect(analyze).toHaveBeenCalledWith({ chapterId: 'chapter-1', revisionId: 'rev-1' })
+    )
+    expect(await screen.findByText('分析中')).toBeInTheDocument()
+    expect(await screen.findByText('就绪', {}, { timeout: 2500 })).toBeInTheDocument()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(analysis).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('待确认 0')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeEnabled()
+  })
+
+  it('flushes unsaved content before starting a reanalysis', async () => {
+    const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>(async (input) =>
+      draftView(input.content, 'stale')
+    )
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ status: 'stale' }))
+      .mockResolvedValue(readyAnalysis())
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'done' })
+    )
+    const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
+    )
+
+    renderEditor({
+      view: draftView(DRAFT_CONTENT, 'stale'),
+      updateDraft,
+      analysis,
+      analyze,
+      jobsGet
+    })
+
+    const textarea = await screen.findByLabelText('正文')
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+
+    fireEvent.change(textarea, { target: { value: '重新分析前的新正文。' } })
+    expect(screen.getByText('未保存')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
+
+    await waitFor(() =>
+      expect(updateDraft).toHaveBeenCalledWith({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-1',
+        content: '重新分析前的新正文。'
+      })
+    )
+    await waitFor(() =>
+      expect(analyze).toHaveBeenCalledWith({ chapterId: 'chapter-1', revisionId: 'rev-1' })
+    )
+    expect(updateDraft.mock.invocationCallOrder[0]).toBeLessThan(
+      analyze.mock.invocationCallOrder[0]!
+    )
+    expect(await screen.findByText('就绪', {}, { timeout: 2500 })).toBeInTheDocument()
+  })
+
+  it('does not start a reanalysis when the pre-analysis flush fails', async () => {
+    const updateDraft = vi.fn<UiApi['chapters']['updateDraft']>(async () => {
+      throw new UiError('INTERNAL', '数据库写入失败')
+    })
+    const analysis = vi.fn<UiApi['chapters']['analysis']>(async () =>
+      readyAnalysis({ status: 'stale' })
+    )
+    const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
+    )
+
+    renderEditor({
+      view: draftView(DRAFT_CONTENT, 'stale'),
+      updateDraft,
+      analysis,
+      analyze
+    })
+
+    const textarea = await screen.findByLabelText('正文')
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+
+    fireEvent.change(textarea, { target: { value: '无法保存的改动。' } })
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
+
+    expect(await screen.findByText('数据库写入失败')).toBeInTheDocument()
+    expect(screen.getByText('保存失败')).toBeInTheDocument()
+    expect(analyze).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
+    expect(screen.getByRole('button', { name: '重新分析' })).toBeEnabled()
+  })
+
+  it('shows an analysis job failure and allows retrying', async () => {
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ status: 'stale' }))
+      .mockResolvedValueOnce(readyAnalysis({ status: 'error' }))
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({
+        id: 'job-analysis',
+        type: 'extraction',
+        status: 'error',
+        error: '模型超时'
+      })
+    )
+    const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
+    )
+
+    renderEditor({
+      view: draftView(DRAFT_CONTENT, 'stale'),
+      analysis,
+      analyze,
+      jobsGet
+    })
+
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
+
+    expect(await screen.findByText('重新分析失败')).toBeInTheDocument()
+    expect(screen.getByText('模型超时')).toBeInTheDocument()
+    expect(await screen.findByText('失败')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重新分析' })).toBeEnabled()
+  })
+
+  it('cancels a running analysis job safely and allows retrying', async () => {
+    const analysis = vi.fn<UiApi['chapters']['analysis']>(async () =>
+      readyAnalysis({ status: 'stale' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'running', progress: 0.4 })
+    )
+    const jobsCancel = vi.fn<UiApi['jobs']['cancel']>(async ({ jobId }) =>
+      makeJob({ id: jobId, type: 'extraction', status: 'cancelled' })
+    )
+    const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
+    )
+
+    renderEditor({
+      view: draftView(DRAFT_CONTENT, 'stale'),
+      analysis,
+      analyze,
+      jobsGet,
+      jobsCancel
+    })
+
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
+    expect(await screen.findByText('分析中')).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: '取消分析' }))
+
+    await waitFor(() =>
+      expect(jobsCancel).toHaveBeenCalledWith({ jobId: 'job-analysis' })
+    )
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    expect(screen.queryByText('分析中')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重新分析' })).toBeEnabled()
+    expect(analyze).toHaveBeenCalledTimes(1)
   })
 })

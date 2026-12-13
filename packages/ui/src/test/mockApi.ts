@@ -419,12 +419,31 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
 
   const chaptersApi: UiApi['chapters'] = {
     list: chapters.list ?? (async () => []),
-    get: chapters.get ?? (async () => makeChapterView()),
+    // Defaults stay mutually consistent: this chapter has revision `rev-1`,
+    // matching the default analysis view, so tests can exercise real paths.
+    get:
+      chapters.get ??
+      (async () =>
+        makeChapterView({
+          chapter: makeChapterDetail({ status: 'drafting' }),
+          revision: makeChapterRevision({ id: 'rev-1', analysisStatus: 'none' })
+        })),
     previewContext: chapters.previewContext ?? (async () => makeChapterContextPreview()),
     generate:
       chapters.generate ??
       (async () => makeJob({ id: 'job-chapter', type: 'generation' })),
-    updateDraft: chapters.updateDraft ?? (async () => makeChapterView()),
+    updateDraft:
+      chapters.updateDraft ??
+      (async (input) =>
+        makeChapterView({
+          chapter: makeChapterDetail({ status: 'drafting' }),
+          revision: makeChapterRevision({
+            id: input.revisionId,
+            content: input.content,
+            status: 'draft',
+            analysisStatus: 'stale'
+          })
+        })),
     commit:
       chapters.commit ?? (async () => makeChapterView({ chapter: { status: 'canon' } })),
     analysis: chapters.analysis ?? (async () => makeChapterAnalysisView()),

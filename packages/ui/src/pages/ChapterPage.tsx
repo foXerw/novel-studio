@@ -1,11 +1,20 @@
-import { countCharacters, type ChapterStatus, type ChapterView } from '@novel-studio/core'
+import {
+  countCharacters,
+  type ChapterAnalysisView,
+  type ChapterStatus,
+  type ChapterView,
+  type JobStatus
+} from '@novel-studio/core'
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react'
 import { AppShell } from '../components/AppShell'
 import { Badge, type BadgeTone } from '../components/Badge'
 import { Button } from '../components/Button'
+import { ChapterAnalysisPanel } from '../components/ChapterAnalysisPanel'
 import { EmptyState } from '../components/EmptyState'
+import { GenerationProgress } from '../components/GenerationProgress'
 import { Statusbar } from '../components/Statusbar'
 import { Topbar } from '../components/Topbar'
+import { useJob } from '../hooks/useJob'
 import { UiError, type UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
 import { formatWordCount } from '../lib/format'
@@ -20,6 +29,16 @@ type ChapterLoadState =
   | { status: 'loading' }
   | { status: 'error'; message: string }
   | { status: 'ready'; view: ChapterView }
+
+/** Analysis is loaded next to the chapter view; a read failure never blocks editing. */
+type AnalysisLoadState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; analysis: ChapterAnalysisView | null }
+
+type AnalysisTarget = { chapterId: string; revisionId: string }
+
+const LIVE_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
 
 /**
  * Visible autosave status. `未保存` marks content that differs from the last
@@ -88,6 +107,15 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const [committing, setCommitting] = useState(false)
   const [navigating, setNavigating] = useState(false)
   const [actionError, setActionError] = useState<EditorError | null>(null)
+  const [analysisState, setAnalysisState] = useState<AnalysisLoadState>({
+    status: 'loading'
+  })
+  const [analysisAttempt, setAnalysisAttempt] = useState(0)
+  const [analysisJobId, setAnalysisJobId] = useState<string | null>(null)
+  const [startingAnalysis, setStartingAnalysis] = useState(false)
+  const [cancellingAnalysis, setCancellingAnalysis] = useState(false)
+  const [analysisActionError, setAnalysisActionError] = useState<EditorError | null>(null)
+  const [analysisJobError, setAnalysisJobError] = useState<string | null>(null)
 
   const contentId = useId()
   const planHeadingId = useId()
@@ -104,6 +132,14 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const contentRef = useRef('')
   const lastSavedContentRef = useRef('')
   const viewRef = useRef<ChapterView | null>(null)
+  const analysisTargetRef = useRef<AnalysisTarget | null>(null)
+  const handledAnalysisJobRef = useRef<string | null>(null)
+
+  const {
+    job: analysisJob,
+    error: analysisPollError,
+    refresh: refreshAnalysisJob
+  } = useJob(analysisJobId, api)
 
   activeChapterRef.current = chapterId
 
@@ -112,6 +148,44 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       clearTimeout(timerRef.current)
       timerRef.current = null
     }
+  }
+
+  /**
+   * A slow analysis response can land after an autosave already marked the
+   * same revision stale. The chapter view is the newer write, so its revision
+   * status wins; a response for another chapter/revision is left untouched.
+   */
+  function reconcileAnalysisStatus(
+    analysis: ChapterAnalysisView | null
+  ): ChapterAnalysisView | null {
+    if (analysis === null) return null
+    const view = viewRef.current
+    if (view === null || view.chapter.id !== chapterId) return analysis
+    const revision = view.revision
+    if (revision === null || revision.id !== analysis.revisionId) return analysis
+    if (revision.analysisStatus === analysis.status) return analysis
+    return { ...analysis, status: revision.analysisStatus }
+  }
+
+  /**
+   * The chapter view's revision status is authoritative: an autosave response
+   * says `stale` even before the analysis view is fetched again. Only the same
+   * revision is patched; a new revision keeps the full analysis state until a
+   * re-analysis reloads it.
+   */
+  function applyRevisionAnalysisStatus(next: ChapterView) {
+    setAnalysisState((current) => {
+      if (current.status !== 'ready' || current.analysis === null) return current
+      const nextRevision = next.revision
+      if (nextRevision === null || nextRevision.id !== current.analysis.revisionId) {
+        return current
+      }
+      if (nextRevision.analysisStatus === current.analysis.status) return current
+      return {
+        status: 'ready',
+        analysis: { ...current.analysis, status: nextRevision.analysisStatus }
+      }
+    })
   }
 
   function applyLoadedView(next: ChapterView, keepFrozen: boolean, keepSaveState: boolean) {
@@ -129,6 +203,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     setFrozen(keepFrozen || next.chapter.status === 'canon')
     committedRef.current = keepFrozen || next.chapter.status === 'canon'
     if (!keepSaveState) setSaveState('未修改')
+    applyRevisionAnalysisStatus(next)
   }
 
   useEffect(() => {
@@ -151,6 +226,13 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     committedRef.current = false
     commitInFlightRef.current = false
     lastSavedContentRef.current = ''
+    setAnalysisJobId(null)
+    setStartingAnalysis(false)
+    setCancellingAnalysis(false)
+    setAnalysisActionError(null)
+    setAnalysisJobError(null)
+    analysisTargetRef.current = null
+    handledAnalysisJobRef.current = null
 
     api.chapters
       .get({ chapterId })
@@ -167,6 +249,109 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       active = false
     }
   }, [api, chapterId, attempt])
+
+  // The analysis panel loads alongside the chapter view. Its failure is
+  // isolated: the manuscript stays editable and only commit gating waits.
+  useEffect(() => {
+    let active = true
+    setAnalysisState({ status: 'loading' })
+
+    api.chapters
+      .analysis({ chapterId })
+      .then((analysis) => {
+        if (!active) return
+        setAnalysisState({ status: 'ready', analysis: reconcileAnalysisStatus(analysis) })
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setAnalysisState({ status: 'error', message: errorMessage(error) })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [api, chapterId, attempt, analysisAttempt])
+
+  // Terminal analysis jobs are handled once. The target ref ties late
+  // completions to the chapter/revision that started them, so navigating away
+  // can never reload another chapter's editor.
+  useEffect(() => {
+    if (analysisJob === null || analysisJobId === null) return
+    if (analysisJob.id !== analysisJobId) return
+    const key = `${analysisJob.id}:${analysisJob.status}`
+    if (handledAnalysisJobRef.current === key) return
+
+    if (analysisJob.status === 'done') {
+      handledAnalysisJobRef.current = key
+      const target = analysisTargetRef.current
+      analysisTargetRef.current = null
+      setAnalysisJobId(null)
+      if (target !== null) void reloadAfterAnalysis(target)
+      return
+    }
+
+    if (analysisJob.status === 'error') {
+      handledAnalysisJobRef.current = key
+      const target = analysisTargetRef.current
+      analysisTargetRef.current = null
+      setAnalysisJobId(null)
+      const message =
+        analysisJob.error !== undefined && analysisJob.error.trim().length > 0
+          ? analysisJob.error.trim()
+          : 'AI 分析失败，请重试。'
+      setAnalysisJobError(message)
+      if (target !== null) void fetchAnalysisFor(target.chapterId)
+      return
+    }
+
+    if (analysisJob.status === 'cancelled') {
+      handledAnalysisJobRef.current = key
+      const target = analysisTargetRef.current
+      analysisTargetRef.current = null
+      setAnalysisJobId(null)
+      if (target !== null) void fetchAnalysisFor(target.chapterId)
+    }
+  }, [analysisJob, analysisJobId])
+
+  /** Reads just the analysis view; used after cancel/failure bookkeeping. */
+  async function fetchAnalysisFor(targetChapterId: string): Promise<void> {
+    try {
+      const next = await api.chapters.analysis({ chapterId: targetChapterId })
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      setAnalysisState({ status: 'ready', analysis: next })
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      setAnalysisState({ status: 'error', message: errorMessage(error) })
+    }
+  }
+
+  /**
+   * Reloads the analysis and chapter after a completed job. The server body is
+   * only adopted when there is no unsaved/in-flight editor text, so an author
+   * who kept typing during the job never loses those edits.
+   */
+  async function reloadAfterAnalysis(target: AnalysisTarget): Promise<void> {
+    try {
+      const [nextView, nextAnalysis] = await Promise.all([
+        api.chapters.get({ chapterId: target.chapterId }),
+        api.chapters.analysis({ chapterId: target.chapterId })
+      ])
+      if (!mountedRef.current || activeChapterRef.current !== target.chapterId) return
+
+      if (!savingRef.current && contentRef.current === lastSavedContentRef.current) {
+        applyLoadedView(nextView, false, false)
+      } else {
+        viewRef.current = nextView
+        setLoadState({ status: 'ready', view: nextView })
+      }
+      setAnalysisState({ status: 'ready', analysis: nextAnalysis })
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== target.chapterId) return
+      const message = errorMessage(error)
+      setAnalysisState({ status: 'error', message })
+      setAnalysisActionError({ title: '重新载入分析失败', message })
+    }
+  }
 
   const readyView = loadState.status === 'ready' ? loadState.view : null
   const chapter = readyView !== null ? readyView.chapter : null
@@ -204,11 +389,58 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       ? readyView.summary.trim()
       : null
 
+  const loadedAnalysis = analysisState.status === 'ready' ? analysisState.analysis : null
+  const blockerCount =
+    loadedAnalysis !== null
+      ? loadedAnalysis.issues.filter((issue) => issue.severity === 'blocker').length
+      : 0
+  const analysisBusy = startingAnalysis || cancellingAnalysis || analysisJobId !== null
+  const analysisJobRunning =
+    analysisJobId !== null &&
+    (analysisJob === null || LIVE_JOB_STATUSES.has(analysisJob.status))
+
+  /**
+   * Why 定稿 is closed. The same copy is rendered once beside the header so the
+   * disabled button always has a visible explanation (the panel adds details).
+   */
+  const analysisGateReason: string | null = (() => {
+    if (analysisBusy) return '正在重新分析本章，请稍候…'
+    if (analysisState.status === 'loading') return '正在读取本章分析…'
+    if (analysisState.status === 'error') return '分析状态读取失败，重试后才能定稿。'
+    if (loadedAnalysis === null) return '本章尚未分析，无法定稿。'
+    if (loadedAnalysis.status === 'running') return '本章正在分析，完成后才能定稿。'
+    if (loadedAnalysis.status === 'stale') {
+      return '正文已修改，分析已过期；请重新分析后再定稿。'
+    }
+    if (loadedAnalysis.status === 'error') return '本章分析失败，请重新分析后再定稿。'
+    if (loadedAnalysis.status !== 'ready') return '本章尚未分析，无法定稿。'
+    if (blockerCount > 0) return `存在 ${blockerCount} 个硬冲突，解决后才能定稿。`
+    if (summary === null) return '本章还没有摘要，无法定稿。'
+    return null
+  })()
+
+  const showReanalyze =
+    canEdit &&
+    hasDraftRevision &&
+    !analysisBusy &&
+    !committing &&
+    analysisState.status !== 'loading' &&
+    (analysisState.status === 'error' ||
+      loadedAnalysis === null ||
+      loadedAnalysis.status === 'none' ||
+      loadedAnalysis.status === 'stale' ||
+      loadedAnalysis.status === 'error')
+
   const showCommit =
     chapter !== null && chapter.status !== 'canon' && hasDraftRevision
   // Canon content is non-empty by plan constraint; block the button here too so
   // an empty body never reaches the server's commit guard.
-  const commitDisabled = committing || frozen || saveState === '保存中' || count === 0
+  const commitDisabled =
+    committing ||
+    frozen ||
+    saveState === '保存中' ||
+    count === 0 ||
+    analysisGateReason !== null
 
   /**
    * Reloads the server view after a stale-revision rejection. Keeps the typed
@@ -248,6 +480,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       setLoadState({ status: 'ready', view: next })
       setLastSavedContent(contentToSave)
       lastSavedContentRef.current = contentToSave
+      applyRevisionAnalysisStatus(next)
       if (next.chapter.status === 'canon') {
         committedRef.current = true
         setFrozen(true)
@@ -318,6 +551,173 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     setActionError(null)
   }
 
+  /**
+   * 重新分析 is a save boundary just like 定稿: wait for an in-flight autosave,
+   * then flush any remaining dirty body. Only a fully saved draft starts the
+   * job; a failed flush leaves the editor editable and the analysis untouched.
+   */
+  async function handleReanalyze() {
+    if (
+      startingAnalysis ||
+      cancellingAnalysis ||
+      analysisJobId !== null ||
+      commitInFlightRef.current
+    ) {
+      return
+    }
+
+    const startChapterId = chapterId
+    const currentView = viewRef.current
+    const currentRevision = currentView !== null ? currentView.revision : null
+    if (
+      currentView === null ||
+      currentView.chapter.status === 'canon' ||
+      currentRevision === null ||
+      currentRevision.status !== 'draft' ||
+      committedRef.current
+    ) {
+      return
+    }
+
+    setStartingAnalysis(true)
+    setAnalysisActionError(null)
+    setAnalysisJobError(null)
+    clearSaveTimer()
+
+    let flushing = false
+    try {
+      const pendingSave = savingPromiseRef.current
+      if (pendingSave !== null) await pendingSave
+      if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
+
+      const viewAfterSave = viewRef.current
+      const revisionAfterSave = viewAfterSave !== null ? viewAfterSave.revision : null
+      if (
+        viewAfterSave === null ||
+        viewAfterSave.chapter.status === 'canon' ||
+        revisionAfterSave === null ||
+        revisionAfterSave.status !== 'draft' ||
+        committedRef.current
+      ) {
+        return
+      }
+
+      let revisionId = revisionAfterSave.id
+      const latest = contentRef.current
+      if (latest !== lastSavedContentRef.current) {
+        flushing = true
+        setSaveState('保存中')
+        const updated = await api.chapters.updateDraft({
+          chapterId: startChapterId,
+          revisionId,
+          content: latest
+        })
+        if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
+
+        viewRef.current = updated
+        setLoadState({ status: 'ready', view: updated })
+        setLastSavedContent(latest)
+        lastSavedContentRef.current = latest
+        revisionId = updated.revision?.id ?? revisionId
+        applyRevisionAnalysisStatus(updated)
+
+        // An edit landed while the flush was in flight; analyzing now would
+        // describe a body the author no longer sees. Keep the draft dirty.
+        if (contentRef.current !== latest) {
+          setSaveState('未保存')
+          setAnalysisActionError({
+            title: '无法开始重新分析',
+            message: '正文又有新的改动，已保存本次内容；请停笔片刻后再重新分析。'
+          })
+          return
+        }
+
+        setSaveState('已保存')
+        flushing = false
+      }
+
+      const started = await api.chapters.analyze({
+        chapterId: startChapterId,
+        revisionId
+      })
+      if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
+
+      analysisTargetRef.current = { chapterId: startChapterId, revisionId }
+      handledAnalysisJobRef.current = null
+      setAnalysisJobId(started.id)
+      setAnalysisState((current) => {
+        if (current.status === 'ready' && current.analysis !== null) {
+          return {
+            status: 'ready',
+            analysis: { ...current.analysis, status: 'running' }
+          }
+        }
+        if (current.status === 'ready') {
+          return {
+            status: 'ready',
+            analysis: {
+              chapterId: startChapterId,
+              revisionId,
+              status: 'running',
+              extractionRunId: null,
+              candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 },
+              issues: [],
+              chapterTime: null
+            }
+          }
+        }
+        return current
+      })
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
+      if (isStaleRevisionError(error)) {
+        // Same discipline as commit: a rejected revision freezes autosave and
+        // reloads the server view instead of retrying the same stale write.
+        committedRef.current = true
+        setFrozen(true)
+        setSaveState('保存失败')
+        setAnalysisActionError({ title: '无法重新分析', message: errorMessage(error) })
+        await reloadAfterRejection()
+        return
+      }
+      if (flushing) setSaveState('保存失败')
+      setAnalysisActionError({ title: '无法重新分析', message: errorMessage(error) })
+    } finally {
+      if (mountedRef.current && activeChapterRef.current === startChapterId) {
+        setStartingAnalysis(false)
+      }
+    }
+  }
+
+  /**
+   * Cancels the analysis job. Polling stops before the round-trip, so a late
+   * snapshot cannot resurrect the job; only a failed cancel restores it.
+   */
+  async function handleCancelAnalysis() {
+    if (analysisJobId === null || cancellingAnalysis) return
+
+    const cancelledJobId = analysisJobId
+    const target = analysisTargetRef.current
+    setCancellingAnalysis(true)
+    setAnalysisActionError(null)
+    setAnalysisJobError(null)
+    setAnalysisJobId(null)
+    analysisTargetRef.current = null
+
+    try {
+      await api.jobs.cancel({ jobId: cancelledJobId })
+      if (!mountedRef.current) return
+      if (target !== null) await fetchAnalysisFor(target.chapterId)
+    } catch (error) {
+      if (!mountedRef.current) return
+      setAnalysisJobId(cancelledJobId)
+      analysisTargetRef.current = target
+      setAnalysisActionError({ title: '无法取消分析', message: errorMessage(error) })
+    } finally {
+      if (mountedRef.current) setCancellingAnalysis(false)
+    }
+  }
+
   async function handleCommit() {
     const current = viewRef.current
     const currentRevision = current !== null ? current.revision : null
@@ -334,7 +734,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     const startChapterId = chapterId
     const contentToCommit = contentRef.current
     // Defense in depth: the disabled button cannot be the only guard.
-    if (contentToCommit.trim().length === 0) return
+    if (contentToCommit.trim().length === 0 || analysisGateReason !== null) return
     const needsFlush = contentToCommit !== lastSavedContent
     let revisionId = currentRevision.id
 
@@ -362,6 +762,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
         setLastSavedContent(contentToCommit)
         lastSavedContentRef.current = contentToCommit
         revisionId = updated.revision?.id ?? revisionId
+        applyRevisionAnalysisStatus(updated)
       }
 
       const committed = await api.chapters.commit({ chapterId, revisionId })
@@ -459,6 +860,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       setLoadState({ status: 'ready', view: updated })
       setLastSavedContent(latest)
       lastSavedContentRef.current = latest
+      applyRevisionAnalysisStatus(updated)
       if (updated.chapter.status === 'canon') {
         committedRef.current = true
         setFrozen(true)
@@ -574,6 +976,12 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                   <span>目标 {formatWordCount(chapter.targetWordCount)}</span>
                 ) : null}
               </div>
+              {showCommit && analysisGateReason !== null ? (
+                <p className="editor-commit-gate" role="status">
+                  <span className="editor-commit-gate-label">定稿已禁用</span>
+                  <span>{analysisGateReason}</span>
+                </p>
+              ) : null}
             </div>
           </header>
 
@@ -646,6 +1054,75 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
               </div>
 
               <aside className="editor-aside">
+                <ChapterAnalysisPanel
+                  analysis={loadedAnalysis}
+                  loading={analysisState.status === 'loading'}
+                  error={analysisState.status === 'error' ? analysisState.message : null}
+                  onRetry={() => setAnalysisAttempt((value) => value + 1)}
+                  showReanalyze={showReanalyze}
+                  reanalyzeDisabled={startingAnalysis}
+                  reanalyzeBusy={startingAnalysis}
+                  onReanalyze={() => {
+                    void handleReanalyze()
+                  }}
+                />
+
+                {analysisActionError !== null ? (
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-body">
+                      <strong>{analysisActionError.title}</strong>
+                      <p>{analysisActionError.message}</p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {analysisJobError !== null ? (
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-body">
+                      <strong>重新分析失败</strong>
+                      <p>{analysisJobError}</p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {analysisPollError !== null ? (
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-body">
+                      <strong>分析状态读取失败</strong>
+                      <p>{analysisPollError}</p>
+                    </div>
+                    <div className="alert-actions">
+                      <Button size="sm" onClick={refreshAnalysisJob} disabled={cancellingAnalysis}>
+                        重新查询状态
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={cancellingAnalysis}
+                        onClick={() => {
+                          void handleCancelAnalysis()
+                        }}
+                      >
+                        取消分析
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {analysisJobRunning && analysisPollError === null ? (
+                  <GenerationProgress
+                    title="正在重新分析本章"
+                    description="AI 会重新抽取本章事实，然后运行 L0 校验。"
+                    progress={analysisJob?.progress ?? 0}
+                    status={analysisJob?.status}
+                    cancelLabel="取消分析"
+                    cancelling={cancellingAnalysis}
+                    onCancel={() => {
+                      void handleCancelAnalysis()
+                    }}
+                  />
+                ) : null}
+
                 <section className="editor-plan" aria-labelledby={planHeadingId}>
                   <h2 id={planHeadingId} className="editor-section-title">
                     本章计划
