@@ -11,10 +11,18 @@ import {
   type PlanItemStatus,
   type PlanLevel
 } from '@novel-studio/core'
-import { and, asc, desc, eq, inArray, lt } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, lt, ne } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { alias } from 'drizzle-orm/sqlite-core'
-import { chapters, chapterRevisions, planItems, summaries, volumes } from '../db/projectSchema'
+import {
+  auditLog,
+  chapters,
+  chapterRevisions,
+  planItems,
+  project,
+  summaries,
+  volumes
+} from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
 
 /** Source metadata recorded on every generated draft revision. */
@@ -73,8 +81,9 @@ interface ApprovedPlanItem {
  * Reads and writes the M2 chapter tree. `materializeFromPlan` mirrors approved
  * volume/chapter plan items into `volumes`/`chapters`; `list`/`get` hydrate the
  * studio views; `createDraft`/`updateDraft` persist generated drafts and
- * autosaves; `listRecentSummaries`/`previousCanonContent` feed generation
- * context. Atomic canon commit extends this class in Task 4.
+ * autosaves; `commit` atomically promotes a draft revision and its staged
+ * summary to canon; `listRecentSummaries`/`previousCanonContent` feed
+ * generation context.
  */
 export class ChapterRepository {
   private readonly db: BetterSQLite3Database
@@ -446,6 +455,174 @@ export class ChapterRepository {
       tx.update(chapters)
         .set({ wordCount, updatedAt: now })
         .where(eq(chapters.id, chapterId))
+        .run()
+    })
+
+    return this.get(chapterId)
+  }
+
+  /**
+   * Commits one draft revision to canon in a single transaction: supersedes the
+   * chapter's previous canon revision and active summary, promotes this
+   * revision and its staged summary, points the chapter at both, bumps the
+   * project ledger, and records a `chapter`/`approve` audit row. Superseded rows
+   * are kept for history, never deleted.
+   */
+  commit(chapterId: string, revisionId: string): ChapterView {
+    const now = nowIso()
+
+    this.db.transaction((tx) => {
+      const chapter = tx
+        .select({ id: chapters.id, status: chapters.status })
+        .from(chapters)
+        .where(eq(chapters.id, chapterId))
+        .get()
+      if (chapter === undefined) {
+        throw new AppError('NOT_FOUND', '章节不存在')
+      }
+      if (chapter.status === 'canon') {
+        throw new AppError('INVALID_INPUT', '章节已经定稿')
+      }
+
+      const revision = tx
+        .select({
+          id: chapterRevisions.id,
+          chapterId: chapterRevisions.chapterId,
+          status: chapterRevisions.status,
+          wordCount: chapterRevisions.wordCount
+        })
+        .from(chapterRevisions)
+        .where(eq(chapterRevisions.id, revisionId))
+        .get()
+      if (revision === undefined) {
+        throw new AppError('NOT_FOUND', '版本不存在')
+      }
+      if (revision.chapterId !== chapterId) {
+        throw new AppError('INVALID_INPUT', '版本不属于该章节')
+      }
+      if (revision.status !== 'draft') {
+        throw new AppError('INVALID_INPUT', '只能定稿草稿版本')
+      }
+
+      // Chapters mirror their approved plan item; a plan item that is no longer
+      // approved must not be canonized.
+      const planItem = tx
+        .select({ status: planItems.status })
+        .from(planItems)
+        .where(eq(planItems.id, chapterId))
+        .get()
+      if (planItem === undefined || planItem.status !== 'approved') {
+        throw new AppError('INVALID_INPUT', '章节规划未批准')
+      }
+
+      // The staged summary must cite this revision; a summary generated from
+      // other content cannot stand in for the canon revision.
+      const draftSummaries = tx
+        .select({
+          id: summaries.id,
+          sourceRevisionIdsJson: summaries.sourceRevisionIdsJson
+        })
+        .from(summaries)
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1),
+            eq(summaries.status, 'draft')
+          )
+        )
+        .orderBy(desc(summaries.createdAt))
+        .all()
+      const draftSummary = draftSummaries.find(
+        (summary) => summary.sourceRevisionIdsJson?.includes(revisionId) === true
+      )
+      if (draftSummary === undefined) {
+        throw new AppError('INVALID_INPUT', '缺少本章摘要')
+      }
+
+      // The promoted summary continues the chapter summary lineage; staged
+      // drafts carry a placeholder version and only consume one once active.
+      const previousSummary = tx
+        .select({ version: summaries.version })
+        .from(summaries)
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1),
+            ne(summaries.status, 'draft')
+          )
+        )
+        .orderBy(desc(summaries.version))
+        .limit(1)
+        .get()
+      const nextVersion = (previousSummary?.version ?? 0) + 1
+
+      const projectRow = tx
+        .select({ ledgerVersion: project.ledgerVersion })
+        .from(project)
+        .limit(1)
+        .get()
+      if (projectRow === undefined) {
+        throw new AppError('INTERNAL', '项目不存在')
+      }
+      const ledgerVersion = projectRow.ledgerVersion + 1
+
+      // Supersede before promoting: the partial unique indexes allow only one
+      // canon revision and one active chapter summary at a time.
+      tx.update(chapterRevisions)
+        .set({ status: 'superseded' })
+        .where(and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'canon')))
+        .run()
+      tx.update(summaries)
+        .set({ status: 'superseded', updatedAt: now })
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1),
+            eq(summaries.status, 'active')
+          )
+        )
+        .run()
+
+      tx.update(chapterRevisions)
+        .set({ status: 'canon', approvedAt: now })
+        .where(and(eq(chapterRevisions.id, revisionId), eq(chapterRevisions.status, 'draft')))
+        .run()
+      tx.update(summaries)
+        .set({ status: 'active', version: nextVersion, updatedAt: now })
+        .where(eq(summaries.id, draftSummary.id))
+        .run()
+
+      tx.update(chapters)
+        .set({
+          status: 'canon',
+          canonRevisionId: revisionId,
+          wordCount: revision.wordCount,
+          summaryId: draftSummary.id,
+          verifiedLedgerVersion: ledgerVersion,
+          updatedAt: now
+        })
+        .where(eq(chapters.id, chapterId))
+        .run()
+
+      tx.update(project).set({ ledgerVersion }).run()
+
+      tx.insert(auditLog)
+        .values({
+          id: newId(),
+          entityType: 'chapter',
+          entityId: chapterId,
+          action: 'approve',
+          beforeJson: null,
+          afterJson: JSON.stringify({ revisionId, summaryId: draftSummary.id, ledgerVersion }),
+          actor: 'user',
+          model: null,
+          promptVersionId: null,
+          reason: null,
+          createdAt: now
+        })
         .run()
     })
 

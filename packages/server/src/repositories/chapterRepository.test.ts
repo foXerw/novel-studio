@@ -149,45 +149,33 @@ const draftMeta = {
   source: 'ai'
 } as const
 
-/**
- * Simulates Task 4's atomic commit (canon revision, active summary, chapter
- * pointer) so this task can prove autosave and context queries reject or skip
- * non-canon rows before `ChapterRepository.commit` ships.
- */
-function commitChapter(
-  fixture: ChapterFixture,
-  chapterId: string,
-  revisionId: string
-): void {
-  const now = nowIso()
-  fixture.sqlite.transaction(() => {
-    fixture.sqlite
-      .prepare<[string, string]>(
-        "UPDATE chapter_revisions SET status = 'canon', approved_at = ? WHERE id = ? AND status = 'draft'"
-      )
-      .run(now, revisionId)
-    fixture.sqlite
-      .prepare<[string, string]>(
-        "UPDATE summaries SET status = 'active', updated_at = ? WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'draft'"
-      )
-      .run(now, chapterId)
-    const activeSummary = fixture.sqlite
-      .prepare<[string], { id: string }>(
-        "SELECT id FROM summaries WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'active'"
-      )
-      .get(chapterId)
-    fixture.sqlite
-      .prepare<[string, string, string, string]>(
-        "UPDATE chapters SET status = 'canon', canon_revision_id = ?, summary_id = ?, updated_at = ? WHERE id = ?"
-      )
-      .run(revisionId, activeSummary!.id, now, chapterId)
-  })()
+interface RawAuditRow {
+  entity_type: string
+  entity_id: string | null
+  action: string
+  actor: string
+}
+
+function readAuditRows(sqlite: SqliteDatabase): RawAuditRow[] {
+  return sqlite
+    .prepare<[], RawAuditRow>(
+      'SELECT entity_type, entity_id, action, actor FROM audit_log ORDER BY rowid'
+    )
+    .all()
 }
 
 interface DraftFixture extends ChapterFixture {
   chapterId: string
   revisionId: string
-  commit(): void
+  /** Current `project.ledger_version`. */
+  projectLedgerVersion(): number
+  /** Raw `audit_log` rows, keeping their snake_case column names. */
+  auditRows(): RawAuditRow[]
+  /**
+   * Builds the invalid state the real API cannot produce — a draft revision
+   * with no matching staged summary — then attempts to commit it.
+   */
+  commitWithoutSummary(): void
 }
 
 /** Materialized fixture with one AI draft on the first chapter. */
@@ -205,8 +193,23 @@ function createDraftFixture(): DraftFixture {
     ...fixture,
     chapterId,
     revisionId,
-    commit(): void {
-      commitChapter(fixture, chapterId, revisionId)
+    projectLedgerVersion(): number {
+      return (
+        fixture.sqlite
+          .prepare<[], { ledger_version: number }>('SELECT ledger_version FROM project')
+          .get()?.ledger_version ?? 0
+      )
+    },
+    auditRows(): RawAuditRow[] {
+      return readAuditRows(fixture.sqlite)
+    },
+    commitWithoutSummary(): void {
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE summaries SET status = 'superseded' WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'draft'"
+        )
+        .run(chapterId)
+      fixture.chapters.commit(chapterId, revisionId)
     }
   }
 }
@@ -483,7 +486,7 @@ describe('ChapterRepository.updateDraft', () => {
       )
       expect(missing.code).toBe('NOT_FOUND')
 
-      fixture.commit()
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
       expect(() =>
         fixture.chapters.updateDraft(fixture.chapterId, fixture.revisionId, '迟到的自动保存')
       ).toThrow('已定稿章节不能修改')
@@ -499,7 +502,7 @@ describe('ChapterRepository context sources', () => {
     try {
       const chapter1Id = fixture.chapterId
       const chapter2Id = fixture.chapters.list()[1]!.id
-      fixture.commit()
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
 
       const committed = fixture.chapters.get(chapter1Id)
       expect(committed.revision).toMatchObject({
@@ -543,13 +546,13 @@ describe('ChapterRepository context sources', () => {
         { content: '第一章正文结尾。', summary: '第一章摘要。' },
         draftMeta
       )
-      commitChapter(fixture, first!.id, firstDraft.revision!.id)
+      fixture.chapters.commit(first!.id, firstDraft.revision!.id)
       const secondDraft = fixture.chapters.createDraft(
         second!.id,
         { content: '第二章正文结尾。', summary: '第二章摘要。' },
         draftMeta
       )
-      commitChapter(fixture, second!.id, secondDraft.revision!.id)
+      fixture.chapters.commit(second!.id, secondDraft.revision!.id)
 
       expect(fixture.chapters.listRecentSummaries(1)).toEqual([
         {
@@ -563,6 +566,194 @@ describe('ChapterRepository context sources', () => {
         fixture.chapters.listRecentSummaries(10).map((summary) => summary.chapterOrder)
       ).toEqual([1, 2])
       expect(fixture.chapters.previousCanonContent(second!.id, 5)).toBe('正文结尾。')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository.commit', () => {
+  it('commits atomically and exposes the canon revision and active summary', () => {
+    const fixture = createDraftFixture()
+    try {
+      const before = fixture.projectLedgerVersion()
+      const view = fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: fixture.revisionId,
+        wordCount: 13,
+        verifiedLedgerVersion: before + 1
+      })
+      expect(view.revision).toMatchObject({
+        id: fixture.revisionId,
+        status: 'canon',
+        approvedAt: expect.any(String)
+      })
+      expect(view.summary).toBe('第一章摘要。')
+      expect(ChapterViewSchema.safeParse(view).success).toBe(true)
+      expect(fixture.projectLedgerVersion()).toBe(before + 1)
+      expect(fixture.auditRows()).toContainEqual(
+        expect.objectContaining({ entity_type: 'chapter', action: 'approve', actor: 'user' })
+      )
+
+      const activeSummary = fixture.sqlite
+        .prepare<[], { id: string; status: string; version: number }>(
+          "SELECT id, status, version FROM summaries WHERE scope = 'chapter' AND status = 'active'"
+        )
+        .get()
+      expect(activeSummary).toEqual({
+        id: view.chapter.summaryId,
+        status: 'active',
+        version: 1
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects a second commit and a draft without a summary', () => {
+    const committed = createDraftFixture()
+    try {
+      committed.chapters.commit(committed.chapterId, committed.revisionId)
+      const error = captureAppError(() =>
+        committed.chapters.commit(committed.chapterId, committed.revisionId)
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('章节已经定稿')
+    } finally {
+      dispose(committed)
+    }
+
+    // A separate fixture stages a draft revision without a matching summary.
+    const noSummary = createDraftFixture()
+    try {
+      const before = noSummary.projectLedgerVersion()
+      const error = captureAppError(() => noSummary.commitWithoutSummary())
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('缺少本章摘要')
+      // The rejected commit is atomic: no canon, ledger, or audit side effects.
+      expect(noSummary.chapters.get(noSummary.chapterId).chapter.status).toBe('drafting')
+      expect(noSummary.projectLedgerVersion()).toBe(before)
+      expect(noSummary.auditRows().filter((row) => row.entity_type === 'chapter')).toEqual([])
+    } finally {
+      dispose(noSummary)
+    }
+  })
+
+  it('supersedes the prior canon revision and active summary on a later commit', () => {
+    const fixture = createDraftFixture()
+    try {
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      const firstLedger = fixture.projectLedgerVersion()
+      const firstSummaryId = fixture.chapters.get(fixture.chapterId).chapter.summaryId
+
+      // Task 3 deliberately allows a fresh draft on a canon chapter; that is the
+      // re-draft path this supersession branch serves.
+      fixture.chapters.createDraft(
+        fixture.chapterId,
+        { content: '第二稿正文。', summary: '第二稿摘要。' },
+        draftMeta
+      )
+      // `get()` keeps preferring the canon revision after the re-draft, so read
+      // the staged revision directly.
+      const secondRevisionId = fixture.sqlite
+        .prepare<[string], { id: string }>(
+          "SELECT id FROM chapter_revisions WHERE chapter_id = ? AND status = 'draft' ORDER BY revision_no DESC LIMIT 1"
+        )
+        .get(fixture.chapterId)!.id
+
+      const view = fixture.chapters.commit(fixture.chapterId, secondRevisionId)
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: secondRevisionId,
+        verifiedLedgerVersion: firstLedger + 1
+      })
+      expect(view.summary).toBe('第二稿摘要。')
+      expect(fixture.projectLedgerVersion()).toBe(firstLedger + 1)
+
+      const revisions = fixture.sqlite
+        .prepare<[], { id: string; status: string }>(
+          'SELECT id, status FROM chapter_revisions ORDER BY revision_no'
+        )
+        .all()
+      expect(revisions).toEqual([
+        { id: fixture.revisionId, status: 'superseded' },
+        { id: secondRevisionId, status: 'canon' }
+      ])
+
+      const summaryRows = fixture.sqlite
+        .prepare<[], { id: string; content: string; status: string; version: number }>(
+          'SELECT id, content, status, version FROM summaries ORDER BY rowid'
+        )
+        .all()
+      expect(summaryRows).toEqual([
+        { id: firstSummaryId, content: '第一章摘要。', status: 'superseded', version: 1 },
+        { id: view.chapter.summaryId, content: '第二稿摘要。', status: 'active', version: 2 }
+      ])
+      expect(fixture.auditRows().filter((row) => row.entity_type === 'chapter')).toHaveLength(2)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('treats a draft summary that does not cite the revision as missing', () => {
+    const fixture = createDraftFixture()
+    try {
+      fixture.sqlite
+        .prepare<[string, string]>(
+          "UPDATE summaries SET source_revision_ids_json = ? WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'draft'"
+        )
+        .run(JSON.stringify(['another-revision']), fixture.chapterId)
+
+      const error = captureAppError(() =>
+        fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('缺少本章摘要')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects unknown, foreign, non-draft revisions and unapproved plan items', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second] = fixture.chapters.list()
+      const draft = fixture.chapters.createDraft(
+        first!.id,
+        { content: '第一章正文。', summary: '第一章摘要。' },
+        draftMeta
+      )
+      const revisionId = draft.revision!.id
+
+      const missingChapter = captureAppError(() => fixture.chapters.commit('missing', revisionId))
+      expect(missingChapter.code).toBe('NOT_FOUND')
+      expect(missingChapter.message).toBe('章节不存在')
+
+      const missingRevision = captureAppError(() => fixture.chapters.commit(first!.id, 'missing'))
+      expect(missingRevision.code).toBe('NOT_FOUND')
+      expect(missingRevision.message).toBe('版本不存在')
+
+      const foreignRevision = captureAppError(() => fixture.chapters.commit(second!.id, revisionId))
+      expect(foreignRevision.code).toBe('INVALID_INPUT')
+      expect(foreignRevision.message).toBe('版本不属于该章节')
+
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET status = 'superseded' WHERE id = ?")
+        .run(revisionId)
+      const nonDraftRevision = captureAppError(() => fixture.chapters.commit(first!.id, revisionId))
+      expect(nonDraftRevision.code).toBe('INVALID_INPUT')
+      expect(nonDraftRevision.message).toBe('只能定稿草稿版本')
+
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET status = 'draft' WHERE id = ?")
+        .run(revisionId)
+      fixture.sqlite
+        .prepare<[string]>("UPDATE plan_items SET status = 'proposed' WHERE id = ?")
+        .run(first!.id)
+      const unapprovedPlan = captureAppError(() => fixture.chapters.commit(first!.id, revisionId))
+      expect(unapprovedPlan.code).toBe('INVALID_INPUT')
+      expect(unapprovedPlan.message).toBe('章节规划未批准')
     } finally {
       dispose(fixture)
     }
