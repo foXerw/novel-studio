@@ -18,6 +18,7 @@ import {
   anchors,
   auditLog,
   bibleEntries,
+  chapters,
   entities,
   entityAliases,
   planItems,
@@ -137,6 +138,9 @@ export class BlueprintRepository {
     const projectRow = this.db.select({ id: projectTable.id }).from(projectTable).get()
     if (projectRow === undefined) {
       throw new AppError('NOT_FOUND', '项目不存在')
+    }
+    if (this.hasMaterializedChapters()) {
+      throw new AppError('INVALID_INPUT', '已有章节草稿或定稿，不能重新生成蓝图')
     }
 
     const now = nowIso()
@@ -471,6 +475,10 @@ export class BlueprintRepository {
   }
 
   updatePlanItem(id: string, patch: BlueprintPlanItemPatch): BlueprintView {
+    if (this.hasMaterializedChapters()) {
+      throw new AppError('INVALID_INPUT', '章节已开始生成，不能直接修改规划')
+    }
+
     const values: Partial<typeof planItems.$inferInsert> = { updatedAt: nowIso() }
     if (patch.title !== undefined) values.title = patch.title
     if (patch.summary !== undefined) values.summary = patch.summary
@@ -528,5 +536,10 @@ export class BlueprintRepository {
       throw new AppError('INTERNAL', '蓝图数据不存在')
     }
     return view
+  }
+
+  /** Once a chapter row exists the plan tree is locked to prevent drift. */
+  private hasMaterializedChapters(): boolean {
+    return this.db.select({ id: chapters.id }).from(chapters).limit(1).get() !== undefined
   }
 }
