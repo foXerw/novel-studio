@@ -24,7 +24,14 @@ const USAGE_FEATURES = [
   'import',
   'other'
 ] as const
-const BACKUP_REASONS = ['auto_open', 'auto_close', 'daily', 'manual', 'pre_migration'] as const
+export const BACKUP_REASONS = [
+  'auto_open',
+  'auto_close',
+  'daily',
+  'manual',
+  'pre_migration'
+] as const
+export type BackupReason = (typeof BACKUP_REASONS)[number]
 
 export const projects = sqliteTable(
   'projects',

@@ -1,14 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { describe, expect, it } from 'vitest'
 import { projects } from './librarySchema'
-import { applyMigrations } from './migrate'
+import { LIBRARY_MIGRATIONS, applyLibraryMigrations } from './libraryMigrations'
 import { openSqlite, type SqliteDatabase } from './sqlite'
-
-const LIBRARY_MIGRATIONS_DIR = fileURLToPath(new URL('./migrations/library', import.meta.url))
 
 interface LibraryFixture {
   dir: string
@@ -19,7 +16,7 @@ interface LibraryFixture {
 function createLibraryFixture(): LibraryFixture {
   const dir = mkdtempSync(join(tmpdir(), 'novel-studio-library-'))
   const sqlite = openSqlite(join(dir, 'library.db'))
-  applyMigrations(sqlite, LIBRARY_MIGRATIONS_DIR, 'library')
+  applyLibraryMigrations(sqlite)
   return { dir, sqlite, db: drizzle(sqlite) }
 }
 
@@ -44,6 +41,14 @@ function newProjectInput(
 }
 
 describe('librarySchema', () => {
+  it('bundles the library migration SQL for packaged builds', () => {
+    // R9: the SQL is imported with `?raw` so it ships inside `out/main/index.js`;
+    // there is no migrations directory next to the packaged entry point.
+    expect(LIBRARY_MIGRATIONS).toHaveLength(1)
+    expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE projects')
+    expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE backups')
+  })
+
   it('inserts a valid project row and returns it with ISO timestamps', () => {
     const fixture = createLibraryFixture()
     try {

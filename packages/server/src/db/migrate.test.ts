@@ -1,12 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { applyMigrations } from './migrate'
 import { openSqlite, type SqliteDatabase } from './sqlite'
 
-const LIBRARY_MIGRATIONS_DIR = fileURLToPath(new URL('./migrations/library', import.meta.url))
+function writeMigration(dir: string, name: string): void {
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, name), 'CREATE TABLE widget (id TEXT PRIMARY KEY);')
+}
 
 function withTempDb(run: (db: SqliteDatabase, dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrate-'))
@@ -50,18 +52,14 @@ describe('openSqlite', () => {
 })
 
 describe('applyMigrations', () => {
-  it('creates the M1 library tables and records the migration', () => {
-    withTempDb((db) => {
-      applyMigrations(db, LIBRARY_MIGRATIONS_DIR, 'library')
+  it('applies migration files and records each version', () => {
+    withTempDb((db, dir) => {
+      const migrationsDir = join(dir, 'migrations')
+      writeMigration(migrationsDir, '001_init.sql')
 
-      expect(tableNames(db)).toEqual([
-        'ai_providers',
-        'app_settings',
-        'backups',
-        'projects',
-        'schema_migrations',
-        'usage_ledger'
-      ])
+      applyMigrations(db, migrationsDir, 'test')
+
+      expect(tableNames(db)).toEqual(['schema_migrations', 'widget'])
 
       const rows = migrationRows(db)
       expect(rows).toHaveLength(1)
@@ -71,10 +69,13 @@ describe('applyMigrations', () => {
   })
 
   it('is idempotent when applied twice', () => {
-    withTempDb((db) => {
-      applyMigrations(db, LIBRARY_MIGRATIONS_DIR, 'library')
+    withTempDb((db, dir) => {
+      const migrationsDir = join(dir, 'migrations')
+      writeMigration(migrationsDir, '001_init.sql')
 
-      expect(() => applyMigrations(db, LIBRARY_MIGRATIONS_DIR, 'library')).not.toThrow()
+      applyMigrations(db, migrationsDir, 'test')
+
+      expect(() => applyMigrations(db, migrationsDir, 'test')).not.toThrow()
       expect(migrationRows(db).map((row) => row.version)).toEqual([1])
     })
   })
