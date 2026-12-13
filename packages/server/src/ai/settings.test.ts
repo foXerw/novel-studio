@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
+import type { SecretStore } from '../secrets/secretStore'
 import { FakeAiProvider } from './providers/fake'
 import { AiSettingsService } from './settings'
 import type { AiGenerationResult, AiProvider, AiProviderConfig } from './types'
@@ -40,16 +41,35 @@ function createStubProvider(connection: () => Promise<void>): AiProvider {
 interface SettingsFixture {
   dir: string
   library: SqliteDatabase
-  secrets: MemorySecretStore
+  secrets: SecretStore
   service: AiSettingsService
   factoryCalls: Array<{ config: AiProviderConfig; secret: string }>
 }
 
-function createFixture(provider: AiProvider = new FakeAiProvider()): SettingsFixture {
+/** Secret store whose reads fail (e.g. corrupt ciphertext) but writes work. */
+class UnreadableSecretStore implements SecretStore {
+  readonly inner = new MemorySecretStore()
+
+  async get(): Promise<string | null> {
+    throw new AppError('INTERNAL', '无法解密已保存的 API Key，请重新输入')
+  }
+
+  async set(key: string, value: string): Promise<void> {
+    await this.inner.set(key, value)
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.inner.delete(key)
+  }
+}
+
+function createFixture(
+  provider: AiProvider = new FakeAiProvider(),
+  secrets: SecretStore = new MemorySecretStore()
+): SettingsFixture {
   const dir = mkdtempSync(join(tmpdir(), 'novel-studio-ai-settings-'))
   const library = openSqlite(join(dir, 'library.db'))
   applyLibraryMigrations(library)
-  const secrets = new MemorySecretStore()
   const factoryCalls: Array<{ config: AiProviderConfig; secret: string }> = []
   const service = new AiSettingsService({
     library,
@@ -81,6 +101,11 @@ describe('AiSettingsService', () => {
   function replaceFixture(provider: AiProvider): void {
     dispose(fixture)
     fixture = createFixture(provider)
+  }
+
+  function replaceFixtureWithStore(secretStore: SecretStore): void {
+    dispose(fixture)
+    fixture = createFixture(new FakeAiProvider(), secretStore)
   }
 
   it('stores the key only in the secret store and returns a masked view', async () => {
@@ -125,6 +150,59 @@ describe('AiSettingsService', () => {
     const view = await fixture.service.getView()
     expect(view.providers[0]).toMatchObject({ id: 'short', hasKey: true, keyMask: '••••' })
     expect(JSON.stringify(view)).not.toContain('abc123')
+  })
+
+  it('fully masks a 12-character key', async () => {
+    await fixture.service.save(settingsInput({ id: 'medium', apiKey: 'abcdefghijkl' }))
+
+    const view = await fixture.service.getView()
+    expect(view.providers[0]).toMatchObject({ id: 'medium', hasKey: true, keyMask: '••••' })
+    expect(JSON.stringify(view)).not.toContain('abcdefghijkl')
+  })
+
+  it('does not reject getView when a stored key cannot be read', async () => {
+    replaceFixtureWithStore(new UnreadableSecretStore())
+    const now = '2026-01-01T00:00:00.000Z'
+    fixture.library
+      .prepare<
+        [string, string, string, string, string, string, string, string]
+      >(
+        `INSERT INTO ai_providers (
+           id, name, protocol, base_url, default_model, key_ref, enabled, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      )
+      .run(
+        'p1',
+        'DeepSeek',
+        'openai_compatible',
+        'https://api.deepseek.com/v1',
+        'deepseek-chat',
+        'ai:p1',
+        now,
+        now
+      )
+
+    const view = await fixture.service.getView()
+
+    expect(view.providers).toHaveLength(1)
+    expect(view.providers[0]).toMatchObject({ id: 'p1', hasKey: false, keyMask: null })
+    expect(JSON.stringify(view)).not.toContain(RAW_KEY)
+  })
+
+  it('saves a replacement key even when the previous key cannot be read', async () => {
+    const secrets = new UnreadableSecretStore()
+    replaceFixtureWithStore(secrets)
+
+    const view = await fixture.service.save(settingsInput())
+
+    expect(view.providers).toHaveLength(1)
+    expect(await secrets.inner.get('ai:p1')).toBe(RAW_KEY)
+    const providerRow = fixture.library
+      .prepare<[string], { key_ref: string | null }>(
+        'SELECT key_ref FROM ai_providers WHERE id = ?'
+      )
+      .get('p1')
+    expect(providerRow?.key_ref).toBe('ai:p1')
   })
 
   it('clears a key and reports hasKey false', async () => {

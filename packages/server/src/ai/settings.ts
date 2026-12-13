@@ -40,10 +40,11 @@ export interface AiSettingsServiceDeps {
 
 /**
  * Masks a secret for display: `sk-…abcd` for normal keys, a fixed mask for
- * short keys. Never returns enough characters to reconstruct the key.
+ * short keys. Never returns enough characters to reconstruct the key; keys of
+ * 12 characters or fewer are hidden completely.
  */
 export function maskSecret(secret: string): string {
-  if (secret.length <= 8) {
+  if (secret.length <= 12) {
     return '••••'
   }
   return `${secret.slice(0, 3)}…${secret.slice(-4)}`
@@ -72,7 +73,17 @@ export class AiSettingsService {
 
     const providers: AiProviderView[] = []
     for (const row of rows) {
-      const secret = row.key_ref === null ? null : await this.secretStore.get(row.key_ref)
+      let secret: string | null = null
+      if (row.key_ref !== null) {
+        try {
+          secret = await this.secretStore.get(row.key_ref)
+        } catch {
+          // A damaged/undecryptable stored key must not make settings or the
+          // new-project wizard unloadable; report it as missing so the user can
+          // enter a replacement key or clear it.
+          secret = null
+        }
+      }
       const hasKey = secret !== null && secret.length > 0
       providers.push({
         id: row.id,
@@ -82,7 +93,7 @@ export class AiSettingsService {
         defaultModel: row.default_model,
         enabled: row.enabled === 1,
         hasKey,
-        keyMask: hasKey ? maskSecret(secret) : null
+        keyMask: hasKey && secret !== null ? maskSecret(secret) : null
       })
     }
 
@@ -104,7 +115,16 @@ export class AiSettingsService {
 
     const { provider, defaultProviderId } = parsed.data
     const keyRef = `ai:${provider.id}`
-    const previousSecret = await this.secretStore.get(keyRef)
+    // Best-effort read: an unreadable previous value must not block saving a
+    // replacement key. If it is unknown and the DB write fails, there is
+    // nothing safe to restore.
+    let previousSecret: string | null = null
+    let previousSecretKnown = true
+    try {
+      previousSecret = await this.secretStore.get(keyRef)
+    } catch {
+      previousSecretKnown = false
+    }
     await this.secretStore.set(keyRef, provider.apiKey)
 
     const now = nowIso()
@@ -138,14 +158,16 @@ export class AiSettingsService {
       })
       write()
     } catch (error) {
-      try {
-        if (previousSecret === null) {
-          await this.secretStore.delete(keyRef)
-        } else {
-          await this.secretStore.set(keyRef, previousSecret)
+      if (previousSecretKnown) {
+        try {
+          if (previousSecret === null) {
+            await this.secretStore.delete(keyRef)
+          } else {
+            await this.secretStore.set(keyRef, previousSecret)
+          }
+        } catch {
+          // Best-effort cleanup; surface the original DB failure.
         }
-      } catch {
-        // Best-effort cleanup; surface the original DB failure.
       }
       throw error
     }
