@@ -1,5 +1,5 @@
 import type { JobRecord } from '@novel-studio/core'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { UiError, type UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
 
@@ -12,6 +12,16 @@ export interface UseJobResult {
   /** Latest job snapshot, or null until the first poll returns. */
   job: JobRecord | null
   /** Chinese message when polling fails; polling stops when set. */
+  error: string | null
+  /**
+   * Resumes polling for the same job after a transient error. The next poll
+   * runs immediately; the last known job snapshot is preserved.
+   */
+  refresh: () => void
+}
+
+interface UseJobState {
+  job: JobRecord | null
   error: string | null
 }
 
@@ -35,6 +45,10 @@ function describePollError(error: unknown): string {
  * sequential: the next request is scheduled only after the previous one
  * settles, so a slow IPC call cannot stack requests. Everything is torn down
  * on unmount or when `jobId` changes.
+ *
+ * A failed poll stops the loop but keeps the last snapshot. `refresh()`
+ * restarts the loop for the same job, which lets pages recover from transient
+ * IPC failures without starting a second job.
  */
 export function useJob(
   jobId: string | null,
@@ -42,11 +56,16 @@ export function useJob(
   opts: UseJobOptions = {}
 ): UseJobResult {
   const intervalMs = opts.intervalMs ?? 500
-  const [result, setResult] = useState<UseJobResult>({ job: null, error: null })
+  const [pollNonce, setPollNonce] = useState(0)
+  const [state, setState] = useState<UseJobState>({ job: null, error: null })
+
+  const refresh = useCallback(() => {
+    setPollNonce((value) => value + 1)
+  }, [])
 
   useEffect(() => {
     if (jobId === null) {
-      setResult({ job: null, error: null })
+      setState({ job: null, error: null })
       return
     }
 
@@ -54,7 +73,13 @@ export function useJob(
     let active = true
     let timer: ReturnType<typeof setTimeout> | null = null
 
-    setResult({ job: null, error: null })
+    // Preserve a snapshot for the same job (refresh after a poll error), but
+    // never leak a previous job's snapshot into a new job id.
+    setState((current) =>
+      current.job !== null && current.job.id === id
+        ? { job: current.job, error: null }
+        : { job: null, error: null }
+    )
 
     async function poll(): Promise<void> {
       try {
@@ -63,10 +88,10 @@ export function useJob(
           return
         }
         if (job === null) {
-          setResult({ job: null, error: '任务不存在，可能已被取消。' })
+          setState({ job: null, error: '任务不存在，可能已被取消。' })
           return
         }
-        setResult({ job, error: null })
+        setState({ job, error: null })
         if (!TERMINAL_STATUSES.has(job.status)) {
           timer = setTimeout(() => {
             void poll()
@@ -76,7 +101,7 @@ export function useJob(
         if (!active) {
           return
         }
-        setResult((current) => ({ job: current.job, error: describePollError(error) }))
+        setState((current) => ({ job: current.job, error: describePollError(error) }))
       }
     }
 
@@ -89,7 +114,7 @@ export function useJob(
         timer = null
       }
     }
-  }, [jobId, api, intervalMs])
+  }, [jobId, api, intervalMs, pollNonce])
 
-  return result
+  return { job: state.job, error: state.error, refresh }
 }

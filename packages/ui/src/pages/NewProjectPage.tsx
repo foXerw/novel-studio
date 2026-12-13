@@ -33,6 +33,9 @@ type SettingsState =
   | { status: 'error'; message: string }
   | { status: 'ready'; hasKey: boolean }
 
+/** The last start operation that failed; drives what retry re-runs. */
+type FailedOperation = 'create' | 'open' | 'intake' | 'generate'
+
 const STEP_LABELS: Record<NewProjectStep, string> = {
   seed: '第 1 步 · 故事种子',
   understanding: 'AI 理解中',
@@ -75,11 +78,22 @@ export function NewProjectPage({
   const [direction, setDirection] = useState<BlueprintDirection | null>(null)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
+  const [restarting, setRestarting] = useState(false)
+  const [failedOperation, setFailedOperation] = useState<FailedOperation | null>(null)
   const [flowError, setFlowError] = useState<string | null>(null)
   const [cancelError, setCancelError] = useState<string | null>(null)
   const handledJobRef = useRef<string | null>(null)
+  const fallbackTokenRef = useRef(0)
 
-  const { job, error: pollError } = useJob(jobId, api)
+  const { job, error: pollError, refresh } = useJob(jobId, api)
+
+  // Invalidates any in-flight `blueprint.get()` fallback on unmount so a late
+  // continuation cannot call onComplete or write stale error state.
+  useEffect(() => {
+    return () => {
+      fallbackTokenRef.current += 1
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -105,14 +119,17 @@ export function NewProjectPage({
   }, [api, settingsAttempt])
 
   function resetToSeed() {
+    fallbackTokenRef.current += 1
     handledJobRef.current = null
     setStep('seed')
     setJobId(null)
     setIntake(null)
     setDirection(null)
+    setFailedOperation(null)
     setFlowError(null)
     setCancelError(null)
     setCancelling(false)
+    setRestarting(false)
   }
 
   // Reacts to terminal job snapshots. `handledJobRef` makes the transition
@@ -155,9 +172,12 @@ export function NewProjectPage({
 
       // The job may omit/fail to serialize its output; the saved blueprint is
       // the source of truth for the review page, so try that before failing.
+      const token = fallbackTokenRef.current + 1
+      fallbackTokenRef.current = token
       api.blueprint
         .get()
         .then((view) => {
+          if (fallbackTokenRef.current !== token) return
           const fallback = BlueprintViewSchema.safeParse(view)
           if (fallback.success) {
             onComplete()
@@ -166,10 +186,13 @@ export function NewProjectPage({
           }
         })
         .catch((error: unknown) => {
+          if (fallbackTokenRef.current !== token) return
           setFlowError(`读取蓝图失败：${errorMessage(error)}`)
         })
         .finally(() => {
-          setJobId(null)
+          if (fallbackTokenRef.current === token) {
+            setJobId(null)
+          }
         })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -185,22 +208,69 @@ export function NewProjectPage({
     try {
       let activeProjectId = projectId
       if (activeProjectId === null) {
-        const created = await api.projects.create({
-          title: title.trim().length > 0 ? title.trim() : '未命名故事',
-          permissionMode: 'director',
-          reviewPreset: 'standard'
-        })
-        activeProjectId = created.id
-        setProjectId(created.id)
+        try {
+          const created = await api.projects.create({
+            title: title.trim().length > 0 ? title.trim() : '未命名故事',
+            permissionMode: 'director',
+            reviewPreset: 'standard'
+          })
+          activeProjectId = created.id
+          setProjectId(created.id)
+        } catch (error) {
+          setFailedOperation('create')
+          setFlowError(`无法创建项目：${errorMessage(error)}`)
+          return
+        }
       }
 
-      await api.projects.open({ projectId: activeProjectId })
-      const started = await api.blueprint.intake({ seed })
+      try {
+        await api.projects.open({ projectId: activeProjectId })
+      } catch (error) {
+        setFailedOperation('open')
+        setFlowError(`无法打开项目：${errorMessage(error)}`)
+        return
+      }
 
+      try {
+        const started = await api.blueprint.intake({ seed })
+        setFailedOperation(null)
+        handledJobRef.current = null
+        setJobId(started.id)
+        setStep('understanding')
+      } catch (error) {
+        setFailedOperation('intake')
+        setFlowError(`无法开始理解故事：${errorMessage(error)}`)
+      }
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  /**
+   * Retries only the operation that actually failed. In particular, an intake
+   * failure retries the intake call itself rather than re-opening the project
+   * (which R17 rejects while a job is live) and re-running paid work.
+   */
+  async function retryIntake() {
+    if (starting || seed.trim().length === 0) return
+
+    if (failedOperation !== 'intake' || projectId === null) {
+      await startIntake()
+      return
+    }
+
+    setStarting(true)
+    setFlowError(null)
+    setCancelError(null)
+
+    try {
+      const started = await api.blueprint.intake({ seed })
+      setFailedOperation(null)
       handledJobRef.current = null
       setJobId(started.id)
       setStep('understanding')
     } catch (error) {
+      setFailedOperation('intake')
       setFlowError(`无法开始理解故事：${errorMessage(error)}`)
     } finally {
       setStarting(false)
@@ -217,10 +287,12 @@ export function NewProjectPage({
     try {
       const started = await api.blueprint.generate({ intake, direction })
 
+      setFailedOperation(null)
       handledJobRef.current = null
       setJobId(started.id)
       setStep('generating')
     } catch (error) {
+      setFailedOperation('generate')
       setFlowError(`无法开始生成蓝图：${errorMessage(error)}`)
     } finally {
       setStarting(false)
@@ -228,8 +300,10 @@ export function NewProjectPage({
   }
 
   async function handleCancelJob() {
-    if (cancelling) return
+    if (cancelling || restarting) return
 
+    // Cancel immediately invalidates a pending blueprint.get() continuation.
+    fallbackTokenRef.current += 1
     setCancelError(null)
 
     if (jobId === null) {
@@ -248,11 +322,57 @@ export function NewProjectPage({
     }
   }
 
+  /**
+   * Explicit restart after a poll failure. The old job may still be running,
+   * so cancel it first; only a successful cancel starts replacement work.
+   */
+  async function handleRestartJob() {
+    if (restarting || starting || cancelling) return
+
+    const oldJobId = jobId
+    setCancelError(null)
+    setFlowError(null)
+    setRestarting(true)
+
+    if (oldJobId !== null) {
+      // Stop polling the old job so its cancellation snapshot cannot reset the
+      // wizard while the restart is being prepared.
+      setJobId(null)
+      try {
+        await api.jobs.cancel({ jobId: oldJobId })
+      } catch (error) {
+        setJobId(oldJobId)
+        setCancelError(`无法取消旧任务：${errorMessage(error)}`)
+        setRestarting(false)
+        return
+      }
+    }
+
+    setRestarting(false)
+    if (step === 'generating') {
+      await startGenerate()
+    } else {
+      await retryIntake()
+    }
+  }
+
   function handleRetry() {
+    if (failedOperation === 'generate') {
+      void startGenerate()
+      return
+    }
+    if (failedOperation === 'intake') {
+      void retryIntake()
+      return
+    }
+    if (failedOperation === 'create' || failedOperation === 'open') {
+      void startIntake()
+      return
+    }
     if (step === 'generating') {
       void startGenerate()
     } else {
-      void startIntake()
+      void retryIntake()
     }
   }
 
@@ -262,8 +382,9 @@ export function NewProjectPage({
         ? job.error
         : 'AI 任务失败，请重试。'
       : null
-  const activeError = flowError ?? pollError ?? jobFailure
+  const startError = flowError ?? jobFailure
   const isLiveJob = step === 'understanding' || step === 'generating'
+  const hideBack = isLiveJob || starting
 
   const railItems: RailItem[] = [
     { id: 'seed', label: '1 · 故事种子', active: step === 'seed' },
@@ -276,25 +397,70 @@ export function NewProjectPage({
   ]
 
   function renderJobError(title: string) {
-    if (activeError === null) return null
+    if (startError === null) return null
     return (
-      <div className="alert alert-danger" role="alert">
+      <div className="alert alert-danger alert-stack" role="alert">
         <div className="alert-body">
           <strong>{title}</strong>
-          <p>{activeError}</p>
+          <p>{startError}</p>
         </div>
-        <Button onClick={handleRetry} disabled={starting}>
-          重试
-        </Button>
-        <Button
-          variant="ghost"
-          onClick={() => {
-            void handleCancelJob()
-          }}
-          disabled={cancelling}
-        >
-          取消任务
-        </Button>
+        <div className="alert-actions">
+          <Button onClick={handleRetry} disabled={starting}>
+            重试
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              void handleCancelJob()
+            }}
+            disabled={cancelling}
+          >
+            取消任务
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  /**
+   * Poll failure recovery: the job itself may still be running, so offer to
+   * resume polling in place. Restarting is explicit and cancels the old job
+   * first, preventing a second, concurrently billed AI job.
+   */
+  function renderPollError(title: string, restartLabel: string) {
+    if (pollError === null) return null
+    return (
+      <div className="alert alert-danger alert-stack" role="alert">
+        <div className="alert-body">
+          <strong>{title}</strong>
+          <p>{pollError}</p>
+          <p className="wizard-hint-text">
+            任务可能仍在后台运行。先重新查询状态；如需重来，会先取消旧任务。
+          </p>
+        </div>
+        <div className="alert-actions">
+          <Button onClick={refresh} disabled={restarting || cancelling}>
+            重新查询状态
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              void handleRestartJob()
+            }}
+            disabled={restarting || starting || cancelling}
+          >
+            {restarting ? '正在重来…' : restartLabel}
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              void handleCancelJob()
+            }}
+            disabled={cancelling || restarting}
+          >
+            取消任务
+          </Button>
+        </div>
       </div>
     )
   }
@@ -303,11 +469,11 @@ export function NewProjectPage({
     if (step === 'seed') {
       return (
         <>
-          {activeError !== null ? (
+          {startError !== null ? (
             <div className="alert alert-danger" role="alert">
               <div className="alert-body">
                 <strong>无法开始</strong>
-                <p>{activeError}</p>
+                <p>{startError}</p>
               </div>
               <Button onClick={handleRetry} disabled={starting}>
                 重试
@@ -329,7 +495,19 @@ export function NewProjectPage({
     }
 
     if (step === 'understanding') {
-      if (activeError !== null) {
+      if (pollError !== null) {
+        return (
+          <>
+            {renderPollError('理解状态读取失败', '重新理解')}
+            {cancelError !== null ? (
+              <p className="wizard-inline-error" role="alert">
+                {cancelError}
+              </p>
+            ) : null}
+          </>
+        )
+      }
+      if (startError !== null) {
         return (
           <>
             {renderJobError('理解失败')}
@@ -367,11 +545,11 @@ export function NewProjectPage({
       if (intake === null) return null
       return (
         <>
-          {activeError !== null ? (
+          {startError !== null ? (
             <div className="alert alert-danger" role="alert">
               <div className="alert-body">
                 <strong>生成蓝图失败</strong>
-                <p>{activeError}</p>
+                <p>{startError}</p>
               </div>
               <Button onClick={handleRetry} disabled={starting}>
                 重试
@@ -404,7 +582,20 @@ export function NewProjectPage({
       )
     }
 
-    if (activeError !== null) {
+    if (pollError !== null) {
+      return (
+        <>
+          {renderPollError('生成状态读取失败', '重新生成')}
+          {cancelError !== null ? (
+            <p className="wizard-inline-error" role="alert">
+              {cancelError}
+            </p>
+          ) : null}
+        </>
+      )
+    }
+
+    if (startError !== null) {
       return (
         <>
           {renderJobError('生成失败')}
@@ -448,7 +639,7 @@ export function NewProjectPage({
         <Topbar
           subtitle="新建故事"
           actions={
-            isLiveJob ? undefined : (
+            hideBack ? undefined : (
               <Button variant="ghost" onClick={onCancel}>
                 返回书库
               </Button>

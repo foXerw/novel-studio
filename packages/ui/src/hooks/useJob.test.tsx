@@ -123,7 +123,39 @@ describe('useJob', () => {
     await settle()
     await advance(INTERVAL * 10)
     expect(get).not.toHaveBeenCalled()
-    expect(result.current).toEqual({ job: null, error: null })
+    expect(result.current.job).toBeNull()
+    expect(result.current.error).toBeNull()
+  })
+
+  it('resumes polling the same job after a transient error is refreshed', async () => {
+    const get = vi
+      .fn<UiApi['jobs']['get']>()
+      .mockRejectedValueOnce(new UiError('INTERNAL', '读取任务状态失败，请稍后重试。'))
+      .mockResolvedValueOnce(makeJob({ status: 'done', progress: 1, outputJson: '{}' }))
+
+    const api = mockApi({ jobs: { get } })
+    const { result } = renderHook(() =>
+      useJob('job-1', api, { intervalMs: INTERVAL })
+    )
+
+    await settle()
+    expect(result.current.error).toBe('读取任务状态失败，请稍后重试。')
+
+    await advance(INTERVAL * 10)
+    expect(get).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      result.current.refresh()
+      await Promise.resolve()
+    })
+    await settle()
+
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBeNull()
+    expect(result.current.job?.status).toBe('done')
+
+    await advance(INTERVAL * 10)
+    expect(get).toHaveBeenCalledTimes(2)
   })
 
   it('surfaces a missing job as a Chinese error and stops', async () => {
