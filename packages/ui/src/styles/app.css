@@ -544,6 +544,12 @@
   line-height: 1;
 }
 
+.app-banner-success {
+  border-color: var(--tone-ok-border);
+  background: var(--tone-ok-bg);
+  color: var(--tone-ok-ink);
+}
+
 /* ---------- rail ---------- */
 .rail-title {
   padding: 0 var(--space-2) var(--space-3);
@@ -1197,6 +1203,401 @@
 
   .intake-columns,
   .wizard-hints {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- blueprint review ---------- */
+
+.blueprint-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  max-width: 980px;
+  margin: 0 auto;
+  padding-bottom: var(--space-6);
+}
+
+.blueprint-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.blueprint-title {
+  font-family: var(--font-body);
+  font-size: var(--text-3xl);
+}
+
+.blueprint-subtitle {
+  margin-top: var(--space-2);
+  color: var(--ink-muted);
+  font-size: var(--text-md);
+}
+
+.blueprint-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--space-6) 0;
+}
+
+.blueprint-loading-line {
+  height: 18px;
+  border-radius: var(--radius-sm);
+  background: var(--skeleton-base);
+}
+
+.blueprint-loading-line:nth-child(2) {
+  width: 82%;
+}
+
+.blueprint-loading-line:nth-child(3) {
+  width: 64%;
+}
+
+.blueprint-approved-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--tone-ok-border);
+  border-radius: var(--radius-md);
+  background: var(--tone-ok-bg);
+  color: var(--tone-ok-ink);
+  font-size: var(--text-sm);
+}
+
+.blueprint-approved-banner span {
+  opacity: 0.85;
+}
+
+.blueprint-sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.blueprint-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.blueprint-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.blueprint-section-title {
+  font-family: var(--font-body);
+  font-size: var(--text-lg);
+}
+
+.blueprint-section-subtitle {
+  margin-top: var(--space-1);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.blueprint-section-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-2);
+}
+
+.blueprint-section-body {
+  min-width: 0;
+}
+
+.blueprint-premise {
+  font-family: var(--font-body);
+  font-size: var(--text-md);
+  line-height: var(--leading-body);
+}
+
+.blueprint-empty {
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+}
+
+.blueprint-contract {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+}
+
+.blueprint-contract-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.blueprint-contract-term {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.blueprint-contract-value {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.blueprint-rows,
+.anchor-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.blueprint-row,
+.anchor-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+.anchor-row-must {
+  border-left: 3px solid var(--accent);
+}
+
+.blueprint-row-head,
+.anchor-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.blueprint-row-title,
+.anchor-row-title,
+.plan-node-title {
+  font-family: var(--font-body);
+  font-size: var(--text-md);
+}
+
+.blueprint-row-meta {
+  color: var(--ink-faint);
+  font-size: var(--text-xs);
+}
+
+.blueprint-row-text,
+.anchor-row-description,
+.plan-node-summary {
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+}
+
+.blueprint-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.anchor-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.anchor-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.anchor-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.anchor-field input,
+.anchor-field textarea,
+.anchor-field select {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.anchor-field input:focus,
+.anchor-field textarea:focus,
+.anchor-field select:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.anchor-field textarea {
+  resize: vertical;
+  line-height: 1.7;
+}
+
+.anchor-field-error {
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.anchor-edit-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.plan-tree {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-node {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.plan-node-children {
+  margin: var(--space-1) 0 0 var(--space-4);
+}
+
+.plan-node-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+.plan-node-volume {
+  border-left: 3px solid var(--blue);
+}
+
+.plan-node-arc {
+  border-left: 3px solid var(--gold);
+}
+
+.plan-node-chapter {
+  border-left: 3px solid var(--border);
+}
+
+.plan-node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.plan-node-beats {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.8;
+}
+
+.director-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.director-title {
+  font-family: var(--font-body);
+  font-size: var(--text-xl);
+}
+
+.director-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+.director-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.director-card .btn {
+  justify-content: center;
+  margin-top: var(--space-1);
+}
+
+.director-count {
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+}
+
+.director-pending {
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.director-ready {
+  color: var(--jade);
+  font-size: var(--text-xs);
+}
+
+.director-hint {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.director-note {
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.director-m2 {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 900px) {
+  .blueprint-contract {
     grid-template-columns: minmax(0, 1fr);
   }
 }

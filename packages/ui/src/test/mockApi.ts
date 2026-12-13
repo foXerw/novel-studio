@@ -2,7 +2,12 @@ import type {
   AiProviderView,
   AiSettingsInput,
   AiSettingsView,
+  AnchorRow,
+  BibleEntryRow,
+  BlueprintView,
+  EntityRow,
   JobRecord,
+  PlanItemRow,
   ProjectSummary
 } from '@novel-studio/core'
 import type { UiApi } from '../lib/api'
@@ -83,6 +88,118 @@ export function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
   }
 }
 
+const TIMESTAMP = '2026-01-01T00:00:00.000Z'
+
+export function makeEntity(overrides: Partial<EntityRow> = {}): EntityRow {
+  return {
+    id: 'e1',
+    type: 'character',
+    name: '测试角色',
+    aliases: [],
+    summary: '',
+    status: 'active',
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+export function makeBibleEntry(overrides: Partial<BibleEntryRow> = {}): BibleEntryRow {
+  return {
+    id: 'b1',
+    entityId: null,
+    kind: 'rule',
+    title: '测试设定',
+    content: '',
+    status: 'active',
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+export function makeAnchor(overrides: Partial<AnchorRow> = {}): AnchorRow {
+  return {
+    id: 'a1',
+    title: '测试锚点',
+    description: '',
+    type: 'event',
+    hardness: 'must',
+    status: 'planned',
+    approvedAt: null,
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+export function makePlanItem(overrides: Partial<PlanItemRow> = {}): PlanItemRow {
+  return {
+    id: 'plan-1',
+    parentId: null,
+    level: 'volume',
+    title: '测试规划',
+    summary: '',
+    beats: [],
+    status: 'proposed',
+    order: 0,
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+/**
+ * Derived approval fields are intentionally excluded: like the server view
+ * builder, the helper recomputes them so fixtures cannot drift.
+ */
+export type BlueprintViewOverrides = Partial<
+  Omit<BlueprintView, 'mustAnchorCount' | 'approvedMustAnchorCount' | 'approved'>
+>
+
+export function makeBlueprintView(overrides: BlueprintViewOverrides = {}): BlueprintView {
+  const anchors = overrides.anchors ?? []
+  const planItems = overrides.planItems ?? []
+  const mustAnchorCount = anchors.filter((anchor) => anchor.hardness === 'must').length
+  const approvedMustAnchorCount = anchors.filter(
+    (anchor) => anchor.hardness === 'must' && anchor.approvedAt !== null
+  ).length
+  const approved =
+    planItems.length > 0 &&
+    mustAnchorCount > 0 &&
+    approvedMustAnchorCount === mustAnchorCount &&
+    planItems.every((item) => item.status === 'approved')
+
+  return {
+    premise: '',
+    storyContract: { genre: '', tone: '', themes: [], audience: '', endingDirection: '' },
+    entities: [],
+    bibleEntries: [],
+    ...overrides,
+    anchors,
+    planItems,
+    mustAnchorCount,
+    approvedMustAnchorCount,
+    approved
+  }
+}
+
+/** Rebuilds a view after test-side edits while keeping derived counts consistent. */
+export function reviseBlueprintView(
+  view: BlueprintView,
+  changes: BlueprintViewOverrides
+): BlueprintView {
+  return makeBlueprintView({
+    premise: view.premise,
+    storyContract: view.storyContract,
+    entities: view.entities,
+    bibleEntries: view.bibleEntries,
+    anchors: view.anchors,
+    planItems: view.planItems,
+    ...changes
+  })
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -94,6 +211,12 @@ export interface MockBlueprintOverrides {
   intake?: UiApi['blueprint']['intake']
   generate?: UiApi['blueprint']['generate']
   get?: UiApi['blueprint']['get']
+  approveAnchor?: UiApi['blueprint']['approveAnchor']
+  updateAnchor?: UiApi['blueprint']['updateAnchor']
+  updateEntity?: UiApi['blueprint']['updateEntity']
+  updateBibleEntry?: UiApi['blueprint']['updateBibleEntry']
+  updatePlanItem?: UiApi['blueprint']['updatePlanItem']
+  approve?: UiApi['blueprint']['approve']
 }
 
 export interface MockJobsOverrides {
@@ -136,7 +259,13 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     blueprint: {
       intake: blueprint.intake ?? (async () => makeJob({ id: 'job-intake' })),
       generate: blueprint.generate ?? (async () => makeJob({ id: 'job-generate' })),
-      get: blueprint.get ?? (async () => null)
+      get: blueprint.get ?? (async () => null),
+      approveAnchor: blueprint.approveAnchor ?? (async () => makeBlueprintView()),
+      updateAnchor: blueprint.updateAnchor ?? (async () => makeBlueprintView()),
+      updateEntity: blueprint.updateEntity ?? (async () => makeBlueprintView()),
+      updateBibleEntry: blueprint.updateBibleEntry ?? (async () => makeBlueprintView()),
+      updatePlanItem: blueprint.updatePlanItem ?? (async () => makeBlueprintView()),
+      approve: blueprint.approve ?? (async () => makeBlueprintView())
     },
     jobs: {
       get: jobs.get ?? (async () => null),

@@ -1,33 +1,21 @@
-import { APP_NAME } from '@novel-studio/core'
 import { useState } from 'react'
-import { AppShell } from './components/AppShell'
-import { Button } from './components/Button'
-import { Rail, type RailItem } from './components/Rail'
-import { Statusbar } from './components/Statusbar'
-import { Topbar } from './components/Topbar'
 import type { UiApi } from './lib/api'
 import { errorMessage } from './lib/errors'
+import { BlueprintPage } from './pages/BlueprintPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { SettingsPage } from './pages/SettingsPage'
 
 export type AppView = 'library' | 'new' | 'settings' | 'blueprint'
 
-const PLACEHOLDERS: Record<
-  Exclude<AppView, 'library' | 'settings' | 'new'>,
-  { title: string; description: string }
-> = {
-  blueprint: {
-    title: '蓝图纸',
-    description: '项目已打开，蓝图纸审阅将在这里显示。'
-  }
+interface Banner {
+  message: string
+  tone: 'danger' | 'success'
 }
-
-const BLUEPRINT_RAIL_ITEMS: RailItem[] = [{ id: 'blueprint', label: '蓝图纸', active: true }]
 
 export function App({ api }: { api: UiApi }) {
   const [view, setView] = useState<AppView>('library')
-  const [banner, setBanner] = useState<string | null>(null)
+  const [banner, setBanner] = useState<Banner | null>(null)
 
   function navigate(next: AppView) {
     setBanner(null)
@@ -40,13 +28,16 @@ export function App({ api }: { api: UiApi }) {
       await api.projects.open({ projectId })
       setView('blueprint')
     } catch (error) {
-      setBanner(`无法打开项目：${errorMessage(error)}`)
+      setBanner({ message: `无法打开项目：${errorMessage(error)}`, tone: 'danger' })
     }
   }
 
   const bannerNode = banner ? (
-    <div className="app-banner" role="alert">
-      <span className="app-banner-text">{banner}</span>
+    <div
+      className={`app-banner${banner.tone === 'success' ? ' app-banner-success' : ''}`}
+      role={banner.tone === 'success' ? 'status' : 'alert'}
+    >
+      <span className="app-banner-text">{banner.message}</span>
       <button
         type="button"
         className="app-banner-close"
@@ -97,36 +88,17 @@ export function App({ api }: { api: UiApi }) {
     )
   }
 
-  const placeholder = PLACEHOLDERS[view]
-
   return (
     <>
       {bannerNode}
-      <AppShell
-        topbar={
-          <Topbar
-            title={APP_NAME}
-            subtitle={placeholder.title}
-            actions={
-              <Button variant="ghost" onClick={() => navigate('library')}>
-                返回书库
-              </Button>
-            }
-          />
-        }
-        rail={
-          view === 'blueprint' ? (
-            <Rail title="项目导航" items={BLUEPRINT_RAIL_ITEMS} />
-          ) : undefined
-        }
-        statusbar={<Statusbar>本地工作区 · 数据在本机</Statusbar>}
-      >
-        <section className="placeholder-page">
-          <p className="eyebrow">M1 地基</p>
-          <h1>{placeholder.title}</h1>
-          <p>{placeholder.description}</p>
-        </section>
-      </AppShell>
+      <BlueprintPage
+        api={api}
+        onBack={() => navigate('library')}
+        onApproved={() => {
+          setView('library')
+          setBanner({ message: '蓝图已批准', tone: 'success' })
+        }}
+      />
     </>
   )
 }
