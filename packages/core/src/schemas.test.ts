@@ -4,6 +4,9 @@ import type {
   BibleEntryRow,
   BlueprintDraft,
   BlueprintIntake,
+  ChapterContextPreview,
+  ChapterDraft,
+  ChapterView,
   ProjectCreateInput
 } from './types'
 import {
@@ -11,6 +14,9 @@ import {
   BibleEntryRowSchema,
   BlueprintDraftSchema,
   BlueprintIntakeSchema,
+  ChapterContextPreviewSchema,
+  ChapterDraftSchema,
+  ChapterViewSchema,
   DraftPlanItemSchema,
   ProjectCreateInputSchema
 } from './schemas'
@@ -120,6 +126,90 @@ const validDraft = {
   ]
 } satisfies BlueprintDraft
 
+const validChapterDraft: ChapterDraft = {
+  content: '雨落在城墙上。',
+  summary: '守夜人发现钟声停了。'
+}
+
+const validChapterView: ChapterView = {
+  chapter: {
+    id: 'chapter-1',
+    volumeId: 'volume-1',
+    volumeTitle: '第一卷 星港',
+    arcId: null,
+    order: 1,
+    title: '第一章 雨夜',
+    status: 'drafting',
+    canonRevisionId: null,
+    consistencyStatus: 'ok',
+    staleSince: null,
+    verifiedLedgerVersion: 0,
+    povEntityId: null,
+    narratorType: 'limited',
+    storyTimeStartTick: null,
+    storyTimeEndTick: null,
+    storyTimeLabel: '雨夜',
+    targetWordCount: 3000,
+    wordCount: 8,
+    summaryId: 'summary-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  },
+  plan: {
+    id: 'plan-1',
+    title: '第一章 雨夜',
+    summary: '少年第一次听见影子说话。',
+    beats: ['雨夜相遇', '影子开口']
+  },
+  revision: {
+    id: 'revision-1',
+    chapterId: 'chapter-1',
+    revisionNo: 1,
+    parentRevisionId: null,
+    rootRevisionId: 'revision-1',
+    content: '雨落在城墙上。',
+    format: 'markdown',
+    source: 'ai',
+    model: 'test-model',
+    promptVersionId: 'chapter.generate.v1',
+    status: 'draft',
+    wordCount: 8,
+    diffSummary: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    approvedAt: null
+  },
+  summary: '守夜人发现钟声停了。'
+}
+
+const validContextPreview: ChapterContextPreview = {
+  sections: [
+    {
+      id: 'story',
+      label: '故事核心',
+      content: '在雨夜守城的少年听见了影子开口。',
+      estimatedTokens: 18,
+      included: true
+    },
+    {
+      id: 'chapter-plan',
+      label: '本章计划',
+      content: '雨夜相遇；影子开口',
+      estimatedTokens: 10,
+      included: true
+    },
+    {
+      id: 'entities',
+      label: '实体',
+      content: '',
+      estimatedTokens: 0,
+      included: false
+    }
+  ],
+  totalEstimatedTokens: 28,
+  budgetTokens: 12000,
+  droppedFor: ['实体']
+}
+
 const validAiSettings: AiSettingsInput = {
   provider: {
     id: 'provider-1',
@@ -223,6 +313,32 @@ describe('BibleEntryRowSchema', () => {
     }
 
     expect(BibleEntryRowSchema.parse(row)).toEqual(row)
+  })
+})
+
+describe('ChapterDraftSchema', () => {
+  it('accepts generated chapter content and summary', () => {
+    expect(ChapterDraftSchema.parse(validChapterDraft)).toEqual(validChapterDraft)
+  })
+
+  it('rejects empty content', () => {
+    expect(ChapterDraftSchema.safeParse({ content: '', summary: 'x' }).success).toBe(false)
+  })
+
+  it('rejects an empty summary', () => {
+    expect(ChapterDraftSchema.safeParse({ content: '正文', summary: '' }).success).toBe(false)
+  })
+})
+
+describe('ChapterViewSchema', () => {
+  it('accepts a hydrated chapter view', () => {
+    expect(ChapterViewSchema.parse(validChapterView)).toEqual(validChapterView)
+  })
+})
+
+describe('ChapterContextPreviewSchema', () => {
+  it('accepts a budgeted context preview', () => {
+    expect(ChapterContextPreviewSchema.parse(validContextPreview)).toEqual(validContextPreview)
   })
 })
 

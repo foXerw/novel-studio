@@ -5,6 +5,11 @@ import {
   ANCHOR_STATUSES,
   ANCHOR_TYPES,
   BIBLE_ENTRY_STATUSES,
+  CHAPTER_CONSISTENCY_STATUSES,
+  CHAPTER_NARRATOR_TYPES,
+  CHAPTER_REVISION_SOURCES,
+  CHAPTER_REVISION_STATUSES,
+  CHAPTER_STATUSES,
   DRAFT_BIBLE_KINDS,
   ENTITY_STATUSES,
   ENTITY_TYPES,
@@ -13,7 +18,8 @@ import {
   PLAN_ITEM_STATUSES,
   PLAN_LEVELS,
   PROJECT_STATUSES,
-  REVIEW_PRESETS
+  REVIEW_PRESETS,
+  SUMMARY_STATUSES
 } from './enums'
 import type {
   AiProviderInput,
@@ -25,6 +31,14 @@ import type {
   BlueprintDraft,
   BlueprintIntake,
   BlueprintView,
+  ChapterContextPreview,
+  ChapterContextSection,
+  ChapterDetail,
+  ChapterDraft,
+  ChapterListItem,
+  ChapterPlan,
+  ChapterRevisionView,
+  ChapterView,
   DraftAnchor,
   DraftBibleEntry,
   DraftEntity,
@@ -55,6 +69,12 @@ export const DraftBibleKindSchema = z.enum(DRAFT_BIBLE_KINDS)
 export const BibleEntryStatusSchema = z.enum(BIBLE_ENTRY_STATUSES)
 export const ProjectStatusSchema = z.enum(PROJECT_STATUSES)
 export const JobStatusSchema = z.enum(JOB_STATUSES)
+export const ChapterStatusSchema = z.enum(CHAPTER_STATUSES)
+export const ChapterRevisionStatusSchema = z.enum(CHAPTER_REVISION_STATUSES)
+export const ChapterRevisionSourceSchema = z.enum(CHAPTER_REVISION_SOURCES)
+export const ChapterConsistencyStatusSchema = z.enum(CHAPTER_CONSISTENCY_STATUSES)
+export const ChapterNarratorTypeSchema = z.enum(CHAPTER_NARRATOR_TYPES)
+export const SummaryStatusSchema = z.enum(SUMMARY_STATUSES)
 export const AiProtocolSchema = z.enum(AI_PROTOCOLS)
 
 // ---------------------------------------------------------------------------
@@ -339,6 +359,112 @@ export const BlueprintViewSchema: z.ZodType<BlueprintView> = z
     mustAnchorCount: z.number().int().nonnegative(),
     approvedMustAnchorCount: z.number().int().nonnegative(),
     approved: z.boolean()
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Chapters
+// ---------------------------------------------------------------------------
+
+export const ChapterPlanSchema: z.ZodType<ChapterPlan> = z
+  .object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    summary: z.string(),
+    beats: z.array(z.string())
+  })
+  .strict()
+
+export const ChapterListItemSchema: z.ZodType<ChapterListItem> = z
+  .object({
+    id: z.string().min(1),
+    volumeId: z.string().min(1).nullable(),
+    volumeTitle: z.string().nullable(),
+    order: z.number().int().positive(),
+    title: z.string().min(1),
+    status: ChapterStatusSchema,
+    wordCount: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const ChapterRevisionViewSchema: z.ZodType<ChapterRevisionView> = z
+  .object({
+    id: z.string().min(1),
+    chapterId: z.string().min(1),
+    revisionNo: z.number().int().positive(),
+    parentRevisionId: z.string().min(1).nullable(),
+    rootRevisionId: z.string().min(1).nullable(),
+    content: z.string(),
+    format: z.string().min(1),
+    source: ChapterRevisionSourceSchema,
+    model: z.string().nullable(),
+    promptVersionId: z.string().nullable(),
+    status: ChapterRevisionStatusSchema,
+    wordCount: z.number().int().nonnegative(),
+    diffSummary: z.string().nullable(),
+    createdAt: z.string(),
+    approvedAt: z.string().nullable()
+  })
+  .strict()
+
+export const ChapterDetailSchema: z.ZodType<ChapterDetail> = z
+  .object({
+    id: z.string().min(1),
+    volumeId: z.string().min(1).nullable(),
+    volumeTitle: z.string().nullable(),
+    arcId: z.string().min(1).nullable(),
+    order: z.number().int().positive(),
+    title: z.string().min(1),
+    status: ChapterStatusSchema,
+    canonRevisionId: z.string().min(1).nullable(),
+    consistencyStatus: ChapterConsistencyStatusSchema,
+    staleSince: z.string().nullable(),
+    verifiedLedgerVersion: z.number().int().nonnegative().nullable(),
+    povEntityId: z.string().min(1).nullable(),
+    narratorType: ChapterNarratorTypeSchema,
+    storyTimeStartTick: z.number().int().nullable(),
+    storyTimeEndTick: z.number().int().nullable(),
+    storyTimeLabel: z.string().nullable(),
+    targetWordCount: z.number().int().nonnegative().nullable(),
+    wordCount: z.number().int().nonnegative(),
+    summaryId: z.string().min(1).nullable(),
+    createdAt: z.string(),
+    updatedAt: z.string()
+  })
+  .strict()
+
+export const ChapterViewSchema: z.ZodType<ChapterView> = z
+  .object({
+    chapter: ChapterDetailSchema,
+    plan: ChapterPlanSchema,
+    revision: ChapterRevisionViewSchema.nullable(),
+    summary: z.string().nullable()
+  })
+  .strict()
+
+export const ChapterDraftSchema: z.ZodType<ChapterDraft> = z
+  .object({
+    content: z.string().trim().min(1),
+    summary: z.string().trim().min(1)
+  })
+  .strict()
+
+export const ChapterContextSectionSchema: z.ZodType<ChapterContextSection> = z
+  .object({
+    id: z.string().min(1),
+    label: z.string(),
+    content: z.string(),
+    estimatedTokens: z.number().int().nonnegative(),
+    included: z.boolean()
+  })
+  .strict()
+
+export const ChapterContextPreviewSchema: z.ZodType<ChapterContextPreview> = z
+  .object({
+    sections: z.array(ChapterContextSectionSchema),
+    totalEstimatedTokens: z.number().int().nonnegative(),
+    budgetTokens: z.number().int().positive(),
+    droppedFor: z.array(z.string())
   })
   .strict()
 

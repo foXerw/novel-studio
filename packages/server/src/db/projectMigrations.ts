@@ -1,4 +1,5 @@
 import initSql from './migrations/project/001_init.sql?raw'
+import chaptersSql from './migrations/project/002_chapters.sql?raw'
 import { applyMigrationList, type SqlMigration } from './migrate'
 import type { SqliteDatabase } from './sqlite'
 
@@ -10,7 +11,8 @@ import type { SqliteDatabase } from './sqlite'
  * `import.meta.url` (which does not exist in the packaged app).
  */
 export const PROJECT_MIGRATIONS: readonly SqlMigration[] = [
-  { version: 1, description: 'init', sql: initSql, name: '001_init.sql' }
+  { version: 1, description: 'init', sql: initSql, name: '001_init.sql' },
+  { version: 2, description: 'chapters', sql: chaptersSql, name: '002_chapters.sql' }
 ]
 
 /** Applies the bundled project DB migrations to `db` (forward-only, idempotent). */

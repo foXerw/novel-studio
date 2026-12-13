@@ -58,38 +58,124 @@ function migrationRows(db: SqliteDatabase): MigrationRow[] {
     .all()
 }
 
-const M1_PROJECT_TABLES = [
+const M2_PROJECT_TABLES = [
   'anchors',
   'audit_log',
   'bible_entries',
+  'chapter_revisions',
+  'chapters',
   'entities',
   'entity_aliases',
   'jobs',
   'plan_items',
   'plan_revisions',
   'project',
-  'schema_migrations'
+  'schema_migrations',
+  'summaries',
+  'volumes'
 ]
 
 describe('applyProjectMigrations', () => {
-  it('creates exactly the M1 project tables from bundled SQL', () => {
+  it('creates exactly the M2 project tables from bundled SQL', () => {
     const fixture = createFixture()
     try {
-      expect(tableNames(fixture.sqlite)).toEqual(M1_PROJECT_TABLES)
+      expect(tableNames(fixture.sqlite)).toEqual(M2_PROJECT_TABLES)
 
       // The migration SQL is imported as a string by Vite (`?raw`), not read from
       // a filesystem path that would be missing under electron-vite's `out/`.
-      expect(PROJECT_MIGRATIONS).toHaveLength(1)
-      expect(PROJECT_MIGRATIONS[0].sql).toContain('CREATE TABLE entities')
-      expect(PROJECT_MIGRATIONS[0].sql).toContain('CREATE TABLE jobs')
-      expect(PROJECT_MIGRATIONS[0].sql).not.toContain('CREATE TABLE chapters')
+      expect(PROJECT_MIGRATIONS).toHaveLength(2)
+      expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE entities')
+      expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE jobs')
+      expect(PROJECT_MIGRATIONS[0]!.sql).not.toContain('CREATE TABLE chapters')
+      expect(PROJECT_MIGRATIONS[1]).toMatchObject({
+        version: 2,
+        description: 'chapters',
+        name: '002_chapters.sql'
+      })
+      expect(PROJECT_MIGRATIONS[1]!.sql).toContain('CREATE TABLE chapters')
 
       const rows = migrationRows(fixture.sqlite)
-      expect(rows).toHaveLength(1)
+      expect(rows).toHaveLength(2)
       expect(rows[0]).toMatchObject({ version: 1, description: 'init' })
-      expect(Number.isFinite(Date.parse(rows[0].applied_at))).toBe(true)
+      expect(rows[1]).toMatchObject({ version: 2, description: 'chapters' })
+      expect(Number.isFinite(Date.parse(rows[0]!.applied_at))).toBe(true)
+      expect(Number.isFinite(Date.parse(rows[1]!.applied_at))).toBe(true)
     } finally {
       dispose(fixture)
+    }
+  })
+
+  it('migrates v1 to v2 with chapter, volume, revision, and summary tables', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v2-'))
+    const db = openSqlite(join(dir, 'project.db'))
+    try {
+      applyProjectMigrations(db)
+      const tables = db
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        )
+        .all()
+        .map((row) => row.name)
+      expect(tables).toEqual(
+        expect.arrayContaining([
+          'volumes',
+          'chapters',
+          'chapter_revisions',
+          'summaries',
+          'plan_items',
+          'schema_migrations'
+        ])
+      )
+      expect(
+        db
+          .prepare<[], { version: number }>(
+            'SELECT MAX(version) AS version FROM schema_migrations'
+          )
+          .get()
+      ).toEqual({ version: 2 })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('upgrades an existing v1 database without losing data', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-upgrade-'))
+    const db = openSqlite(join(dir, 'project.db'))
+    try {
+      applyMigrationList(db, [PROJECT_MIGRATIONS[0]!], 'project')
+      const now = nowIso()
+      db.prepare<[string, string, string, string]>(
+        'INSERT INTO project (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)'
+      ).run('project-1', '旧项目', now, now)
+      db.prepare<[string, string, string, string, string, string]>(
+        'INSERT INTO entities (id, type, name, aliases_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run('entity-1', 'character', '林澈', '[]', now, now)
+      db.prepare<[string, string, number, string, string, string, string]>(
+        'INSERT INTO plan_items (id, level, "order", title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('plan-1', 'chapter', 1, '第一章 雨夜', 'approved', now, now)
+
+      applyProjectMigrations(db)
+
+      expect(db.prepare('SELECT title FROM project WHERE id = ?').get('project-1')).toEqual({
+        title: '旧项目'
+      })
+      expect(db.prepare('SELECT name FROM entities WHERE id = ?').get('entity-1')).toEqual({
+        name: '林澈'
+      })
+      expect(
+        db.prepare('SELECT title, status FROM plan_items WHERE id = ?').get('plan-1')
+      ).toEqual({ title: '第一章 雨夜', status: 'approved' })
+      expect(
+        db
+          .prepare<[], { version: number }>(
+            'SELECT MAX(version) AS version FROM schema_migrations'
+          )
+          .get()
+      ).toEqual({ version: 2 })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 
@@ -109,8 +195,8 @@ describe('applyProjectMigrations', () => {
         .run()
 
       expect(() => applyProjectMigrations(fixture.sqlite)).not.toThrow()
-      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1])
-      expect(tableNames(fixture.sqlite)).toEqual(M1_PROJECT_TABLES)
+      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2])
+      expect(tableNames(fixture.sqlite)).toEqual(M2_PROJECT_TABLES)
       expect(fixture.db.select().from(entities).all()).toHaveLength(1)
     } finally {
       dispose(fixture)
@@ -380,14 +466,14 @@ describe('applyProjectMigrations', () => {
           'project'
         )
 
-      apply(2, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
+      apply(3, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
       expect(tableNames(fixture.sqlite)).toContain('bundled_ok')
 
       expect(() =>
-        apply(3, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
-      ).toThrow(/003_test\.sql/)
+        apply(4, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
+      ).toThrow(/004_test\.sql/)
       expect(tableNames(fixture.sqlite)).not.toContain('bundled_bad')
-      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2])
+      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3])
     } finally {
       dispose(fixture)
     }

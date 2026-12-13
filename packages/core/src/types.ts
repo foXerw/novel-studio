@@ -4,6 +4,11 @@ import type {
   AnchorStatus,
   AnchorType,
   BibleEntryStatus,
+  ChapterConsistencyStatus,
+  ChapterNarratorType,
+  ChapterRevisionSource,
+  ChapterRevisionStatus,
+  ChapterStatus,
   DraftBibleKind,
   EntityStatus,
   EntityType,
@@ -188,6 +193,120 @@ export interface BlueprintView {
   mustAnchorCount: number
   approvedMustAnchorCount: number
   approved: boolean
+}
+
+// ---------------------------------------------------------------------------
+// Chapters
+// ---------------------------------------------------------------------------
+
+/** Approved chapter plan item as shown beside the chapter body. */
+export interface ChapterPlan {
+  id: string
+  title: string
+  summary: string
+  beats: string[]
+}
+
+/** One row in the studio chapter tree, grouped by volume. */
+export interface ChapterListItem {
+  id: string
+  volumeId: string | null
+  volumeTitle: string | null
+  order: number
+  title: string
+  status: ChapterStatus
+  wordCount: number
+}
+
+/** Persisted `chapter_revisions` row prepared for the renderer. */
+export interface ChapterRevisionView {
+  id: string
+  chapterId: string
+  revisionNo: number
+  parentRevisionId: string | null
+  rootRevisionId: string | null
+  content: string
+  format: string
+  source: ChapterRevisionSource
+  model: string | null
+  promptVersionId: string | null
+  status: ChapterRevisionStatus
+  wordCount: number
+  diffSummary: string | null
+  createdAt: string
+  approvedAt: string | null
+}
+
+/** Chapter header state exposed by `chapters.get`. */
+export interface ChapterDetail {
+  id: string
+  volumeId: string | null
+  volumeTitle: string | null
+  arcId: string | null
+  order: number
+  title: string
+  status: ChapterStatus
+  canonRevisionId: string | null
+  consistencyStatus: ChapterConsistencyStatus
+  staleSince: string | null
+  verifiedLedgerVersion: number | null
+  povEntityId: string | null
+  narratorType: ChapterNarratorType
+  storyTimeStartTick: number | null
+  storyTimeEndTick: number | null
+  storyTimeLabel: string | null
+  targetWordCount: number | null
+  wordCount: number
+  summaryId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** Fully hydrated chapter as consumed by the studio and editor. */
+export interface ChapterView {
+  chapter: ChapterDetail
+  plan: ChapterPlan
+  revision: ChapterRevisionView | null
+  summary: string | null
+}
+
+/** Structured AI output for one chapter draft. */
+export interface ChapterDraft {
+  content: string
+  summary: string
+}
+
+/** One labeled piece of the assembled generation context. */
+export interface ChapterContextSection {
+  id: string
+  label: string
+  content: string
+  estimatedTokens: number
+  included: boolean
+}
+
+/** Budgeted context preview shown before generation and sent to the prompt builder. */
+export interface ChapterContextPreview {
+  sections: ChapterContextSection[]
+  totalEstimatedTokens: number
+  budgetTokens: number
+  droppedFor: string[]
+}
+
+export interface ChapterGenerateInput {
+  chapterId: string
+  instruction?: string
+}
+
+export interface ChapterUpdateDraftInput {
+  chapterId: string
+  revisionId: string
+  content: string
+}
+
+export interface ChapterCommitInput {
+  chapterId: string
+  revisionId: string
 }
 
 /** Input for saving an AI provider. The plaintext key never leaves the main process. */

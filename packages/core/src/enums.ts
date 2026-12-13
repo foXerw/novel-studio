@@ -64,5 +64,30 @@ export type ProjectStatus = (typeof PROJECT_STATUSES)[number]
 export const JOB_STATUSES = ['queued', 'running', 'paused', 'done', 'error', 'cancelled'] as const
 export type JobStatus = (typeof JOB_STATUSES)[number]
 
+export const CHAPTER_STATUSES = ['planned', 'drafting', 'reviewing', 'canon'] as const
+export type ChapterStatus = (typeof CHAPTER_STATUSES)[number]
+
+export const CHAPTER_REVISION_STATUSES = ['draft', 'canon', 'superseded'] as const
+export type ChapterRevisionStatus = (typeof CHAPTER_REVISION_STATUSES)[number]
+
+export const CHAPTER_REVISION_SOURCES = ['ai', 'human', 'hybrid'] as const
+export type ChapterRevisionSource = (typeof CHAPTER_REVISION_SOURCES)[number]
+
+export const CHAPTER_CONSISTENCY_STATUSES = ['ok', 'stale', 'repairing'] as const
+export type ChapterConsistencyStatus = (typeof CHAPTER_CONSISTENCY_STATUSES)[number]
+
+export const CHAPTER_NARRATOR_TYPES = ['limited', 'omniscient', 'unreliable'] as const
+export type ChapterNarratorType = (typeof CHAPTER_NARRATOR_TYPES)[number]
+
+export const VOLUME_STATUSES = ['planned', 'drafting', 'done'] as const
+export type VolumeStatus = (typeof VOLUME_STATUSES)[number]
+
+export const SUMMARY_SCOPES = ['chapter', 'volume', 'arc', 'book'] as const
+export type SummaryScope = (typeof SUMMARY_SCOPES)[number]
+
+/** `draft` stages a generated summary until canon commit promotes it to `active`. */
+export const SUMMARY_STATUSES = ['draft', 'active', 'superseded'] as const
+export type SummaryStatus = (typeof SUMMARY_STATUSES)[number]
+
 export const AI_PROTOCOLS = ['openai_compatible', 'anthropic'] as const
 export type AiProtocol = (typeof AI_PROTOCOLS)[number]
