@@ -6,6 +6,9 @@ import {
   BlueprintDirectionSchema,
   BlueprintIntakeSchema,
   BlueprintViewSchema,
+  ChapterContextPreviewSchema,
+  ChapterListItemSchema,
+  ChapterViewSchema,
   IpcChannels,
   JobRecordSchema,
   ProjectCreateInputSchema,
@@ -15,6 +18,9 @@ import {
   type AiSettingsView,
   type AppInfo,
   type BlueprintView,
+  type ChapterContextPreview,
+  type ChapterListItem,
+  type ChapterView,
   type IpcChannel,
   type IpcResult,
   type JobRecord,
@@ -26,8 +32,12 @@ import type { AiResolvedProvider } from '../ai/types'
 import type { UsageRepository } from '../ai/usage'
 import type { SqliteDatabase } from '../db/sqlite'
 import { JobRunner } from '../jobs/jobRunner'
+import { ChapterRepository } from '../repositories/chapterRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { BlueprintJobService } from '../services/blueprintJobService'
+import { ChapterContextService } from '../services/chapterContext'
+import { ChapterJobService } from '../services/chapterJobService'
+import { ChapterService } from '../services/chapterService'
 
 /** Structural faces of the services so tests can supply fakes. */
 export interface ProjectRegistryLike {
@@ -116,6 +126,28 @@ const UpdatePlanItemInput = z
   .strict()
 const JobIdInput = z.object({ jobId: z.string().min(1) }).strict()
 
+/** Optional author instruction: trimmed, bounded, and omitted when empty. */
+const InstructionInput = z
+  .string()
+  .trim()
+  .max(2000)
+  .optional()
+  .transform((value) => (value === undefined || value === '' ? undefined : value))
+const ChapterIdInput = z.object({ chapterId: z.string().min(1) }).strict()
+const ChapterInstructionInput = z
+  .object({ chapterId: z.string().min(1), instruction: InstructionInput })
+  .strict()
+const ChapterUpdateDraftInput = z
+  .object({
+    chapterId: z.string().min(1),
+    revisionId: z.string().min(1),
+    content: z.string().max(200_000)
+  })
+  .strict()
+const ChapterCommitInput = z
+  .object({ chapterId: z.string().min(1), revisionId: z.string().min(1) })
+  .strict()
+
 // ---------------------------------------------------------------------------
 // Output schemas (the response side of the main boundary)
 // ---------------------------------------------------------------------------
@@ -132,6 +164,10 @@ const ConnectionResultSchema: z.ZodType<AiConnectionTestResult> = z
   .object({ ok: z.boolean(), message: z.string() })
   .strict()
 const NullableBlueprintSchema: z.ZodType<BlueprintView | null> = BlueprintViewSchema.nullable()
+const ChapterListOutput: z.ZodType<ChapterListItem[]> = z.array(ChapterListItemSchema)
+const ChapterViewOutput: z.ZodType<ChapterView> = ChapterViewSchema
+const ChapterContextPreviewOutput: z.ZodType<ChapterContextPreview> =
+  ChapterContextPreviewSchema
 const NullableJobSchema: z.ZodType<JobRecord | null> = JobRecordSchema.nullable()
 const VoidOutput = z.void()
 
@@ -204,6 +240,8 @@ interface ProjectRuntime {
   repo: BlueprintRepository
   jobs: JobRunner
   blueprintJobs: BlueprintJobService
+  chapterService: ChapterService
+  chapterJobs: ChapterJobService
 }
 
 /**
@@ -229,6 +267,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     }
 
     const repo = new BlueprintRepository(active.db)
+    const chapters = new ChapterRepository(active.db)
     const jobs = new JobRunner(active.db)
     const blueprintJobs = new BlueprintJobService({
       repo,
@@ -236,7 +275,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       usage: deps.usage,
       resolveAi: () => deps.aiSettings.resolve()
     })
-    runtime = { projectId: active.summary.id, repo, jobs, blueprintJobs }
+    const chapterService = new ChapterService({
+      chapters,
+      context: new ChapterContextService({ blueprint: repo, chapters })
+    })
+    const chapterJobs = new ChapterJobService({
+      chapters: chapterService,
+      jobs,
+      usage: deps.usage,
+      resolveAi: () => deps.aiSettings.resolve()
+    })
+    runtime = { projectId: active.summary.id, repo, jobs, blueprintJobs, chapterService, chapterJobs }
     return runtime
   }
 
@@ -381,6 +430,38 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
 
     [IpcChannels.blueprintApprove]: handle(VoidInput, BlueprintViewSchema, () =>
       getRuntime().repo.approve()
+    ),
+
+    [IpcChannels.chaptersList]: handle(VoidInput, ChapterListOutput, () =>
+      getRuntime().chapterService.list()
+    ),
+
+    [IpcChannels.chaptersGet]: handle(ChapterIdInput, ChapterViewOutput, (input) =>
+      getRuntime().chapterService.get(input.chapterId)
+    ),
+
+    [IpcChannels.chaptersPreviewContext]: handle(
+      ChapterInstructionInput,
+      ChapterContextPreviewOutput,
+      (input) => getRuntime().chapterService.previewContext(input.chapterId, input.instruction)
+    ),
+
+    [IpcChannels.chaptersGenerate]: handle(ChapterInstructionInput, JobRecordSchema, (input) =>
+      getRuntime().chapterJobs.startGenerate(
+        input.instruction === undefined
+          ? { chapterId: input.chapterId }
+          : { chapterId: input.chapterId, instruction: input.instruction }
+      )
+    ),
+
+    [IpcChannels.chaptersUpdateDraft]: handle(
+      ChapterUpdateDraftInput,
+      ChapterViewOutput,
+      (input) => getRuntime().chapterService.updateDraft(input)
+    ),
+
+    [IpcChannels.chaptersCommit]: handle(ChapterCommitInput, ChapterViewOutput, (input) =>
+      getRuntime().chapterService.commit(input)
     ),
 
     [IpcChannels.jobsGet]: handle(JobIdInput, NullableJobSchema, (input) =>

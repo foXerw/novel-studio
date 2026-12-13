@@ -3,9 +3,9 @@ import { z } from 'zod'
 import { IpcChannels } from './ipc'
 import { IpcResultSchema } from './schemas'
 
-const CHANNEL_PREFIX = /^(app|projects|ai|blueprint|jobs):/
+const CHANNEL_PREFIX = /^(app|projects|ai|blueprint|chapters|jobs):/
 
-/** The full M1 channel contract; extend this list only with new IPC tasks. */
+/** The full channel contract; extend this list only with new IPC tasks. */
 const EXPECTED_CHANNELS = [
   'app:getInfo',
   'projects:list',
@@ -27,6 +27,12 @@ const EXPECTED_CHANNELS = [
   'blueprint:updateBibleEntry',
   'blueprint:updatePlanItem',
   'blueprint:approve',
+  'chapters:list',
+  'chapters:get',
+  'chapters:previewContext',
+  'chapters:generate',
+  'chapters:updateDraft',
+  'chapters:commit',
   'jobs:get',
   'jobs:cancel'
 ] as const
@@ -48,7 +54,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the M1 channel contract', () => {
+  it('exposes exactly the 28-channel contract', () => {
+    expect(values).toHaveLength(28)
+    expect(EXPECTED_CHANNELS).toHaveLength(28)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

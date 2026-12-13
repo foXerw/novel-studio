@@ -59,6 +59,18 @@ export interface UiApi {
     ): Promise<IpcOutput<'blueprint:updatePlanItem'>>
     approve(): Promise<IpcOutput<'blueprint:approve'>>
   }
+  chapters: {
+    list(): Promise<IpcOutput<'chapters:list'>>
+    get(input: IpcInput<'chapters:get'>): Promise<IpcOutput<'chapters:get'>>
+    previewContext(
+      input: IpcInput<'chapters:previewContext'>
+    ): Promise<IpcOutput<'chapters:previewContext'>>
+    generate(input: IpcInput<'chapters:generate'>): Promise<IpcOutput<'chapters:generate'>>
+    updateDraft(
+      input: IpcInput<'chapters:updateDraft'>
+    ): Promise<IpcOutput<'chapters:updateDraft'>>
+    commit(input: IpcInput<'chapters:commit'>): Promise<IpcOutput<'chapters:commit'>>
+  }
   jobs: {
     get(input: IpcInput<'jobs:get'>): Promise<IpcOutput<'jobs:get'>>
     cancel(input: IpcInput<'jobs:cancel'>): Promise<IpcOutput<'jobs:cancel'>>
@@ -109,6 +121,14 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       updateBibleEntry: (input) => call('blueprint:updateBibleEntry', input),
       updatePlanItem: (input) => call('blueprint:updatePlanItem', input),
       approve: () => call('blueprint:approve', undefined)
+    },
+    chapters: {
+      list: () => call('chapters:list', undefined),
+      get: (input) => call('chapters:get', input),
+      previewContext: (input) => call('chapters:previewContext', input),
+      generate: (input) => call('chapters:generate', input),
+      updateDraft: (input) => call('chapters:updateDraft', input),
+      commit: (input) => call('chapters:commit', input)
     },
     jobs: {
       get: (input) => call('jobs:get', input),

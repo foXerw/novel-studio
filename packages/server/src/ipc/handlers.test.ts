@@ -8,11 +8,14 @@ import {
   type AiConnectionTestResult,
   type AiSettingsInput,
   type AiSettingsView,
+  type BlueprintDraft,
+  type ChapterContextPreview,
   type JobRecord,
   type ProjectCreateInput,
   type ProjectSummary
 } from '@novel-studio/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { FakeAiProvider } from '../ai/providers/fake'
 import { AiSettingsService } from '../ai/settings'
 import type {
   AiGenerationRequest,
@@ -25,6 +28,8 @@ import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { JobRepository } from '../jobs/jobRepository'
+import { BlueprintRepository } from '../repositories/blueprintRepository'
+import { ChapterRepository } from '../repositories/chapterRepository'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
 import {
   createIpcHandlers,
@@ -206,6 +211,44 @@ class StubAiSettings implements AiSettingsLike {
   }
 }
 
+const DRAFT_META = {
+  model: 'test-model',
+  promptVersionId: 'chapter.generate.v1',
+  source: 'ai'
+} as const
+
+/** Minimal approved blueprint: one must anchor and one volume plan item. */
+const CHAPTER_BLUEPRINT: BlueprintDraft = {
+  premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
+  storyContract: {
+    genre: '奇幻',
+    tone: '温暖而神秘',
+    themes: [],
+    audience: '青少年奇幻读者',
+    endingDirection: '少年接受光影共存。'
+  },
+  entities: [],
+  bibleEntries: [],
+  anchors: [
+    {
+      title: '雨夜初遇',
+      description: '少年第一次听见影子说话',
+      type: 'event',
+      hardness: 'must'
+    }
+  ],
+  plan: [
+    {
+      key: 'v1',
+      level: 'volume',
+      title: '第一卷 雨夜启程',
+      summary: '少年发现自己能与影子对话。',
+      beats: [],
+      children: []
+    }
+  ]
+}
+
 interface ProjectDbFixture {
   summary: ProjectSummary
   db: SqliteDatabase
@@ -232,6 +275,11 @@ interface HandlerFixture {
   secondProject: ProjectSummary
   activeDb: SqliteDatabase
   jobRepo: JobRepository
+  usage: UsageRepository
+  /** Seeds the approved blueprint and one approved chapter plan item, no chapter row. */
+  seedChapterPlan(chapterId: string): void
+  /** Seeds the plan item and materializes it into a chapter row. */
+  seedChapter(chapterId: string): void
 }
 
 interface FixtureOptions {
@@ -260,6 +308,42 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
   }
   registry.activeProject = { summary: first.summary, db: first.db }
 
+  const chapterRepo = new ChapterRepository(first.db)
+
+  function seedChapterPlan(chapterId: string): void {
+    const blueprint = new BlueprintRepository(first.db)
+    if (blueprint.get() === null) {
+      const view = blueprint.saveDraft(CHAPTER_BLUEPRINT)
+      for (const anchor of view.anchors) {
+        if (anchor.hardness === 'must') {
+          blueprint.approveAnchor(anchor.id)
+        }
+      }
+      blueprint.approve()
+    }
+
+    const now = nowIso()
+    const nextOrder =
+      first.db
+        .prepare<[], { next: number }>(
+          'SELECT COALESCE(MAX("order"), 0) + 1 AS next FROM plan_items'
+        )
+        .get()?.next ?? 1
+    first.db
+      .prepare<[string, number, string, string, string, string]>(
+        `INSERT INTO plan_items (
+           id, level, "order", title, summary, beats_json, status, version, source,
+           approved_at, created_at, updated_at
+         ) VALUES (?, 'chapter', ?, ?, '', '[]', 'approved', 1, 'user', ?, ?, ?)`
+      )
+      .run(chapterId, nextOrder, `第${nextOrder}章 测试`, now, now, now)
+  }
+
+  function seedChapter(chapterId: string): void {
+    seedChapterPlan(chapterId)
+    chapterRepo.materializeFromPlan()
+  }
+
   const handlers = createIpcHandlers({
     appInfo: {
       version: '0.1.0',
@@ -280,7 +364,10 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     project: first.summary,
     secondProject: second.summary,
     activeDb: first.db,
-    jobRepo: new JobRepository(first.db)
+    jobRepo: new JobRepository(first.db),
+    usage,
+    seedChapterPlan,
+    seedChapter
   }
 }
 
@@ -295,6 +382,14 @@ function dispose(fixture: HandlerFixture): void {
 function countJobs(db: SqliteDatabase): number {
   const row = db.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM jobs').get()
   return row?.count ?? 0
+}
+
+function rawJobTarget(db: SqliteDatabase, jobId: string) {
+  return db
+    .prepare<[string], { target_type: string | null; target_id: string | null }>(
+      'SELECT target_type, target_id FROM jobs WHERE id = ?'
+    )
+    .get(jobId)
 }
 
 async function waitForJob(
@@ -330,8 +425,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the contracted channels', () => {
+  it('registers exactly the 28 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
+    expect(channels).toHaveLength(28)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -443,6 +539,12 @@ describe('createIpcHandlers', () => {
     expect(await fixture.handlers[IpcChannels.blueprintGet](undefined)).toEqual(NO_ACTIVE_PROJECT)
     expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: 'any' })).toEqual(NO_ACTIVE_PROJECT)
     expect(await fixture.handlers[IpcChannels.blueprintApprove](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.chaptersList](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.chaptersGet]({ chapterId: 'p1' })).toEqual(
       NO_ACTIVE_PROJECT
     )
   })
@@ -614,5 +716,186 @@ describe('createIpcHandlers', () => {
     })
     expect(reopened).toEqual({ ok: true, data: fixture.project })
     expect(fixture.registry.activeProject?.summary.id).toBe(fixture.project.id)
+  })
+
+  it('materializes approved chapters lazily through chapters:list', async () => {
+    fixture.seedChapterPlan('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    expect(chapterRepo.list()).toEqual([])
+
+    const result = await fixture.handlers[IpcChannels.chaptersList](undefined)
+    expect(result).toMatchObject({
+      ok: true,
+      data: [{ id: 'p1', status: 'planned', wordCount: 0 }]
+    })
+    expect(chapterRepo.list()).toHaveLength(1)
+  })
+
+  it('validates chapter input and returns ChapterView through IPC', async () => {
+    fixture.seedChapter('p1')
+
+    const result = await fixture.handlers[IpcChannels.chaptersGet]({ chapterId: 'p1' })
+    expect(result).toMatchObject({ ok: true, data: { chapter: { id: 'p1' } } })
+
+    expect(await fixture.handlers[IpcChannels.chaptersGet]({})).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.chaptersGet]({ chapterId: 'missing' })).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '章节不存在' }
+    })
+  })
+
+  it('returns a context preview with the trimmed instruction', async () => {
+    fixture.seedChapter('p1')
+
+    const result = await fixture.handlers[IpcChannels.chaptersPreviewContext]({
+      chapterId: 'p1',
+      instruction: '  节奏快一点  '
+    })
+    if (!result.ok) {
+      throw new Error(`expected preview to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const preview = result.data as ChapterContextPreview
+    expect(preview.budgetTokens).toBe(12000)
+    expect(preview.sections).toContainEqual(
+      expect.objectContaining({ id: 'instruction', content: '节奏快一点', included: true })
+    )
+
+    // Whitespace-only instructions are trimmed away and therefore omitted.
+    const blank = await fixture.handlers[IpcChannels.chaptersPreviewContext]({
+      chapterId: 'p1',
+      instruction: '   '
+    })
+    if (!blank.ok) {
+      throw new Error(`expected preview to succeed: ${JSON.stringify(blank.error)}`)
+    }
+    expect((blank.data as ChapterContextPreview).sections.map((section) => section.id)).not.toContain(
+      'instruction'
+    )
+  })
+
+  it('starts a generation job with the trimmed instruction and persists the draft', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue(
+      { content: '第一章正文。', summary: '第一章摘要。' },
+      { inputTokens: 40, outputTokens: 20 }
+    )
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+    fixture.seedChapter('p1')
+
+    const started = await fixture.handlers[IpcChannels.chaptersGenerate]({
+      chapterId: 'p1',
+      instruction: '  节奏快一点  '
+    })
+    if (!started.ok) {
+      throw new Error(`expected generation to start: ${JSON.stringify(started.error)}`)
+    }
+    const job = started.data as JobRecord
+    expect(job).toMatchObject({ type: 'generation', status: 'queued' })
+    expect(JSON.parse(job.inputJson ?? 'null')).toEqual({
+      chapterId: 'p1',
+      instruction: '节奏快一点'
+    })
+    expect(rawJobTarget(fixture.activeDb, job.id)).toEqual({
+      target_type: 'chapter',
+      target_id: 'p1'
+    })
+
+    const done = await waitForJob(fixture.jobRepo, job.id, 'done')
+    const output = JSON.parse(done.outputJson ?? 'null') as {
+      chapterId: string
+      revisionId: string
+    }
+    expect(output.chapterId).toBe('p1')
+
+    const view = await fixture.handlers[IpcChannels.chaptersGet]({ chapterId: 'p1' })
+    expect(view).toMatchObject({
+      ok: true,
+      data: {
+        revision: { id: output.revisionId, status: 'draft', source: 'ai' }
+      }
+    })
+    expect(fixture.usage.list()).toContainEqual(
+      expect.objectContaining({
+        feature: 'generation',
+        providerId: 'stub-provider',
+        model: 'stub-model',
+        inputTokens: 40
+      })
+    )
+  })
+
+  it('rejects generating a canon chapter through IPC', async () => {
+    fixture.seedChapter('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    const draft = chapterRepo.createDraft(
+      'p1',
+      { content: '初稿正文。', summary: '初稿摘要。' },
+      DRAFT_META
+    )
+    chapterRepo.commit('p1', draft.revision!.id)
+
+    const result = await fixture.handlers[IpcChannels.chaptersGenerate]({ chapterId: 'p1' })
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '已定稿章节不能重新生成' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+  })
+
+  it('updates and commits a draft through IPC', async () => {
+    fixture.seedChapter('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    const created = chapterRepo.createDraft(
+      'p1',
+      { content: '初稿正文。', summary: '初稿摘要。' },
+      DRAFT_META
+    )
+    const revisionId = created.revision!.id
+
+    const updated = await fixture.handlers[IpcChannels.chaptersUpdateDraft]({
+      chapterId: 'p1',
+      revisionId,
+      content: '修订后的正文。'
+    })
+    expect(updated).toMatchObject({
+      ok: true,
+      data: {
+        revision: { id: revisionId, content: '修订后的正文。', status: 'draft' }
+      }
+    })
+
+    const committed = await fixture.handlers[IpcChannels.chaptersCommit]({
+      chapterId: 'p1',
+      revisionId
+    })
+    expect(committed).toMatchObject({
+      ok: true,
+      data: { chapter: { status: 'canon' }, revision: { id: revisionId, status: 'canon' } }
+    })
+  })
+
+  it('enforces chapter instruction and content length limits', async () => {
+    expect(
+      await fixture.handlers[IpcChannels.chaptersGenerate]({
+        chapterId: 'p1',
+        instruction: 'x'.repeat(2001)
+      })
+    ).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.chaptersUpdateDraft]({
+        chapterId: 'p1',
+        revisionId: 'r1',
+        content: 'x'.repeat(200_001)
+      })
+    ).toEqual(INVALID_INPUT)
+    expect(
+      await fixture.handlers[IpcChannels.chaptersUpdateDraft]({
+        chapterId: 'p1',
+        revisionId: 'r1'
+      })
+    ).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.chaptersCommit]({ chapterId: 'p1' })).toEqual(
+      INVALID_INPUT
+    )
   })
 })

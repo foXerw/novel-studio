@@ -176,6 +176,44 @@ const INVOCATIONS: Invocation[] = [
     payload: undefined
   },
   {
+    name: 'chapters.list',
+    run: (api) => api.chapters.list(),
+    channel: 'chapters:list',
+    payload: undefined
+  },
+  {
+    name: 'chapters.get',
+    run: (api) => api.chapters.get({ chapterId: 'c1' }),
+    channel: 'chapters:get',
+    payload: { chapterId: 'c1' }
+  },
+  {
+    name: 'chapters.previewContext',
+    run: (api) =>
+      api.chapters.previewContext({ chapterId: 'c1', instruction: '节奏快一点' }),
+    channel: 'chapters:previewContext',
+    payload: { chapterId: 'c1', instruction: '节奏快一点' }
+  },
+  {
+    name: 'chapters.generate',
+    run: (api) => api.chapters.generate({ chapterId: 'c1', instruction: '节奏快一点' }),
+    channel: 'chapters:generate',
+    payload: { chapterId: 'c1', instruction: '节奏快一点' }
+  },
+  {
+    name: 'chapters.updateDraft',
+    run: (api) =>
+      api.chapters.updateDraft({ chapterId: 'c1', revisionId: 'r1', content: '正文' }),
+    channel: 'chapters:updateDraft',
+    payload: { chapterId: 'c1', revisionId: 'r1', content: '正文' }
+  },
+  {
+    name: 'chapters.commit',
+    run: (api) => api.chapters.commit({ chapterId: 'c1', revisionId: 'r1' }),
+    channel: 'chapters:commit',
+    payload: { chapterId: 'c1', revisionId: 'r1' }
+  },
+  {
     name: 'jobs.get',
     run: (api) => api.jobs.get({ jobId: 'j1' }),
     channel: 'jobs:get',

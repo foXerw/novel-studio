@@ -15,6 +15,9 @@ import type {
   BlueprintDirection,
   BlueprintIntake,
   BlueprintView,
+  ChapterContextPreview,
+  ChapterListItem,
+  ChapterView,
   JobRecord,
   ProjectCreateInput,
   ProjectSummary
@@ -50,6 +53,12 @@ export const IpcChannels = {
   blueprintUpdateBibleEntry: 'blueprint:updateBibleEntry',
   blueprintUpdatePlanItem: 'blueprint:updatePlanItem',
   blueprintApprove: 'blueprint:approve',
+  chaptersList: 'chapters:list',
+  chaptersGet: 'chapters:get',
+  chaptersPreviewContext: 'chapters:previewContext',
+  chaptersGenerate: 'chapters:generate',
+  chaptersUpdateDraft: 'chapters:updateDraft',
+  chaptersCommit: 'chapters:commit',
   jobsGet: 'jobs:get',
   jobsCancel: 'jobs:cancel'
 } as const
@@ -90,6 +99,21 @@ export type IpcContract = {
     BlueprintView
   >
   [IpcChannels.blueprintApprove]: IpcMethod<void, BlueprintView>
+  [IpcChannels.chaptersList]: IpcMethod<void, ChapterListItem[]>
+  [IpcChannels.chaptersGet]: IpcMethod<{ chapterId: string }, ChapterView>
+  [IpcChannels.chaptersPreviewContext]: IpcMethod<
+    { chapterId: string; instruction?: string },
+    ChapterContextPreview
+  >
+  [IpcChannels.chaptersGenerate]: IpcMethod<
+    { chapterId: string; instruction?: string },
+    JobRecord
+  >
+  [IpcChannels.chaptersUpdateDraft]: IpcMethod<
+    { chapterId: string; revisionId: string; content: string },
+    ChapterView
+  >
+  [IpcChannels.chaptersCommit]: IpcMethod<{ chapterId: string; revisionId: string }, ChapterView>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
   [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
 }
