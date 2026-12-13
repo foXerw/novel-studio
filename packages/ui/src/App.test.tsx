@@ -4,12 +4,75 @@ import { App } from './App'
 import {
   makeAnchor,
   makeBlueprintView,
+  makeChapter,
+  makeChapterDetail,
+  makeChapterRevision,
+  makeChapterView,
   makePlanItem,
   makeProject,
   mockApi
 } from './test/mockApi'
 
 const EMPTY_COPY = '你脑子里那个故事，可以从一句话开始'
+
+const APPROVED_ANCHOR = makeAnchor({
+  id: 'a1',
+  title: '雨夜相遇',
+  hardness: 'must',
+  approvedAt: '2026-01-02T00:00:00.000Z'
+})
+
+/** A blueprint whose anchors are approved but whose plan still needs sign-off. */
+function blueprintAwaitingApproval() {
+  return makeBlueprintView({
+    anchors: [APPROVED_ANCHOR],
+    planItems: [makePlanItem({ id: 'v1', title: '第一卷 · 雨夜', status: 'proposed' })]
+  })
+}
+
+function approvedBlueprint() {
+  return makeBlueprintView({
+    anchors: [APPROVED_ANCHOR],
+    planItems: [makePlanItem({ id: 'v1', title: '第一卷 · 雨夜', status: 'approved' })]
+  })
+}
+
+function studioChapters() {
+  return [
+    makeChapter({
+      id: 'chapter-1',
+      order: 1,
+      title: '第一章 雨夜',
+      status: 'canon',
+      wordCount: 1200
+    })
+  ]
+}
+
+function canonChapterView() {
+  return makeChapterView({
+    chapter: makeChapterDetail({
+      id: 'chapter-1',
+      order: 1,
+      title: '第一章 雨夜',
+      status: 'canon',
+      canonRevisionId: 'rev-1',
+      wordCount: 5
+    }),
+    plan: {
+      id: 'chapter-1',
+      title: '第一章 雨夜',
+      summary: '雨夜，林昼在城门口遇见旧友。',
+      beats: ['影子开口']
+    },
+    revision: makeChapterRevision({
+      id: 'rev-1',
+      chapterId: 'chapter-1',
+      content: '定稿正文。',
+      status: 'canon'
+    })
+  })
+}
 
 describe('App', () => {
   it('navigates between the library, new-story placeholder, and AI settings', async () => {
@@ -42,33 +105,101 @@ describe('App', () => {
     expect(await screen.findByText('还没有蓝图')).toBeInTheDocument()
   })
 
-  it('returns to the library with a success banner after the blueprint is approved', async () => {
-    const open = vi.fn(async () => makeProject())
-    const get = async () =>
-      makeBlueprintView({
-        anchors: [
-          makeAnchor({
-            id: 'a1',
-            title: '雨夜相遇',
-            hardness: 'must',
-            approvedAt: '2026-01-02T00:00:00.000Z'
-          })
-        ],
-        planItems: [makePlanItem({ id: 'v1', title: '第一卷 · 雨夜', status: 'proposed' })]
-      })
-    const approve = vi.fn(async () =>
-      makeBlueprintView({
-        anchors: [
-          makeAnchor({
-            id: 'a1',
-            title: '雨夜相遇',
-            hardness: 'must',
-            approvedAt: '2026-01-02T00:00:00.000Z'
-          })
-        ],
-        planItems: [makePlanItem({ id: 'v1', title: '第一卷 · 雨夜', status: 'approved' })]
-      })
+  it('opens an approved project in the studio and an unapproved one in blueprint review', async () => {
+    const approved = render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          }
+        })}
+      />
     )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+    approved.unmount()
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => null) }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByText('还没有蓝图')).toBeInTheDocument()
+  })
+
+  it('routes from blueprint approval to the studio and from a chapter back to the studio', async () => {
+    const open = vi.fn(async () => makeProject())
+    const approve = vi.fn(async () => approvedBlueprint())
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          open,
+          blueprint: { get: async () => blueprintAwaitingApproval(), approve },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '蓝图审阅' })).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: '批准蓝图' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+    expect(await screen.findByText('蓝图已批准')).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开定稿' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '第一章 雨夜' })
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+  })
+
+  it('keeps the library with the open-error banner when the blueprint cannot be read', async () => {
+    const open = vi.fn(async () => makeProject())
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          open,
+          blueprint: {
+            get: async () => {
+              throw new Error('蓝图读取失败')
+            }
+          }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+
+    const banner = await screen.findByRole('alert')
+    expect(banner).toHaveTextContent('无法打开项目：蓝图读取失败')
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('button', { name: '打开《测试项目》' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '蓝图审阅' })).not.toBeInTheDocument()
+  })
+
+  it('routes to the studio with a success banner after the blueprint is approved', async () => {
+    const open = vi.fn(async () => makeProject())
+    const get = vi.fn(async () => blueprintAwaitingApproval())
+    const approve = vi.fn(async () => approvedBlueprint())
 
     render(
       <App
@@ -86,7 +217,7 @@ describe('App', () => {
     expect(await screen.findByText('蓝图已批准')).toBeInTheDocument()
     expect(approve).toHaveBeenCalledTimes(1)
     expect(
-      await screen.findByRole('button', { name: '打开《测试项目》' })
+      await screen.findByRole('heading', { name: '这份蓝图还没有可写的章节' })
     ).toBeInTheDocument()
   })
 

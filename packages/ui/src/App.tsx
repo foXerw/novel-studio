@@ -2,11 +2,13 @@ import { useState } from 'react'
 import type { UiApi } from './lib/api'
 import { errorMessage } from './lib/errors'
 import { BlueprintPage } from './pages/BlueprintPage'
+import { ChapterPage } from './pages/ChapterPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { StudioPage } from './pages/StudioPage'
 
-export type AppView = 'library' | 'new' | 'settings' | 'blueprint'
+export type AppView = 'library' | 'new' | 'settings' | 'blueprint' | 'studio' | 'chapter'
 
 interface Banner {
   message: string
@@ -15,6 +17,7 @@ interface Banner {
 
 export function App({ api }: { api: UiApi }) {
   const [view, setView] = useState<AppView>('library')
+  const [activeChapterId, setActiveChapterId] = useState<string | null>(null)
   const [banner, setBanner] = useState<Banner | null>(null)
 
   function navigate(next: AppView) {
@@ -22,14 +25,27 @@ export function App({ api }: { api: UiApi }) {
     setView(next)
   }
 
+  function backToLibrary() {
+    setActiveChapterId(null)
+    navigate('library')
+  }
+
   async function openProject(projectId: string) {
     setBanner(null)
+    setActiveChapterId(null)
     try {
       await api.projects.open({ projectId })
-      setView('blueprint')
+      const blueprint = await api.blueprint.get()
+      setView(blueprint !== null && blueprint.approved ? 'studio' : 'blueprint')
     } catch (error) {
       setBanner({ message: `无法打开项目：${errorMessage(error)}`, tone: 'danger' })
+      setView('library')
     }
+  }
+
+  function openChapter(chapterId: string) {
+    setActiveChapterId(chapterId)
+    navigate('chapter')
   }
 
   const bannerNode = banner ? (
@@ -71,8 +87,11 @@ export function App({ api }: { api: UiApi }) {
         {bannerNode}
         <NewProjectPage
           api={api}
-          onCancel={() => navigate('library')}
-          onComplete={() => navigate('blueprint')}
+          onCancel={backToLibrary}
+          onComplete={() => {
+            setActiveChapterId(null)
+            navigate('blueprint')
+          }}
           onOpenSettings={() => navigate('settings')}
         />
       </>
@@ -83,7 +102,33 @@ export function App({ api }: { api: UiApi }) {
     return (
       <>
         {bannerNode}
-        <SettingsPage api={api} onBack={() => navigate('library')} />
+        <SettingsPage api={api} onBack={backToLibrary} />
+      </>
+    )
+  }
+
+  if (view === 'blueprint') {
+    return (
+      <>
+        {bannerNode}
+        <BlueprintPage
+          api={api}
+          onBack={backToLibrary}
+          onApproved={() => {
+            setActiveChapterId(null)
+            setView('studio')
+            setBanner({ message: '蓝图已批准', tone: 'success' })
+          }}
+        />
+      </>
+    )
+  }
+
+  if (view === 'chapter' && activeChapterId !== null) {
+    return (
+      <>
+        {bannerNode}
+        <ChapterPage api={api} chapterId={activeChapterId} onBack={() => navigate('studio')} />
       </>
     )
   }
@@ -91,13 +136,11 @@ export function App({ api }: { api: UiApi }) {
   return (
     <>
       {bannerNode}
-      <BlueprintPage
+      <StudioPage
         api={api}
-        onBack={() => navigate('library')}
-        onApproved={() => {
-          setView('library')
-          setBanner({ message: '蓝图已批准', tone: 'success' })
-        }}
+        onOpenChapter={openChapter}
+        onBlueprint={() => navigate('blueprint')}
+        onBack={backToLibrary}
       />
     </>
   )
