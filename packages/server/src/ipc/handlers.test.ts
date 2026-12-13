@@ -887,6 +887,42 @@ describe('createIpcHandlers', () => {
     })
   })
 
+  it('rejects committing an empty or whitespace-only draft through IPC', async () => {
+    fixture.seedChapter('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    const created = chapterRepo.createDraft(
+      'p1',
+      { content: '初稿正文。', summary: '初稿摘要。' },
+      DRAFT_META
+    )
+    const revisionId = created.revision!.id
+
+    // Editing to an empty body is allowed (it is just autosave state)...
+    const emptied = await fixture.handlers[IpcChannels.chaptersUpdateDraft]({
+      chapterId: 'p1',
+      revisionId,
+      content: '  \n '
+    })
+    expect(emptied).toMatchObject({
+      ok: true,
+      data: { revision: { id: revisionId, content: '  \n ', status: 'draft' } }
+    })
+
+    // ...but canonizing it is rejected atomically.
+    expect(
+      await fixture.handlers[IpcChannels.chaptersCommit]({ chapterId: 'p1', revisionId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '正文不能为空，无法定稿' }
+    })
+    const view = await fixture.handlers[IpcChannels.chaptersGet]({ chapterId: 'p1' })
+    expect(view).toMatchObject({ ok: true, data: { chapter: { status: 'drafting' } } })
+    const ledger = fixture.activeDb
+      .prepare<[], { ledger_version: number }>('SELECT ledger_version FROM project')
+      .get()
+    expect(ledger?.ledger_version).toBe(0)
+  })
+
   it('enforces chapter instruction and content length limits', async () => {
     expect(
       await fixture.handlers[IpcChannels.chaptersGenerate]({

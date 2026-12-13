@@ -189,6 +189,20 @@ describe('ChapterPage', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 
+  it('disables commit for an empty body and re-enables it after typing', async () => {
+    renderEditor({ view: draftView('  \n ') })
+
+    const textarea = await screen.findByLabelText('正文')
+    const commitButton = screen.getByRole('button', { name: '定稿' })
+    expect(commitButton).toBeDisabled()
+    expect(screen.getByText('正文为空，不能定稿；先写一点正文。')).toBeInTheDocument()
+
+    fireEvent.change(textarea, { target: { value: '一句正文。' } })
+
+    expect(commitButton).toBeEnabled()
+    expect(screen.queryByText('正文为空，不能定稿；先写一点正文。')).not.toBeInTheDocument()
+  })
+
   it('counts characters live with the core counter', async () => {
     renderEditor()
 

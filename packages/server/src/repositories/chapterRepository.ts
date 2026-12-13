@@ -489,7 +489,8 @@ export class ChapterRepository {
           id: chapterRevisions.id,
           chapterId: chapterRevisions.chapterId,
           status: chapterRevisions.status,
-          wordCount: chapterRevisions.wordCount
+          wordCount: chapterRevisions.wordCount,
+          contentText: chapterRevisions.contentText
         })
         .from(chapterRevisions)
         .where(eq(chapterRevisions.id, revisionId))
@@ -502,6 +503,11 @@ export class ChapterRepository {
       }
       if (revision.status !== 'draft') {
         throw new AppError('INVALID_INPUT', '只能定稿草稿版本')
+      }
+      // Canon content is non-empty by plan constraint; an empty or whitespace
+      // body must fail before any row is mutated because M2 canon is terminal.
+      if (revision.contentText.trim().length === 0) {
+        throw new AppError('INVALID_INPUT', '正文不能为空，无法定稿')
       }
 
       // Chapters mirror their approved plan item; a plan item that is no longer

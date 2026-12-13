@@ -181,7 +181,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
 
   const showCommit =
     chapter !== null && chapter.status !== 'canon' && hasDraftRevision
-  const commitDisabled = committing || frozen || saveState === '保存中'
+  // Canon content is non-empty by plan constraint; block the button here too so
+  // an empty body never reaches the server's commit guard.
+  const commitDisabled = committing || frozen || saveState === '保存中' || count === 0
 
   /**
    * Reloads the server view after a stale-revision rejection. Keeps the typed
@@ -293,6 +295,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
 
     const startChapterId = chapterId
     const contentToCommit = contentRef.current
+    // Defense in depth: the disabled button cannot be the only guard.
+    if (contentToCommit.trim().length === 0) return
     const needsFlush = contentToCommit !== lastSavedContent
     let revisionId = currentRevision.id
 
@@ -363,7 +367,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
         ? '本章版本已变化，自动保存已停止；请返回工作室重新打开。'
         : !hasDraftRevision
           ? '当前版本不是草稿，只能阅读。'
-          : '停笔 600 毫秒后自动保存；定稿前会先保存最新正文。'
+          : count === 0
+            ? '正文为空，不能定稿；先写一点正文。'
+            : '停笔 600 毫秒后自动保存；定稿前会先保存最新正文。'
 
   return (
     <AppShell

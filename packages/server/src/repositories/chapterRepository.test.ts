@@ -611,6 +611,51 @@ describe('ChapterRepository.commit', () => {
     }
   })
 
+  it('rejects empty and whitespace-only drafts without side effects', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapterId = fixture.chapters.list()[0]!.id
+      const ledgerVersion = (): number =>
+        fixture.sqlite
+          .prepare<[], { ledger_version: number }>('SELECT ledger_version FROM project')
+          .get()?.ledger_version ?? -1
+      const summaryRows = (): { id: string; status: string; content: string }[] =>
+        fixture.sqlite
+          .prepare<[], { id: string; status: string; content: string }>(
+            'SELECT id, status, content FROM summaries ORDER BY rowid'
+          )
+          .all()
+      const beforeLedger = ledgerVersion()
+      const beforeAudit = readAuditRows(fixture.sqlite)
+
+      for (const content of ['', '  \n\t ']) {
+        const draft = fixture.chapters.createDraft(
+          chapterId,
+          { content, summary: '空稿摘要。' },
+          draftMeta
+        )
+        const error = captureAppError(() =>
+          fixture.chapters.commit(chapterId, draft.revision!.id)
+        )
+        expect(error.code).toBe('INVALID_INPUT')
+        expect(error.message).toBe('正文不能为空，无法定稿')
+
+        const view = fixture.chapters.get(chapterId)
+        expect(view.chapter.status).toBe('drafting')
+        expect(view.revision).toMatchObject({ id: draft.revision!.id, status: 'draft' })
+        expect(ledgerVersion()).toBe(beforeLedger)
+        expect(readAuditRows(fixture.sqlite).filter((row) => row.entity_type === 'chapter')).toEqual(
+          beforeAudit.filter((row) => row.entity_type === 'chapter')
+        )
+      }
+
+      // Draft summaries stay staged, never active.
+      expect(summaryRows().every((row) => row.status !== 'active')).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('rejects a second commit and a draft without a summary', () => {
     const committed = createDraftFixture()
     try {
