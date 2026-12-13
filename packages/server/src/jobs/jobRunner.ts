@@ -81,6 +81,26 @@ export class JobRunner {
   }
 
   /**
+   * R18: true only while this process owns a queued or running job. Persisted
+   * rows left `queued`/`running` by a previous process are deliberately not
+   * live: M1 does not resume them, so blocking project switches on such
+   * orphans would dead-end navigation after an ordinary quit-mid-job.
+   */
+  hasLiveActive(): boolean {
+    for (const queued of this.queue) {
+      if (this.repo.get(queued.id)?.status === 'queued') {
+        return true
+      }
+    }
+    for (const id of this.controllers.keys()) {
+      if (this.repo.get(id)?.status === 'running') {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
    * Requests cancellation. Queued jobs never invoke their handler; running
    * jobs get their signal aborted and are marked `cancelled` immediately.
    * Terminal jobs are returned unchanged.

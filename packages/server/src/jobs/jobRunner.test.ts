@@ -256,6 +256,90 @@ describe('JobRunner failures and cancellation', () => {
   })
 })
 
+describe('JobRunner live activity (R18)', () => {
+  it('reports no live activity before any job is started', () => {
+    const fixture = createFixture()
+    try {
+      expect(fixture.runner.hasLiveActive()).toBe(false)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('reports queued and running jobs owned by this runner as live', async () => {
+    const fixture = createFixture()
+    try {
+      const gate = deferred()
+      const job = fixture.runner.start('blueprint', {}, async () => {
+        await gate.promise
+        return 'done'
+      })
+      expect(fixture.runner.hasLiveActive()).toBe(true)
+
+      await waitFor(() => fixture.runner.get(job.id)?.status === 'running', '任务运行')
+      expect(fixture.runner.hasLiveActive()).toBe(true)
+
+      gate.resolve()
+      await waitForStatus(fixture.runner, job.id, 'done')
+      expect(fixture.runner.hasLiveActive()).toBe(false)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('ignores persisted queued/running rows owned by another runner instance', async () => {
+    const fixture = createFixture()
+    try {
+      const gate = deferred()
+      const running = fixture.runner.start('blueprint', {}, async () => {
+        await gate.promise
+        return 'running'
+      })
+      const queued = fixture.runner.start('blueprint', {}, async () => 'queued')
+      await waitFor(() => fixture.runner.get(running.id)?.status === 'running', '任务运行')
+      expect(fixture.runner.get(queued.id)?.status).toBe('queued')
+
+      const reopened = new JobRunner(fixture.sqlite)
+      expect(reopened.get(running.id)?.status).toBe('running')
+      expect(reopened.get(queued.id)?.status).toBe('queued')
+      expect(reopened.hasLiveActive()).toBe(false)
+
+      gate.resolve()
+      await waitForStatus(fixture.runner, running.id, 'done')
+      await waitForStatus(fixture.runner, queued.id, 'done')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('stops reporting a cancelled job as live immediately', async () => {
+    const fixture = createFixture()
+    try {
+      const job = fixture.runner.start('blueprint', {}, async (ctx) => {
+        await new Promise<never>((_, reject) => {
+          const abort = () => reject(new AppError('AI_CANCELLED', 'AI 请求已取消'))
+          if (ctx.signal.aborted) {
+            abort()
+            return
+          }
+          ctx.signal.addEventListener('abort', abort, { once: true })
+        })
+        throw new Error('unreachable')
+      })
+      await waitFor(() => fixture.runner.get(job.id)?.status === 'running', '任务运行')
+      expect(fixture.runner.hasLiveActive()).toBe(true)
+
+      fixture.runner.cancel(job.id)
+      expect(fixture.runner.hasLiveActive()).toBe(false)
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(fixture.runner.get(job.id)?.status).toBe('cancelled')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
 describe('JobRunner persistence', () => {
   it('exposes a completed job to a new runner instance', async () => {
     const fixture = createFixture()

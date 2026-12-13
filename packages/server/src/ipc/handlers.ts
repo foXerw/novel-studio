@@ -240,18 +240,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     return runtime
   }
 
-  /** R17: a queued/running job pins the active project until it is cancelled. */
+  /**
+   * R17/R18: only a job live in this process pins the active project. The
+   * runner ignores persisted `queued`/`running` rows left by a previous
+   * process, so a restart mid-job cannot dead-end close/switch/delete.
+   */
   function hasActiveJob(): boolean {
-    const active = deps.registry.getActive()
-    if (active === null) {
+    if (deps.registry.getActive() === null) {
       return false
     }
-    const row = active.db
-      .prepare<[], { status: string }>(
-        "SELECT status FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
-      )
-      .get()
-    return row !== undefined
+    return getRuntime().jobs.hasLiveActive()
   }
 
   function assertNoActiveJob(): void {

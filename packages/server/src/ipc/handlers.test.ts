@@ -5,20 +5,33 @@ import {
   AppError,
   IpcChannels,
   nowIso,
+  type AiConnectionTestResult,
   type AiSettingsInput,
+  type AiSettingsView,
   type JobRecord,
   type ProjectCreateInput,
   type ProjectSummary
 } from '@novel-studio/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AiSettingsService } from '../ai/settings'
+import type {
+  AiGenerationRequest,
+  AiGenerationResult,
+  AiProvider,
+  AiResolvedProvider
+} from '../ai/types'
 import { UsageRepository } from '../ai/usage'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { JobRepository } from '../jobs/jobRepository'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
-import { createIpcHandlers, type IpcHandlers, type ProjectRegistryLike } from './handlers'
+import {
+  createIpcHandlers,
+  type AiSettingsLike,
+  type IpcHandlers,
+  type ProjectRegistryLike
+} from './handlers'
 
 const RAW_KEY = 'sk-ipc-secret-123456'
 const INVALID_INPUT = {
@@ -126,6 +139,73 @@ class FakeProjectRegistry implements ProjectRegistryLike {
   }
 }
 
+/** A provider that blocks in `generateObject` until its request signal aborts. */
+class HangingProvider implements AiProvider {
+  private startedResolve!: () => void
+  private settledResolve!: () => void
+  readonly started: Promise<void>
+  readonly settled: Promise<void>
+
+  constructor() {
+    this.started = new Promise<void>((resolve) => {
+      this.startedResolve = resolve
+    })
+    this.settled = new Promise<void>((resolve) => {
+      this.settledResolve = resolve
+    })
+  }
+
+  async generateObject<T>(req: AiGenerationRequest<T>): Promise<AiGenerationResult<T>> {
+    this.startedResolve()
+    try {
+      await new Promise<never>((_, reject) => {
+        const abort = () => reject(new AppError('AI_CANCELLED', 'AI 请求已取消'))
+        if (req.signal?.aborted === true) {
+          abort()
+          return
+        }
+        req.signal?.addEventListener('abort', abort, { once: true })
+      })
+      throw new Error('unreachable')
+    } finally {
+      this.settledResolve()
+    }
+  }
+
+  async testConnection(): Promise<void> {
+    // Not used by these tests.
+  }
+}
+
+/** Minimal AI settings port that resolves to a fixed provider (live-job tests). */
+class StubAiSettings implements AiSettingsLike {
+  private readonly provider: AiProvider
+
+  constructor(provider: AiProvider) {
+    this.provider = provider
+  }
+
+  async getView(): Promise<AiSettingsView> {
+    throw new Error('stub settings: getView is not used')
+  }
+
+  async save(): Promise<AiSettingsView> {
+    throw new Error('stub settings: save is not used')
+  }
+
+  async clearKey(): Promise<AiSettingsView> {
+    throw new Error('stub settings: clearKey is not used')
+  }
+
+  async testConnection(): Promise<AiConnectionTestResult> {
+    return { ok: true, message: '连接成功' }
+  }
+
+  async resolve(): Promise<AiResolvedProvider> {
+    return { provider: this.provider, model: 'stub-model', providerId: 'stub-provider' }
+  }
+}
+
 interface ProjectDbFixture {
   summary: ProjectSummary
   db: SqliteDatabase
@@ -154,15 +234,21 @@ interface HandlerFixture {
   jobRepo: JobRepository
 }
 
-function createFixture(): HandlerFixture {
+interface FixtureOptions {
+  aiSettings?: AiSettingsLike
+}
+
+function createFixture(options: FixtureOptions = {}): HandlerFixture {
   const dir = mkdtempSync(join(tmpdir(), 'novel-studio-ipc-'))
   const library = openSqlite(join(dir, 'library.db'))
   applyLibraryMigrations(library)
 
-  const aiSettings = new AiSettingsService({
-    library,
-    secretStore: new MemorySecretStore()
-  })
+  const aiSettings =
+    options.aiSettings ??
+    new AiSettingsService({
+      library,
+      secretStore: new MemorySecretStore()
+    })
   const usage = new UsageRepository(library)
 
   const registry = new FakeProjectRegistry()
@@ -238,6 +324,11 @@ describe('createIpcHandlers', () => {
   afterEach(() => {
     dispose(fixture)
   })
+
+  function replaceFixture(options: FixtureOptions = {}): void {
+    dispose(fixture)
+    fixture = createFixture(options)
+  }
 
   it('registers exactly the contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
@@ -433,40 +524,95 @@ describe('createIpcHandlers', () => {
     expect(JSON.stringify(result)).not.toContain('sk-secret')
   })
 
+  // R18: rows left queued/running by a previous process must not dead-end
+  // navigation after a restart; only a job live in this process blocks.
   it.each(['queued', 'running'] as const)(
-    'blocks open/close/delete while a blueprint job is %s',
+    'does not treat a persisted %s job from a previous process as live',
     async (status) => {
-      const job = fixture.jobRepo.create({ type: 'blueprint' })
+      const orphan = fixture.jobRepo.create({ type: 'blueprint' })
       if (status === 'running') {
-        fixture.jobRepo.update(job.id, { status: 'running', startedAt: nowIso() })
+        fixture.jobRepo.update(orphan.id, { status: 'running', startedAt: nowIso() })
       }
-      const callsBefore = { ...fixture.registry.calls }
+
+      const opened = await fixture.handlers[IpcChannels.projectsOpen]({
+        projectId: fixture.secondProject.id
+      })
+      expect(opened).toEqual({ ok: true, data: fixture.secondProject })
+      expect(fixture.registry.calls.open).toBe(1)
+
+      expect((await fixture.handlers[IpcChannels.projectsClose](undefined)).ok).toBe(true)
+      expect(fixture.registry.calls.close).toBe(1)
 
       expect(
-        await fixture.handlers[IpcChannels.projectsOpen]({ projectId: fixture.secondProject.id })
-      ).toEqual(JOB_RUNNING)
-      expect(await fixture.handlers[IpcChannels.projectsClose](undefined)).toEqual(JOB_RUNNING)
-      expect(
-        await fixture.handlers[IpcChannels.projectsDelete]({ projectId: fixture.secondProject.id })
-      ).toEqual(JOB_RUNNING)
+        (
+          await fixture.handlers[IpcChannels.projectsDelete]({
+            projectId: fixture.secondProject.id
+          })
+        ).ok
+      ).toBe(true)
+      expect(fixture.registry.calls.delete).toBe(1)
 
-      expect(fixture.registry.calls).toEqual(callsBefore)
-      expect(fixture.registry.activeProject?.summary.id).toBe(fixture.project.id)
+      // Preserved untouched for M2 resumption.
+      expect(fixture.jobRepo.get(orphan.id)?.status).toBe(status)
     }
   )
 
-  it('allows switching projects after the job is cancelled', async () => {
-    const job = fixture.jobRepo.create({ type: 'blueprint' })
-    expect(await fixture.handlers[IpcChannels.projectsOpen]({ projectId: fixture.secondProject.id }))
-      .toEqual(JOB_RUNNING)
+  it('blocks open/close/delete while a live job is running', async () => {
+    const provider = new HangingProvider()
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+
+    const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+    if (!started.ok) {
+      throw new Error(`expected intake to start: ${JSON.stringify(started.error)}`)
+    }
+    const job = started.data as JobRecord
+    await provider.started
+
+    const callsBefore = { ...fixture.registry.calls }
+    expect(
+      await fixture.handlers[IpcChannels.projectsOpen]({ projectId: fixture.secondProject.id })
+    ).toEqual(JOB_RUNNING)
+    expect(await fixture.handlers[IpcChannels.projectsClose](undefined)).toEqual(JOB_RUNNING)
+    expect(
+      await fixture.handlers[IpcChannels.projectsDelete]({ projectId: fixture.secondProject.id })
+    ).toEqual(JOB_RUNNING)
+    expect(fixture.registry.calls).toEqual(callsBefore)
+    expect(fixture.registry.activeProject?.summary.id).toBe(fixture.project.id)
+
+    expect((await fixture.handlers[IpcChannels.jobsCancel]({ jobId: job.id })).ok).toBe(true)
+    await provider.settled
+    await waitForJob(fixture.jobRepo, job.id, 'cancelled')
+  })
+
+  it('allows reopening the old project after cancelling a live job and switching', async () => {
+    const provider = new HangingProvider()
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+
+    const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+    if (!started.ok) {
+      throw new Error(`expected intake to start: ${JSON.stringify(started.error)}`)
+    }
+    const job = started.data as JobRecord
+    await provider.started
+
+    expect(
+      await fixture.handlers[IpcChannels.projectsOpen]({ projectId: fixture.secondProject.id })
+    ).toEqual(JOB_RUNNING)
 
     const cancelled = await fixture.handlers[IpcChannels.jobsCancel]({ jobId: job.id })
-    expect(cancelled.ok).toBe(true)
+    expect(cancelled).toMatchObject({ ok: true, data: { id: job.id, status: 'cancelled' } })
+    await provider.settled
 
-    const opened = await fixture.handlers[IpcChannels.projectsOpen]({
+    const switched = await fixture.handlers[IpcChannels.projectsOpen]({
       projectId: fixture.secondProject.id
     })
-    expect(opened).toMatchObject({ ok: true, data: { id: fixture.secondProject.id } })
+    expect(switched).toEqual({ ok: true, data: fixture.secondProject })
     expect(fixture.registry.activeProject?.summary.id).toBe(fixture.secondProject.id)
+
+    const reopened = await fixture.handlers[IpcChannels.projectsOpen]({
+      projectId: fixture.project.id
+    })
+    expect(reopened).toEqual({ ok: true, data: fixture.project })
+    expect(fixture.registry.activeProject?.summary.id).toBe(fixture.project.id)
   })
 })
