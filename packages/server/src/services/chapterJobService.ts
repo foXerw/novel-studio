@@ -2,12 +2,15 @@ import { AppError, type ChapterGenerateInput, type JobRecord } from '@novel-stud
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
 import { UsageRepository } from '../ai/usage'
 import { JobRunner } from '../jobs/jobRunner'
+import type { ChapterAnalysisService } from './chapterAnalysisService'
 import { ChapterService } from './chapterService'
 
 export interface ChapterJobServiceDeps {
   /** Active project id; every usage row is attributed to it. */
   projectId: string
   chapters: ChapterService
+  /** Runs extraction + L0 on the freshly saved draft before the job completes. */
+  analysis: ChapterAnalysisService
   jobs: JobRunner
   usage: UsageRepository
   resolveAi: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
@@ -15,15 +18,18 @@ export interface ChapterJobServiceDeps {
 
 /**
  * Chapter generation as a persisted `generation` job: resolves the configured
- * AI provider, generates and saves a draft through `ChapterService`, and records
- * every provider call's usage with feature `generation`, attributed to the
- * active project. A canon chapter is
- * rejected before the job row is written; the service re-checks it when the
- * handler runs so a chapter committed while queued is also protected.
+ * AI provider, generates and saves a draft through `ChapterService`, analyzes
+ * the draft revision, and records every provider call's usage (`generation` for
+ * the draft, `extraction` for analysis), attributed to the active project. A
+ * canon chapter is rejected before the job row is written; the service re-checks
+ * it when the handler runs so a chapter committed while queued is also protected.
+ * An analysis failure keeps the saved draft, marks its analysis `error`, and
+ * fails the job.
  */
 export class ChapterJobService {
   private readonly projectId: string
   private readonly chapters: ChapterService
+  private readonly analysis: ChapterAnalysisService
   private readonly jobs: JobRunner
   private readonly usage: UsageRepository
   private readonly resolveAi: ChapterJobServiceDeps['resolveAi']
@@ -31,6 +37,7 @@ export class ChapterJobService {
   constructor(deps: ChapterJobServiceDeps) {
     this.projectId = deps.projectId
     this.chapters = deps.chapters
+    this.analysis = deps.analysis
     this.jobs = deps.jobs
     this.usage = deps.usage
     this.resolveAi = deps.resolveAi
@@ -61,14 +68,32 @@ export class ChapterJobService {
           provider: resolved.provider,
           model: resolved.model,
           signal: ctx.signal,
-          onUsage: (usage) => this.recordUsage(resolved, usage)
+          onUsage: (usage) => this.recordUsage(resolved, usage, 'generation')
         })
-        ctx.progress(0.95)
+        ctx.progress(0.6)
 
         if (generated.revision === null) {
           throw new AppError('INTERNAL', '章节草稿未保存')
         }
-        return { chapterId, revisionId: generated.revision.id }
+        const revisionId = generated.revision.id
+
+        // Analyze in the same job so Canon commit can require a ready revision.
+        // An analysis failure keeps the saved draft and fails the job.
+        await this.analysis.analyze({
+          chapterId,
+          revisionId,
+          provider: resolved.provider,
+          model: resolved.model,
+          signal: ctx.signal,
+          onUsage: (usage) => {
+            this.recordUsage(resolved, usage, 'extraction')
+            // The extraction provider call has returned; L0/persistence follow.
+            ctx.progress(0.85)
+          }
+        })
+        ctx.progress(0.95)
+
+        return { chapterId, revisionId }
       },
       { targetType: 'chapter', targetId: chapterId }
     )
@@ -76,11 +101,12 @@ export class ChapterJobService {
 
   private recordUsage(
     resolved: { model: string; providerId: string },
-    usage: AiGenerationUsage
+    usage: AiGenerationUsage,
+    feature: 'generation' | 'extraction'
   ): void {
     this.usage.record({
       projectId: this.projectId,
-      feature: 'generation',
+      feature,
       providerId: resolved.providerId,
       model: resolved.model,
       inputTokens: usage.inputTokens,

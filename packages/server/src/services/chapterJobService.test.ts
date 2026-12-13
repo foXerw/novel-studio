@@ -6,6 +6,7 @@ import {
   newId,
   nowIso,
   type BlueprintDraft,
+  type ChapterExtraction,
   type JobRecord
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
@@ -18,9 +19,12 @@ import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { JobRunner } from '../jobs/jobRunner'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
+import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { ChapterAnalysisService } from './chapterAnalysisService'
 import { ChapterContextService } from './chapterContext'
 import { ChapterJobService } from './chapterJobService'
 import { ChapterService } from './chapterService'
+import { ExtractionService } from './extractionService'
 
 const draftMeta = {
   model: 'test-model',
@@ -34,6 +38,31 @@ const validDraftResponse = {
   summary: '守夜人发现钟声停了。'
 }
 
+/** Extraction that quotes the generated draft; chapter time covers the draft. */
+function makeExtraction(heroId: string): ChapterExtraction {
+  return {
+    facts: [
+      {
+        subjectId: heroId,
+        predicate: 'has_ability',
+        objectId: null,
+        value: '听见影子说话',
+        validFromTick: null,
+        validToTick: null,
+        timePrecision: 'unknown',
+        narrativeMode: 'reality',
+        truthStatus: 'true',
+        quote: '雨落在城墙上。',
+        confidence: 0.92
+      }
+    ],
+    events: [],
+    knowledge: [],
+    foreshadows: [],
+    chapterTime: { label: '雨夜', startTick: 1, endTick: 10 }
+  }
+}
+
 function makeDraft(): BlueprintDraft {
   return {
     premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
@@ -44,7 +73,22 @@ function makeDraft(): BlueprintDraft {
       audience: '青少年奇幻读者',
       endingDirection: '少年接受光影共存。'
     },
-    entities: [],
+    entities: [
+      {
+        key: 'hero',
+        type: 'character',
+        name: '林昼',
+        aliases: ['影子少年'],
+        summary: '能听见影子说话的失忆少年'
+      },
+      {
+        key: 'shadow',
+        type: 'character',
+        name: '影',
+        aliases: [],
+        summary: '林昼的影子'
+      }
+    ],
     bibleEntries: [],
     anchors: [
       {
@@ -97,6 +141,7 @@ interface JobFixture {
   librarySqlite: SqliteDatabase
   projectId: string
   chapters: ChapterRepository
+  consistency: ConsistencyRepository
   runner: JobRunner
   /** The service under test, named to match the brief's fixture snippet. */
   jobs: ChapterJobService
@@ -141,9 +186,13 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
       blueprint.approveAnchor(anchor.id)
     }
   }
-  blueprint.approve()
+  const approved = blueprint.approve()
   chapters.materializeFromPlan()
   const chapterIds = chapters.list().map((chapter) => chapter.id)
+  const hero = approved.entities.find((entity) => entity.name === '林昼')
+  if (hero === undefined) {
+    throw new Error('测试蓝图缺少主角实体')
+  }
 
   // The second chapter is canon so job-start rejection has a real target.
   const canonChapterId = chapterIds[1]!
@@ -159,15 +208,24 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
     (() => {
       const fake = new FakeAiProvider()
       fake.enqueue(validDraftResponse, { inputTokens: 40, outputTokens: 20 })
+      fake.enqueue(makeExtraction(hero.id), { inputTokens: 80, outputTokens: 30 })
       return fake
     })()
   const runner = new JobRunner(projectSqlite)
   const usage = new UsageRepository(librarySqlite)
+  const consistency = new ConsistencyRepository(projectSqlite)
   const context = new ChapterContextService({ blueprint, chapters })
   const chapterService = new ChapterService({ chapters, context })
+  const analysis = new ChapterAnalysisService({
+    chapters,
+    consistency,
+    extraction: new ExtractionService({ blueprints: blueprint }),
+    blueprints: blueprint
+  })
   const jobs = new ChapterJobService({
     projectId,
     chapters: chapterService,
+    analysis,
     jobs: runner,
     usage,
     resolveAi:
@@ -181,6 +239,7 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
     librarySqlite,
     projectId,
     chapters,
+    consistency,
     runner,
     jobs,
     usage,
@@ -239,6 +298,13 @@ function jobCount(fixture: JobFixture): number {
   return row?.count ?? 0
 }
 
+function countRows(fixture: JobFixture, table: string): number {
+  const row = fixture.projectSqlite
+    .prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`)
+    .get()
+  return row?.count ?? 0
+}
+
 /** A provider that blocks until its request signal is aborted. */
 class HangingProvider implements AiProvider {
   private startedResolve!: () => void
@@ -277,6 +343,27 @@ class HangingProvider implements AiProvider {
   }
 }
 
+/** Succeeds on the generation call, then fails the extraction with a typed error. */
+class ExtractionFailingProvider implements AiProvider {
+  calls = 0
+
+  async generateObject<T>(req: AiGenerationRequest<T>): Promise<AiGenerationResult<T>> {
+    void req
+    this.calls += 1
+    if (this.calls === 1) {
+      return {
+        object: validDraftResponse as T,
+        usage: { inputTokens: 40, outputTokens: 20 }
+      }
+    }
+    throw new AppError('AI_HTTP_TIMEOUT', '抽取服务暂不可用')
+  }
+
+  async testConnection(): Promise<void> {
+    // Unused in these tests.
+  }
+}
+
 describe('ChapterJobService', () => {
   it('runs a generation job, persists the draft, and records usage', async () => {
     const fixture = createJobFixture()
@@ -302,18 +389,33 @@ describe('ChapterJobService', () => {
         chapterId: string
         revisionId: string
       }
-      expect(output.chapterId).toBe(fixture.chapterId)
+      // The generation job's output contract is unchanged by analysis.
+      expect(output).toEqual({
+        chapterId: fixture.chapterId,
+        revisionId: expect.any(String)
+      })
 
       const view = fixture.chapters.get(fixture.chapterId)
       expect(view.revision).toMatchObject({
         id: output.revisionId,
         status: 'draft',
         source: 'ai',
-        model: 'test-model'
+        model: 'test-model',
+        analysisStatus: 'ready'
       })
       expect(view.summary).toBe(validDraftResponse.summary)
 
-      expect(fixture.usage.list()).toContainEqual(
+      const analysis = fixture.consistency.getAnalysis(fixture.chapterId)
+      expect(analysis).toMatchObject({
+        revisionId: output.revisionId,
+        status: 'ready',
+        candidates: { total: 1, pending: 1, accepted: 0, rejected: 0 },
+        chapterTime: { label: '雨夜', startTick: 1, endTick: 10 }
+      })
+
+      const rows = fixture.usage.list(fixture.projectId)
+      expect(rows).toHaveLength(2)
+      expect(rows).toContainEqual(
         expect.objectContaining({
           projectId: fixture.projectId,
           feature: 'generation',
@@ -323,11 +425,21 @@ describe('ChapterJobService', () => {
           outputTokens: 20
         })
       )
-      // The row is attributed to the supplied project, not a null project.
-      expect(fixture.usage.list(fixture.projectId)).toHaveLength(1)
+      expect(rows).toContainEqual(
+        expect.objectContaining({
+          projectId: fixture.projectId,
+          feature: 'extraction',
+          providerId: 'provider-1',
+          model: 'test-model',
+          inputTokens: 80,
+          outputTokens: 30
+        })
+      )
 
-      const request = (fixture.provider as FakeAiProvider).calls[0]
-      expect(request?.prompt).toContain('节奏快一点')
+      const calls = (fixture.provider as FakeAiProvider).calls
+      expect(calls).toHaveLength(2)
+      expect(calls[0]?.prompt).toContain('节奏快一点')
+      expect(calls[1]?.prompt).toContain(longContent)
     } finally {
       dispose(fixture)
     }
@@ -369,17 +481,64 @@ describe('ChapterJobService', () => {
     const provider = new FakeAiProvider()
     provider.enqueue({ content: '', summary: '' }, { inputTokens: 5, outputTokens: 3 })
     provider.enqueue(validDraftResponse, { inputTokens: 15, outputTokens: 9 })
+    provider.enqueue(
+      {
+        facts: [],
+        events: [],
+        knowledge: [],
+        foreshadows: [],
+        chapterTime: { label: null, startTick: null, endTick: null }
+      },
+      { inputTokens: 25, outputTokens: 7 }
+    )
     const fixture = createJobFixture({ provider })
     try {
       const job = fixture.jobs.startGenerate({ chapterId: fixture.chapterId })
       await waitForJob(fixture, job.id, 'done')
 
       const rows = fixture.usage.list()
-      expect(rows).toHaveLength(2)
-      expect(rows.every((row) => row.feature === 'generation')).toBe(true)
+      expect(rows).toHaveLength(3)
+      expect(rows.filter((row) => row.feature === 'generation')).toHaveLength(2)
+      expect(rows.filter((row) => row.feature === 'extraction')).toHaveLength(1)
       expect(rows.every((row) => row.projectId === fixture.projectId)).toBe(true)
-      expect(rows.reduce((total, row) => total + row.inputTokens, 0)).toBe(20)
+      expect(
+        rows
+          .filter((row) => row.feature === 'generation')
+          .reduce((total, row) => total + row.inputTokens, 0)
+      ).toBe(20)
       expect(fixture.chapters.get(fixture.chapterId).revision?.status).toBe('draft')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('keeps the draft and records an analysis error when analysis fails after generation', async () => {
+    const provider = new ExtractionFailingProvider()
+    const fixture = createJobFixture({ provider })
+    try {
+      const job = fixture.jobs.startGenerate({ chapterId: fixture.chapterId })
+      const errored = await waitForJob(fixture, job.id, 'error')
+      expect(errored.error).toContain('抽取服务暂不可用')
+
+      const view = fixture.chapters.get(fixture.chapterId)
+      expect(view.revision).toMatchObject({
+        status: 'draft',
+        model: 'test-model',
+        analysisStatus: 'error'
+      })
+      expect(view.revision?.analysisError).toContain('抽取服务暂不可用')
+
+      const analysis = fixture.consistency.getAnalysis(fixture.chapterId)
+      expect(analysis?.status).toBe('error')
+      expect(analysis?.candidates.total).toBe(0)
+
+      // Only the provider call that completed recorded usage.
+      const rows = fixture.usage.list()
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.feature).toBe('generation')
+      for (const table of ['facts', 'events', 'knowledge', 'foreshadows']) {
+        expect(countRows(fixture, table)).toBe(0)
+      }
     } finally {
       dispose(fixture)
     }

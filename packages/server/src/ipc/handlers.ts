@@ -34,10 +34,14 @@ import type { SqliteDatabase } from '../db/sqlite'
 import { JobRunner } from '../jobs/jobRunner'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
+import { ConsistencyRepository } from '../repositories/consistencyRepository'
 import { BlueprintJobService } from '../services/blueprintJobService'
+import { ChapterAnalysisJobService } from '../services/chapterAnalysisJobService'
+import { ChapterAnalysisService } from '../services/chapterAnalysisService'
 import { ChapterContextService } from '../services/chapterContext'
 import { ChapterJobService } from '../services/chapterJobService'
 import { ChapterService } from '../services/chapterService'
+import { ExtractionService } from '../services/extractionService'
 
 /** Structural faces of the services so tests can supply fakes. */
 export interface ProjectRegistryLike {
@@ -238,10 +242,13 @@ function handle<I, O>(
 interface ProjectRuntime {
   projectId: string
   repo: BlueprintRepository
+  consistency: ConsistencyRepository
   jobs: JobRunner
   blueprintJobs: BlueprintJobService
   chapterService: ChapterService
   chapterJobs: ChapterJobService
+  analysis: ChapterAnalysisService
+  analysisJobs: ChapterAnalysisJobService
 }
 
 /**
@@ -268,6 +275,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
 
     const repo = new BlueprintRepository(active.db)
     const chapters = new ChapterRepository(active.db)
+    const consistency = new ConsistencyRepository(active.db)
     const jobs = new JobRunner(active.db)
     const blueprintJobs = new BlueprintJobService({
       repo,
@@ -279,14 +287,39 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       chapters,
       context: new ChapterContextService({ blueprint: repo, chapters })
     })
+    const analysis = new ChapterAnalysisService({
+      chapters,
+      consistency,
+      extraction: new ExtractionService({ blueprints: repo }),
+      blueprints: repo
+    })
     const chapterJobs = new ChapterJobService({
       projectId: active.summary.id,
+      chapters: chapterService,
+      analysis,
+      jobs,
+      usage: deps.usage,
+      resolveAi: () => deps.aiSettings.resolve()
+    })
+    const analysisJobs = new ChapterAnalysisJobService({
+      projectId: active.summary.id,
+      analysis,
       chapters: chapterService,
       jobs,
       usage: deps.usage,
       resolveAi: () => deps.aiSettings.resolve()
     })
-    runtime = { projectId: active.summary.id, repo, jobs, blueprintJobs, chapterService, chapterJobs }
+    runtime = {
+      projectId: active.summary.id,
+      repo,
+      consistency,
+      jobs,
+      blueprintJobs,
+      chapterService,
+      chapterJobs,
+      analysis,
+      analysisJobs
+    }
     return runtime
   }
 

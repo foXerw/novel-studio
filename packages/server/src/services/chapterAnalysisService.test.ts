@@ -1,0 +1,528 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  AppError,
+  newId,
+  nowIso,
+  type BlueprintDraft,
+  type ChapterExtraction
+} from '@novel-studio/core'
+import { describe, expect, it } from 'vitest'
+import { EXTRACTION_PROMPT_VERSION_ID } from '../ai/prompts'
+import { FakeAiProvider } from '../ai/providers/fake'
+import { applyProjectMigrations } from '../db/projectMigrations'
+import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { BlueprintRepository } from '../repositories/blueprintRepository'
+import { ChapterRepository } from '../repositories/chapterRepository'
+import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { ChapterAnalysisService } from './chapterAnalysisService'
+import { ExtractionService } from './extractionService'
+
+const CHAPTER_CONTENT = '雨夜，林昼在钟楼下听见影说话。他握紧青铜钥匙。'
+
+const draftMeta = {
+  model: 'test-model',
+  promptVersionId: 'chapter.generate.v1',
+  source: 'ai'
+} as const
+
+const storyContract = {
+  genre: '奇幻',
+  tone: '温暖而神秘',
+  themes: ['成长', '身份认同'],
+  audience: '青少年奇幻读者',
+  endingDirection: '少年接受光影共存。'
+} as const
+
+function makeDraft(): BlueprintDraft {
+  return {
+    premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
+    storyContract: { ...storyContract, themes: [...storyContract.themes] },
+    entities: [
+      {
+        key: 'hero',
+        type: 'character',
+        name: '林昼',
+        aliases: ['影子少年'],
+        summary: '能听见影子说话的失忆少年'
+      },
+      {
+        key: 'shadow',
+        type: 'character',
+        name: '影',
+        aliases: [],
+        summary: '林昼的影子，拥有王国记忆'
+      },
+      {
+        key: 'city',
+        type: 'location',
+        name: '无光之城',
+        aliases: [],
+        summary: '被抹去的王国残影'
+      },
+      {
+        key: 'key',
+        type: 'item',
+        name: '青铜钥匙',
+        aliases: [],
+        summary: '开启无光之城的钥匙'
+      }
+    ],
+    bibleEntries: [],
+    anchors: [
+      {
+        title: '雨夜初遇',
+        description: '林昼第一次听见影说话',
+        type: 'event',
+        hardness: 'must',
+        targetChapterStart: 1,
+        targetChapterEnd: 2
+      }
+    ],
+    plan: [
+      {
+        key: 'v1',
+        level: 'volume',
+        title: '第一卷 雨夜启程',
+        summary: '少年发现自己能与影子对话。',
+        beats: [],
+        children: [
+          {
+            key: 'v1c1',
+            level: 'chapter',
+            title: '第一章 雨夜',
+            summary: '少年第一次听见影子说话。',
+            beats: [],
+            children: []
+          },
+          {
+            key: 'v1c2',
+            level: 'chapter',
+            title: '第二章 无光之城',
+            summary: '少年跟随影子进入被抹去的城市。',
+            beats: [],
+            children: []
+          }
+        ]
+      }
+    ]
+  }
+}
+
+interface EntityIds {
+  hero: string
+  shadow: string
+  city: string
+  key: string
+}
+
+function makeExtraction(ids: EntityIds): ChapterExtraction {
+  return {
+    facts: [
+      {
+        subjectId: ids.hero,
+        predicate: 'has_ability',
+        objectId: null,
+        value: '听见影子说话',
+        validFromTick: null,
+        validToTick: null,
+        timePrecision: 'unknown',
+        narrativeMode: 'reality',
+        truthStatus: 'true',
+        quote: '林昼在钟楼下听见影说话',
+        confidence: 0.92
+      }
+    ],
+    events: [
+      {
+        title: '雨夜低语',
+        description: '林昼在钟楼下听见影说话。',
+        participantIds: [ids.hero, ids.shadow],
+        locationId: ids.city,
+        storyTick: 10,
+        narrativeMode: 'reality',
+        truthStatus: 'true',
+        quote: '雨夜，林昼在钟楼下听见影说话',
+        confidence: 0.9
+      }
+    ],
+    knowledge: [
+      {
+        characterId: ids.hero,
+        targetType: 'entity',
+        targetId: ids.city,
+        propositionText: null,
+        learnedAtTick: 10,
+        status: 'knows',
+        quote: '他握紧青铜钥匙',
+        confidence: 0.85
+      }
+    ],
+    foreshadows: [
+      {
+        action: 'plant',
+        title: '青铜钥匙的秘密',
+        description: '钥匙将在后续开启无光之城。',
+        relatedEntityIds: [ids.hero, ids.key],
+        dueByChapterOrder: 5,
+        quote: '他握紧青铜钥匙',
+        confidence: 0.8
+      }
+    ],
+    chapterTime: { label: '雨夜', startTick: 10, endTick: 10 }
+  }
+}
+
+function withUnplantedPayoff(extraction: ChapterExtraction): ChapterExtraction {
+  return {
+    ...extraction,
+    foreshadows: [
+      ...extraction.foreshadows,
+      {
+        action: 'payoff',
+        title: '断裂的剑',
+        description: '断裂的剑被拔出。',
+        relatedEntityIds: [],
+        dueByChapterOrder: null,
+        quote: '他握紧青铜钥匙',
+        confidence: 0.9
+      }
+    ]
+  }
+}
+
+interface AnalysisFixture {
+  dir: string
+  sqlite: SqliteDatabase
+  projectId: string
+  chapterId: string
+  revisionId: string
+  ids: EntityIds
+  chapters: ChapterRepository
+  consistency: ConsistencyRepository
+  analysis: ChapterAnalysisService
+}
+
+/** Approved blueprint plus one AI draft on the second chapter (order 2). */
+function createFixture(): AnalysisFixture {
+  const dir = mkdtempSync(join(tmpdir(), 'novel-studio-chapter-analysis-'))
+  const sqlite = openSqlite(join(dir, 'project.db'))
+  applyProjectMigrations(sqlite)
+
+  const projectId = newId()
+  const now = nowIso()
+  sqlite
+    .prepare<[string, string, string, string]>(
+      `INSERT INTO project (id, title, story_contract_json, created_at, updated_at)
+       VALUES (?, ?, '{}', ?, ?)`
+    )
+    .run(projectId, '测试项目', now, now)
+
+  const blueprints = new BlueprintRepository(sqlite)
+  const saved = blueprints.saveDraft(makeDraft())
+  for (const anchor of saved.anchors) {
+    if (anchor.hardness === 'must') {
+      blueprints.approveAnchor(anchor.id)
+    }
+  }
+  const approved = blueprints.approve()
+  const entityId = (name: string): string => {
+    const entity = approved.entities.find((candidate) => candidate.name === name)
+    if (entity === undefined) {
+      throw new Error(`测试蓝图缺少实体：${name}`)
+    }
+    return entity.id
+  }
+  const ids: EntityIds = {
+    hero: entityId('林昼'),
+    shadow: entityId('影'),
+    city: entityId('无光之城'),
+    key: entityId('青铜钥匙')
+  }
+
+  const chapters = new ChapterRepository(sqlite)
+  chapters.materializeFromPlan()
+  const chapterId = chapters.list()[1]!.id
+  const created = chapters.createDraft(
+    chapterId,
+    { content: CHAPTER_CONTENT, summary: '林昼在雨夜听见影说话。' },
+    draftMeta
+  )
+  const consistency = new ConsistencyRepository(sqlite)
+  const analysis = new ChapterAnalysisService({
+    chapters,
+    consistency,
+    extraction: new ExtractionService({ blueprints }),
+    blueprints
+  })
+
+  return {
+    dir,
+    sqlite,
+    projectId,
+    chapterId,
+    revisionId: created.revision!.id,
+    ids,
+    chapters,
+    consistency,
+    analysis
+  }
+}
+
+function dispose(fixture: AnalysisFixture): void {
+  fixture.sqlite.close()
+  rmSync(fixture.dir, { recursive: true, force: true })
+}
+
+function countRows(fixture: AnalysisFixture, table: string): number {
+  const row = fixture.sqlite
+    .prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`)
+    .get()
+  return row?.count ?? 0
+}
+
+/** Committed chapter-1 fact: hero is already dead before chapter 2. */
+function insertDeadFact(fixture: AnalysisFixture): void {
+  const now = nowIso()
+  fixture.sqlite
+    .prepare<[string, string, string, string, string]>(
+      `INSERT INTO facts
+         (id, subject_id, predicate, value_json, revealed_in_order, time_precision,
+          source_quote, narrative_mode, truth_status, status, confidence, created_at, updated_at)
+       VALUES (?, ?, 'alive', ?, 1, 'exact', '林昼已经死了。', 'reality', 'true', 'active', 0.9, ?, ?)`
+    )
+    .run(newId(), fixture.ids.hero, JSON.stringify('false'), now, now)
+}
+
+function insertionOrderedRunIds(fixture: AnalysisFixture): string[] {
+  return fixture.sqlite
+    .prepare<[], { id: string }>('SELECT id FROM extraction_runs ORDER BY rowid')
+    .all()
+    .map((row) => row.id)
+}
+
+describe('ChapterAnalysisService.analyze', () => {
+  it('extracts, persists candidates and L0, completes the run, and marks the revision ready', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = new FakeAiProvider()
+      provider.enqueue(makeExtraction(fixture.ids), { inputTokens: 100, outputTokens: 40 })
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result).toEqual({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        status: 'ready',
+        extractionRunId: expect.any(String),
+        candidates: { total: 4, pending: 4, accepted: 0, rejected: 0 },
+        issues: [],
+        chapterTime: { label: '雨夜', startTick: 10, endTick: 10 }
+      })
+
+      const run = fixture.sqlite
+        .prepare<
+          [string],
+          { status: string; model: string; prompt_version_id: string; stats_json: string }
+        >(
+          'SELECT status, model, prompt_version_id, stats_json FROM extraction_runs WHERE id = ?'
+        )
+        .get(result.extractionRunId!)
+      expect(run).toMatchObject({
+        status: 'done',
+        model: 'test-model',
+        prompt_version_id: EXTRACTION_PROMPT_VERSION_ID
+      })
+      expect(JSON.parse(run!.stats_json)).toEqual({
+        chapterTime: { label: '雨夜', startTick: 10, endTick: 10 },
+        total: 4,
+        pending: 4,
+        accepted: 0,
+        rejected: 0
+      })
+
+      const revision = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get(fixture.revisionId)
+      expect(revision).toEqual({ analysis_status: 'ready', analysis_error: null })
+
+      const candidates = fixture.sqlite
+        .prepare<[], { status: string; confidence: number; source_quote: string }>(
+          'SELECT status, confidence, source_quote FROM fact_candidates ORDER BY rowid'
+        )
+        .all()
+      expect(candidates).toHaveLength(4)
+      expect(candidates.every((row) => row.status === 'pending')).toBe(true)
+      expect(candidates.map((row) => row.confidence)).toEqual([0.92, 0.9, 0.85, 0.8])
+
+      // Analysis never writes the Canon ledger.
+      for (const table of ['facts', 'events', 'knowledge', 'foreshadows', 'foreshadow_links']) {
+        expect(countRows(fixture, table)).toBe(0)
+      }
+
+      expect(fixture.analysis.getAnalysis(fixture.chapterId)).toEqual(result)
+      const request = provider.calls[0]
+      expect(request?.prompt).toContain(CHAPTER_CONTENT)
+      expect(request?.model).toBe('test-model')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('runs L0 against the prior state slice and persists its issues', async () => {
+    const fixture = createFixture()
+    try {
+      insertDeadFact(fixture)
+      const provider = new FakeAiProvider()
+      provider.enqueue(makeExtraction(fixture.ids), { inputTokens: 10, outputTokens: 5 })
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          severity: 'blocker',
+          category: 'consistency',
+          title: '已死亡角色参与事件',
+          targetType: 'event',
+          dedupKey: `l0:dead:${fixture.ids.hero}`
+        })
+      )
+      expect(
+        fixture.consistency.listOpenBlockers(fixture.chapterId, fixture.revisionId)
+      ).toEqual(result.issues)
+      // The prior fact is a committed ledger row; analysis must not add another.
+      expect(countRows(fixture, 'facts')).toBe(1)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('fails the extraction run and marks the revision error when extraction throws', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = new FakeAiProvider()
+
+      const error = await fixture.analysis
+        .analyze({
+          chapterId: fixture.chapterId,
+          revisionId: fixture.revisionId,
+          provider,
+          model: 'test-model'
+        })
+        .catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('INTERNAL')
+
+      const revision = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get(fixture.revisionId)
+      expect(revision?.analysis_status).toBe('error')
+      expect(revision?.analysis_error).toContain('FakeAiProvider')
+
+      const runs = fixture.sqlite
+        .prepare<[], { status: string; error: string | null }>(
+          'SELECT status, error FROM extraction_runs ORDER BY rowid'
+        )
+        .all()
+      expect(runs).toHaveLength(1)
+      expect(runs[0]?.status).toBe('error')
+      expect(runs[0]?.error).toContain('FakeAiProvider')
+
+      expect(countRows(fixture, 'fact_candidates')).toBe(0)
+      for (const table of ['facts', 'events', 'knowledge', 'foreshadows']) {
+        expect(countRows(fixture, table)).toBe(0)
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('supersedes prior pending candidates and open L0 issues on re-analysis', async () => {
+    const fixture = createFixture()
+    try {
+      const firstProvider = new FakeAiProvider()
+      firstProvider.enqueue(withUnplantedPayoff(makeExtraction(fixture.ids)))
+      const first = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: firstProvider,
+        model: 'test-model'
+      })
+      expect(first.issues).toHaveLength(1)
+      expect(first.candidates.pending).toBe(5)
+
+      const secondProvider = new FakeAiProvider()
+      secondProvider.enqueue(makeExtraction(fixture.ids))
+      const second = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: secondProvider,
+        model: 'test-model'
+      })
+
+      expect(second.status).toBe('ready')
+      expect(second.issues).toEqual([])
+      expect(second.candidates).toEqual({ total: 9, pending: 4, accepted: 0, rejected: 5 })
+      expect(second.extractionRunId).not.toBe(first.extractionRunId)
+      expect(insertionOrderedRunIds(fixture)).toEqual([
+        first.extractionRunId,
+        second.extractionRunId
+      ])
+
+      const candidateRows = fixture.sqlite
+        .prepare<[], { status: string; resolved_at: string | null }>(
+          'SELECT status, resolved_at FROM fact_candidates ORDER BY rowid'
+        )
+        .all()
+      expect(candidateRows.slice(0, 5).map((row) => row.status)).toEqual(
+        Array.from({ length: 5 }, () => 'rejected')
+      )
+      expect(candidateRows.slice(5).every((row) => row.status === 'pending')).toBe(true)
+      expect(candidateRows.slice(5).every((row) => row.resolved_at === null)).toBe(true)
+
+      const issueRows = fixture.sqlite
+        .prepare<[], { status: string }>('SELECT status FROM review_issues ORDER BY rowid')
+        .all()
+      expect(issueRows).toEqual([{ status: 'dismissed' }])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects an unknown revision before starting an extraction run', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = new FakeAiProvider()
+      const error = await fixture.analysis
+        .analyze({
+          chapterId: fixture.chapterId,
+          revisionId: 'missing-revision',
+          provider,
+          model: 'test-model'
+        })
+        .catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('NOT_FOUND')
+      expect(countRows(fixture, 'extraction_runs')).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+})

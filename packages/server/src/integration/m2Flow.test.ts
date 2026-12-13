@@ -11,9 +11,12 @@ import { JobRunner } from '../jobs/jobRunner'
 import { ProjectRegistry } from '../projects/registry'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
+import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { ChapterAnalysisService } from '../services/chapterAnalysisService'
 import { ChapterContextService } from '../services/chapterContext'
 import { ChapterJobService } from '../services/chapterJobService'
 import { ChapterService } from '../services/chapterService'
+import { ExtractionService } from '../services/extractionService'
 
 const FAKE_MODEL = 'fake-model'
 const FAKE_PROVIDER_ID = 'fake-provider'
@@ -97,7 +100,7 @@ interface M2Flow {
   chapterService: ChapterService
   chapterJobs: ChapterJobService
   provider: FakeAiProvider
-  /** All usage ledger rows (the fixture runs exactly one AI call). */
+  /** All usage ledger rows (the fixture runs one generation and one extraction call). */
   usageRows(): UsageRow[]
   /** Materialized `chapters` rows, read directly from the project DB. */
   materializedChapterCount(): number
@@ -173,19 +176,37 @@ function createM2Flow(): M2Flow {
     const chapters = new ChapterRepository(db)
     const context = new ChapterContextService({ blueprint, chapters })
     const chapterService = new ChapterService({ chapters, context })
+    const consistency = new ConsistencyRepository(db)
+    const analysis = new ChapterAnalysisService({
+      chapters,
+      consistency,
+      extraction: new ExtractionService({ blueprints: blueprint }),
+      blueprints: blueprint
+    })
     const runner = new JobRunner(db)
     const usage = new UsageRepository(library)
 
-    // The sole fake: a schema-valid short draft plus deterministic usage.
+    // The sole fake: a schema-valid draft, then an empty extraction result.
     const provider = new FakeAiProvider()
     provider.enqueue(
       { content: DRAFT_CONTENT, summary: DRAFT_SUMMARY },
       { inputTokens: 120, outputTokens: 80 }
     )
+    provider.enqueue(
+      {
+        facts: [],
+        events: [],
+        knowledge: [],
+        foreshadows: [],
+        chapterTime: { label: null, startTick: null, endTick: null }
+      },
+      { inputTokens: 60, outputTokens: 20 }
+    )
 
     const chapterJobs = new ChapterJobService({
       projectId: active.summary.id,
       chapters: chapterService,
+      analysis,
       jobs: runner,
       usage,
       resolveAi: async () => ({
@@ -299,8 +320,10 @@ describe('M2 end-to-end flow with a fake provider', () => {
       // The summary exists, but only as staged `draft` content.
       expect(flow.summaryStatuses(chapters[0]!.id)).toEqual(['draft'])
 
-      // The draft prompt was assembled from the approved plan context.
-      expect(flow.provider.calls).toHaveLength(1)
+      // The draft prompt was assembled from the approved plan context; the
+      // generation job then analyzed the saved draft with a second call.
+      expect(flow.provider.calls).toHaveLength(2)
+      expect(draftView.revision?.analysisStatus).toBe('ready')
       const prompt = flow.provider.calls[0]!.prompt
       expect(prompt).toContain('## 本章计划')
       expect(prompt).toContain('## 锚点')
@@ -349,21 +372,29 @@ describe('M2 end-to-end flow with a fake provider', () => {
       expect(endingSection!.content).toContain(DRAFT_MARKER)
       expect(endingSection!.content).toContain(DRAFT_ENDING)
 
-      // --- Usage ledger: project-attributed generation row -----------------
+      // --- Usage ledger: project-attributed generation and extraction rows --
       const usageRows = flow.usageRows()
-      expect(usageRows).toHaveLength(1)
+      expect(usageRows).toHaveLength(2)
       expect(usageRows.every((row) => row.projectId === flow.projectId)).toBe(true)
-      expect(usageRows.every((row) => row.feature === 'generation')).toBe(true)
-      expect(usageRows[0]).toMatchObject({
-        projectId: flow.projectId,
-        feature: 'generation',
-        providerId: FAKE_PROVIDER_ID,
-        model: FAKE_MODEL,
-        inputTokens: 120,
-        outputTokens: 80
-      })
-      expect(usageRows).toEqual(
-        expect.arrayContaining([expect.objectContaining({ feature: 'generation' })])
+      expect(usageRows).toContainEqual(
+        expect.objectContaining({
+          projectId: flow.projectId,
+          feature: 'generation',
+          providerId: FAKE_PROVIDER_ID,
+          model: FAKE_MODEL,
+          inputTokens: 120,
+          outputTokens: 80
+        })
+      )
+      expect(usageRows).toContainEqual(
+        expect.objectContaining({
+          projectId: flow.projectId,
+          feature: 'extraction',
+          providerId: FAKE_PROVIDER_ID,
+          model: FAKE_MODEL,
+          inputTokens: 60,
+          outputTokens: 20
+        })
       )
     } finally {
       flow.dispose()

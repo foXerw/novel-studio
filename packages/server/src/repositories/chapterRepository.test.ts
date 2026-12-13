@@ -428,7 +428,9 @@ describe('ChapterRepository.createDraft', () => {
         source: 'ai',
         model: 'm',
         promptVersionId: 'chapter.generate.v1',
-        wordCount: 7
+        wordCount: 7,
+        analysisStatus: 'none',
+        analysisError: null
       })
       expect(first.summary).toBe('守夜人发现钟声停了。')
       expect(first.chapter.status).toBe('drafting')
@@ -532,6 +534,36 @@ describe('ChapterRepository.updateDraft', () => {
       expect(() =>
         fixture.chapters.updateDraft(fixture.chapterId, fixture.revisionId, '迟到的自动保存')
       ).toThrow('已定稿章节不能修改')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('marks a previously analyzed revision stale and clears its error on save', () => {
+    const fixture = createDraftFixture()
+    try {
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE chapter_revisions SET analysis_status = 'error', analysis_error = '旧错误' WHERE id = ?"
+        )
+        .run(fixture.revisionId)
+
+      const view = fixture.chapters.updateDraft(
+        fixture.chapterId,
+        fixture.revisionId,
+        '分析后的人工修改。'
+      )
+      expect(view.revision).toMatchObject({
+        analysisStatus: 'stale',
+        analysisError: null
+      })
+
+      const row = fixture.sqlite
+        .prepare<[string], { analysis_status: string; analysis_error: string | null }>(
+          'SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get(fixture.revisionId)
+      expect(row).toEqual({ analysis_status: 'stale', analysis_error: null })
     } finally {
       dispose(fixture)
     }

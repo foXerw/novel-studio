@@ -373,6 +373,8 @@ export class ChapterRepository {
           status: 'draft',
           wordCount,
           diffSummary: null,
+          analysisStatus: 'none',
+          analysisError: null,
           createdAt: now,
           approvedAt: null
         })
@@ -417,8 +419,10 @@ export class ChapterRepository {
 
   /**
    * Autosaves a draft revision's Markdown body and refreshes the chapter word
-   * count. Canon chapters and non-draft revisions are rejected; the staged
-   * summary is intentionally left untouched.
+   * count. Saving invalidates analysis (`stale`, error cleared) because the
+   * extracted quotes and L0 findings no longer describe the text. Canon chapters
+   * and non-draft revisions are rejected; the staged summary is intentionally
+   * left untouched.
    */
   updateDraft(chapterId: string, revisionId: string, content: string): ChapterView {
     const now = nowIso()
@@ -457,7 +461,13 @@ export class ChapterRepository {
       }
 
       tx.update(chapterRevisions)
-        .set({ contentText: content, wordCount })
+        .set({
+          contentText: content,
+          wordCount,
+          // Edited content invalidates any prior analysis; Canon commit re-checks.
+          analysisStatus: 'stale',
+          analysisError: null
+        })
         .where(and(eq(chapterRevisions.id, revisionId), eq(chapterRevisions.status, 'draft')))
         .run()
       tx.update(chapters)

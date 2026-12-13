@@ -788,6 +788,16 @@ describe('createIpcHandlers', () => {
       { content: '第一章正文。', summary: '第一章摘要。' },
       { inputTokens: 40, outputTokens: 20 }
     )
+    provider.enqueue(
+      {
+        facts: [],
+        events: [],
+        knowledge: [],
+        foreshadows: [],
+        chapterTime: { label: null, startTick: null, endTick: null }
+      },
+      { inputTokens: 25, outputTokens: 5 }
+    )
     replaceFixture({ aiSettings: new StubAiSettings(provider) })
     fixture.seedChapter('p1')
 
@@ -832,8 +842,17 @@ describe('createIpcHandlers', () => {
         inputTokens: 40
       })
     )
+    expect(fixture.usage.list()).toContainEqual(
+      expect.objectContaining({
+        projectId: fixture.project.id,
+        feature: 'extraction',
+        providerId: 'stub-provider',
+        model: 'stub-model',
+        inputTokens: 25
+      })
+    )
     // The runtime wires the active project id into the chapter job service.
-    expect(fixture.usage.list(fixture.project.id)).toHaveLength(1)
+    expect(fixture.usage.list(fixture.project.id)).toHaveLength(2)
     expect(fixture.usage.list(fixture.secondProject.id)).toEqual([])
   })
 
