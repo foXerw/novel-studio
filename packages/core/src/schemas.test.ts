@@ -489,6 +489,12 @@ describe('ChapterExtractionSchema', () => {
     extraction.facts[0]!.extra = 'not allowed'
     expect(ChapterExtractionSchema.safeParse(extraction).success).toBe(false)
   })
+
+  it('rejects a chapter time whose start tick is after its end tick', () => {
+    const extraction = cloneExtraction()
+    extraction.chapterTime = { label: '倒流', startTick: 20, endTick: 10 }
+    expect(ChapterExtractionSchema.safeParse(extraction).success).toBe(false)
+  })
 })
 
 describe('ExtractionCandidateSchema', () => {

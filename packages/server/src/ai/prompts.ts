@@ -283,6 +283,12 @@ export interface ExtractionPromptAnchor {
   targetChapterEnd?: number | null
 }
 
+/** Story-time baseline of the nearest earlier canon chapter. */
+export interface ExtractionPromptPriorStoryTime {
+  label: string | null
+  endTick: number | null
+}
+
 export interface ExtractionPromptInput {
   chapterTitle: string
   content: string
@@ -290,6 +296,8 @@ export interface ExtractionPromptInput {
   /** Already filtered to approved anchors by the caller. */
   anchors: readonly ExtractionPromptAnchor[]
   chapterOrder: number
+  /** Anchors the chapter's tick scale to prior canon when present. */
+  priorStoryTime?: ExtractionPromptPriorStoryTime | null
 }
 
 function formatEntityLine(entity: EntityRow): string {
@@ -297,7 +305,7 @@ function formatEntityLine(entity: EntityRow): string {
   return `- id：${entity.id}；类型：${entity.type}；名称：${entity.name}；别名：${aliases}`
 }
 
-function formatTargetRange(anchor: ExtractionPromptAnchor): string {
+function formatTargetRange(anchor: ExtractionPromptAnchor): string | null {
   const start = anchor.targetChapterStart ?? null
   const end = anchor.targetChapterEnd ?? null
   if (start !== null && end !== null) {
@@ -309,18 +317,29 @@ function formatTargetRange(anchor: ExtractionPromptAnchor): string {
   if (end !== null) {
     return `至第 ${end} 章`
   }
-  return '未指定'
+  return null
 }
 
 function formatAnchorLine(anchor: ExtractionPromptAnchor): string {
   const description = anchor.description.trim() === '' ? '无' : anchor.description.trim()
-  return `- 标题：${anchor.title}；说明：${description}；目标章节：${formatTargetRange(anchor)}`
+  const target = formatTargetRange(anchor)
+  // Anchors without target ranges omit the clause instead of printing 未指定.
+  return target === null
+    ? `- 标题：${anchor.title}；说明：${description}`
+    : `- 标题：${anchor.title}；说明：${description}；目标章节：${target}`
+}
+
+function formatPriorStoryTime(prior: ExtractionPromptPriorStoryTime): string {
+  const label = prior.label !== null && prior.label.trim() !== '' ? prior.label.trim() : '未标注'
+  const end = prior.endTick !== null ? String(prior.endTick) : '未知'
+  return `- 时间标签：${label}；结束刻：${end}`
 }
 
 /**
  * User prompt for chapter extraction: the known entity roster (ids, names,
- * aliases), the approved anchors with their target chapter ranges, the chapter
- * story-time slot to fill, and the verbatim chapter text.
+ * aliases), the approved anchors with their target chapter ranges, the prior
+ * canon chapter's story time, the chapter story-time slot to fill, and the
+ * verbatim chapter text.
  */
 export function buildExtractionPrompt(input: ExtractionPromptInput): string {
   const entities =
@@ -331,11 +350,23 @@ export function buildExtractionPrompt(input: ExtractionPromptInput): string {
     input.anchors.length === 0
       ? '- （无已批准锚点。）'
       : input.anchors.map(formatAnchorLine).join('\n')
+  const priorStoryTime = input.priorStoryTime ?? null
+  const priorSection =
+    priorStoryTime === null
+      ? '- （没有更早的已定稿章节，本章可从任意整数 tick 开始。）'
+      : formatPriorStoryTime(priorStoryTime)
+  const monotonicRule =
+    priorStoryTime !== null && priorStoryTime.endTick !== null
+      ? `- 故事时间 tick 是全书的全局刻度，必须单调递增：本章 chapterTime.startTick 必须大于或等于上一已定稿章节的结束刻 ${priorStoryTime.endTick}；startTick 不得晚于 endTick。若本章故事时间无法确定，三项均可为 null。`
+      : '- 故事时间 tick 是全书的全局刻度，必须单调递增：没有上一已定稿章节的结束刻时，本章可从任意整数开始；startTick 不得晚于 endTick。若本章故事时间无法确定，三项均可为 null。'
 
   return `请从本章正文中抽取事实、事件、认知与伏笔。
 
 ## 本章
 第 ${input.chapterOrder} 章：${input.chapterTitle}
+
+## 上一已定稿章节的故事时间
+${priorSection}
 
 ## 已知实体（id / 名称 / 别名）
 ${entities}
@@ -352,6 +383,7 @@ ${JSON_ONLY_RULE}
 - 每条 fact、event、knowledge、foreshadow 都必须带一句从正文逐字复制的 quote（不超过 300 字），且必须原样出现在正文中。
 ${EXTRACTION_ENUM_LINES}
 - chapterTime 填写本章故事时间（label、startTick、endTick）；无法确定时用 null。
+${monotonicRule}
 - 只报告正文明确支持的内容；不要推断后续章节。梦境、回忆、幻觉、传闻、谎言与不可靠叙述必须如实标注 narrativeMode 与 truthStatus（claim/belief 等），不要把一切当作现实。`
 }
 

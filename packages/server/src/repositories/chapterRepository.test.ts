@@ -908,6 +908,62 @@ describe('ChapterRepository context sources', () => {
     }
   })
 
+  it('returns the nearest earlier canon chapter story time for extraction anchoring', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second, third] = fixture.chapters.list()
+      expect(fixture.chapters.getPreviousCanonStoryTime(1)).toBeNull()
+
+      const firstDraft = fixture.chapters.createDraft(
+        first!.id,
+        { content: '第一章正文。', summary: '第一章摘要。' },
+        draftMeta
+      )
+      makeAnalysisReady(fixture.sqlite, first!.id, firstDraft.revision!.id)
+      fixture.chapters.commit(first!.id, firstDraft.revision!.id)
+
+      expect(fixture.chapters.getPreviousCanonStoryTime(2)).toEqual({
+        label: DEFAULT_CHAPTER_TIME.label,
+        endTick: DEFAULT_CHAPTER_TIME.endTick
+      })
+      expect(fixture.chapters.getPreviousCanonStoryTime(3)).toEqual({
+        label: DEFAULT_CHAPTER_TIME.label,
+        endTick: DEFAULT_CHAPTER_TIME.endTick
+      })
+
+      const secondDraft = fixture.chapters.createDraft(
+        second!.id,
+        { content: '第二章正文。', summary: '第二章摘要。' },
+        draftMeta
+      )
+      makeAnalysisReady(fixture.sqlite, second!.id, secondDraft.revision!.id, {
+        chapterTime: { label: '第二夜', startTick: 13, endTick: 20 }
+      })
+      fixture.chapters.commit(second!.id, secondDraft.revision!.id)
+
+      // The nearest earlier canon chapter wins; later drafts never count.
+      expect(fixture.chapters.getPreviousCanonStoryTime(3)).toEqual({
+        label: '第二夜',
+        endTick: 20
+      })
+      fixture.chapters.createDraft(
+        third!.id,
+        { content: '第三章正文。', summary: '第三章摘要。' },
+        draftMeta
+      )
+      expect(fixture.chapters.getPreviousCanonStoryTime(3)).toEqual({
+        label: '第二夜',
+        endTick: 20
+      })
+      expect(fixture.chapters.getPreviousCanonStoryTime(2)).toEqual({
+        label: DEFAULT_CHAPTER_TIME.label,
+        endTick: DEFAULT_CHAPTER_TIME.endTick
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('exposes the stored chapter story time and null for a missing chapter', () => {
     const fixture = createDraftFixture()
     try {
@@ -1774,6 +1830,35 @@ describe('ChapterRepository.commit candidate application', () => {
         .prepare<[], { stats_json: string | null }>('SELECT stats_json FROM extraction_runs')
         .get()
       expect(JSON.parse(runRow!.stats_json!)).toEqual(analysisStats)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('reports a corrupt candidate payload as a typed error and rolls back', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const ids = candidateEntityIds(fixture)
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates: [mixedConfidenceCandidates(ids)[0]!]
+      })
+      fixture.sqlite
+        .prepare<[string]>('UPDATE fact_candidates SET payload_json = ?')
+        .run(JSON.stringify({ subjectId: 42 }))
+
+      const error = captureAppError(() =>
+        fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      )
+      expect(error).toBeInstanceOf(AppError)
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('抽取候选数据损坏，请重新分析')
+
+      const view = fixture.chapters.get(fixture.chapterId)
+      expect(view.chapter).toMatchObject({ status: 'drafting', canonRevisionId: null })
+      expect(view.revision).toMatchObject({ status: 'draft' })
+      expect(
+        fixture.sqlite.prepare<[], { status: string }>('SELECT status FROM fact_candidates').get()
+      ).toEqual({ status: 'pending' })
     } finally {
       dispose(fixture)
     }

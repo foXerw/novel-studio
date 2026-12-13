@@ -340,6 +340,49 @@ describe('buildExtractionPrompt', () => {
     }
   })
 
+  it('includes the prior canon story time and the global monotonic tick rule', () => {
+    const fixture = createFixture()
+    try {
+      const withPrior = buildExtractionPrompt({
+        chapterTitle: '第二章 雨幕',
+        content: CHAPTER_CONTENT,
+        entities: fixture.entities,
+        anchors: [],
+        chapterOrder: 2,
+        priorStoryTime: { label: '第一夜', endTick: 12 }
+      })
+      expect(withPrior).toContain('上一已定稿章节')
+      expect(withPrior).toContain('第一夜')
+      expect(withPrior).toContain('结束刻 12')
+      expect(withPrior).toContain('单调递增')
+      expect(withPrior).toContain('大于或等于')
+
+      const withoutPrior = buildExtractionPrompt({
+        chapterTitle: '第一章 雨夜',
+        content: CHAPTER_CONTENT,
+        entities: fixture.entities,
+        anchors: [],
+        chapterOrder: 1
+      })
+      expect(withoutPrior).toContain('没有更早的已定稿章节')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('omits the target-chapter clause for anchors without a range', () => {
+    const prompt = buildExtractionPrompt({
+      chapterTitle: '第二章 雨幕',
+      content: CHAPTER_CONTENT,
+      entities: [],
+      anchors: [{ title: '王国真相', description: '影揭示王国覆灭的经过' }],
+      chapterOrder: 2
+    })
+    expect(prompt).toContain('王国真相')
+    expect(prompt).not.toContain('未指定')
+    expect(prompt).not.toContain('目标章节')
+  })
+
   it('pins the extraction prompt version id', () => {
     expect(EXTRACTION_PROMPT_VERSION_ID).toBe('chapter.extract.v1')
   })
@@ -567,6 +610,40 @@ describe('ExtractionService.extract', () => {
     }
   })
 
+  it('drops secret/other knowledge that carries an entity id or no proposition text', async () => {
+    const fixture = createFixture()
+    try {
+      const extraction = makeExtraction(fixture.entityIds)
+      extraction.knowledge[0] = {
+        ...extraction.knowledge[0]!,
+        targetType: 'secret',
+        targetId: fixture.entityIds.city,
+        propositionText: '无光之城藏在雨幕之后'
+      }
+      extraction.knowledge.push({
+        ...extraction.knowledge[0]!,
+        targetType: 'other',
+        targetId: null,
+        propositionText: '   '
+      })
+      const provider = new FakeAiProvider()
+      provider.enqueue(extraction)
+
+      const result = await fixture.service.extract({
+        chapter: fixture.chapter,
+        content: CHAPTER_CONTENT,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result.stats).toEqual({ total: 6, dropped: 2 })
+      expect(result.extraction.knowledge).toEqual([])
+      expect(result.candidates.filter((candidate) => candidate.kind === 'knowledge')).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('drops foreshadows with an unknown related entity id', async () => {
     const fixture = createFixture()
     try {
@@ -642,6 +719,59 @@ describe('ExtractionService.extract', () => {
       expect(error.message).toContain('章节抽取')
       expect(provider.calls).toHaveLength(2)
       expect(usages).toHaveLength(2)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('repairs an inverted chapter time instead of accepting it', async () => {
+    const fixture = createFixture()
+    try {
+      const inverted = makeExtraction(fixture.entityIds)
+      inverted.chapterTime = { label: '雨夜', startTick: 20, endTick: 10 }
+      const provider = new FakeAiProvider()
+      provider.enqueue(inverted)
+      provider.enqueue(makeExtraction(fixture.entityIds))
+
+      const result = await fixture.service.extract({
+        chapter: fixture.chapter,
+        content: CHAPTER_CONTENT,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(provider.calls).toHaveLength(2)
+      expect(provider.calls[1]?.prompt).toContain('startTick 不能晚于 endTick')
+      expect(result.extraction.chapterTime).toEqual({ label: '雨夜', startTick: 10, endTick: 10 })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects a chapter-2 extraction below the prior canon end after one repair', async () => {
+    const fixture = createFixture()
+    try {
+      const belowBaseline = makeExtraction(fixture.entityIds)
+      belowBaseline.chapterTime = { label: '次日', startTick: 11, endTick: 12 }
+      const provider = new FakeAiProvider()
+      provider.enqueue(belowBaseline)
+      provider.enqueue(belowBaseline)
+
+      const error = await captureAppError(
+        fixture.service.extract({
+          chapter: fixture.chapter,
+          content: CHAPTER_CONTENT,
+          provider,
+          model: 'test-model',
+          priorStoryTime: { label: '第一夜', endTick: 12 }
+        })
+      )
+
+      expect(error.code).toBe('AI_INVALID_OUTPUT')
+      expect(error.message).toContain('结束刻 12')
+      expect(provider.calls).toHaveLength(2)
+      expect(provider.calls[0]?.prompt).toContain('第一夜')
+      expect(provider.calls[1]?.prompt).toContain('上一次输出未通过结构校验')
     } finally {
       dispose(fixture)
     }

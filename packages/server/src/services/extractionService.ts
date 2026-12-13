@@ -9,6 +9,7 @@ import {
   type ExtractedKnowledge,
   type ExtractionCandidate
 } from '@novel-studio/core'
+import { z } from 'zod'
 import { EXTRACTION_SYSTEM, buildExtractionPrompt } from '../ai/prompts'
 import { generateStructured } from '../ai/structured'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
@@ -31,12 +32,20 @@ export interface ExtractionServiceDeps {
   blueprints: BlueprintRepository
 }
 
+/** Story-time baseline of the nearest earlier canon chapter. */
+export interface PriorStoryTime {
+  label: string | null
+  endTick: number | null
+}
+
 export interface ExtractionInput {
   chapter: ChapterView
   /** The exact revision text the extraction must quote from. */
   content: string
   provider: AiProvider
   model: string
+  /** Anchors the chapter's ticks to prior canon; null when none is committed. */
+  priorStoryTime?: PriorStoryTime | null
   signal?: AbortSignal
   onUsage?: (usage: AiGenerationUsage) => void
 }
@@ -84,12 +93,40 @@ function isKnowledgeValid(knowledge: ExtractedKnowledge, context: ValidationCont
   if (!context.entityIds.has(knowledge.characterId)) {
     return false
   }
-  // `secret`/`other` targets are described by propositionText; only an
-  // `entity` target references a BlueprintView entity id.
+  // `secret`/`other` targets are described by propositionText and must not
+  // carry an entity id; only an `entity` target references a known entity.
   if (knowledge.targetType !== 'entity') {
-    return true
+    return knowledge.targetId === null && knowledge.propositionText !== null
+      ? knowledge.propositionText.trim().length > 0
+      : false
   }
   return knowledge.targetId !== null && context.entityIds.has(knowledge.targetId)
+}
+
+/**
+ * The extraction contract plus per-call tick invariants. Keeping these as
+ * schema refinements means the shared runner's one repair retry applies; a
+ * still-invalid result becomes a typed `AI_INVALID_OUTPUT`, never a silent
+ * clamp or a provider-scale mismatch.
+ */
+function chapterExtractionSchema(priorEndTick: number | null): z.ZodType<ChapterExtraction> {
+  return ChapterExtractionSchema.superRefine((value, ctx) => {
+    const { startTick, endTick } = value.chapterTime
+    if (startTick !== null && endTick !== null && startTick > endTick) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['chapterTime', 'startTick'],
+        message: 'chapterTime.startTick 不能晚于 endTick'
+      })
+    }
+    if (priorEndTick !== null && startTick !== null && startTick < priorEndTick) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['chapterTime', 'startTick'],
+        message: `chapterTime.startTick 必须大于或等于上一已定稿章节的结束刻 ${priorEndTick}`
+      })
+    }
+  })
 }
 
 function isForeshadowValid(foreshadow: ExtractedForeshadow, context: ValidationContext): boolean {
@@ -161,18 +198,20 @@ export class ExtractionService {
       throw new AppError('BLUEPRINT_NOT_READY', '尚未生成故事蓝图')
     }
 
+    const priorStoryTime = input.priorStoryTime ?? null
     const prompt = buildExtractionPrompt({
       chapterTitle: input.chapter.chapter.title,
       content: input.content,
       entities: blueprint.entities,
       anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null),
-      chapterOrder: input.chapter.chapter.order
+      chapterOrder: input.chapter.chapter.order,
+      priorStoryTime
     })
 
     const raw = await generateStructured({
       provider: input.provider,
       model: input.model,
-      schema: ChapterExtractionSchema,
+      schema: chapterExtractionSchema(priorStoryTime?.endTick ?? null),
       system: EXTRACTION_SYSTEM,
       prompt,
       label: '章节抽取',

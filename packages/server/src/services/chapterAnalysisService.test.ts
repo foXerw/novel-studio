@@ -439,6 +439,53 @@ describe('ChapterAnalysisService.analyze', () => {
     }
   })
 
+  it('anchors chapter-2 extraction to the committed chapter-1 story time', async () => {
+    const fixture = createFixture()
+    try {
+      const [chapterOne, chapterTwo] = fixture.chapters.list()
+      expect(chapterTwo?.id).toBe(fixture.chapterId)
+      const firstDraft = fixture.chapters.createDraft(
+        chapterOne!.id,
+        { content: CHAPTER_CONTENT, summary: '林昼在雨夜听见影说话。' },
+        draftMeta
+      )
+
+      const firstExtraction = makeExtraction(fixture.ids)
+      firstExtraction.chapterTime = { label: '雨夜', startTick: 10, endTick: 12 }
+      const firstProvider = new FakeAiProvider()
+      firstProvider.enqueue(firstExtraction)
+      await fixture.analysis.analyze({
+        chapterId: chapterOne!.id,
+        revisionId: firstDraft.revision!.id,
+        provider: firstProvider,
+        model: 'test-model'
+      })
+      fixture.chapters.commit(chapterOne!.id, firstDraft.revision!.id)
+
+      const secondExtraction = makeExtraction(fixture.ids)
+      secondExtraction.chapterTime = { label: '次日', startTick: 13, endTick: 14 }
+      secondExtraction.events[0]!.storyTick = 13
+      const secondProvider = new FakeAiProvider()
+      secondProvider.enqueue(secondExtraction)
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: secondProvider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      expect(result.issues).toEqual([])
+      expect(result.chapterTime).toEqual({ label: '次日', startTick: 13, endTick: 14 })
+      const prompt = secondProvider.calls[0]?.prompt ?? ''
+      expect(prompt).toContain('上一已定稿章节')
+      expect(prompt).toContain('雨夜')
+      expect(prompt).toContain('结束刻 12')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('runs L0 against the prior state slice and persists its issues', async () => {
     const fixture = createFixture()
     try {

@@ -512,6 +512,13 @@ export const ChapterTimeSchema: z.ZodType<ChapterTime> = z
     endTick: z.number().int().nullable()
   })
   .strict()
+  .refine(
+    (time) => time.startTick === null || time.endTick === null || time.startTick <= time.endTick,
+    {
+      message: 'startTick 不能晚于 endTick',
+      path: ['startTick']
+    }
+  )
 
 export const ExtractedFactSchema: z.ZodType<ExtractedFact> = z
   .object({

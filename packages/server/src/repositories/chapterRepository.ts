@@ -796,6 +796,28 @@ export class ChapterRepository {
   }
 
   /**
+   * Story time of the nearest earlier canon chapter, used to anchor a new
+   * chapter's extraction ticks to the same global scale. Returns `null` when no
+   * earlier chapter is canon; `endTick` may itself be null when the committed
+   * extraction did not determine a chapter time.
+   */
+  getPreviousCanonStoryTime(
+    chapterOrder: number
+  ): { label: string | null; endTick: number | null } | null {
+    const row = this.db
+      .select({
+        label: chapters.storyTimeLabel,
+        endTick: chapters.storyTimeEndTick
+      })
+      .from(chapters)
+      .where(and(eq(chapters.status, 'canon'), lt(chapters.order, chapterOrder)))
+      .orderBy(desc(chapters.order))
+      .limit(1)
+      .get()
+    return row ?? null
+  }
+
+  /**
    * Returns the latest active chapter summaries in narrative order. Only
    * `active` L1 chapter summaries qualify, so staged drafts from uncommitted
    * chapters never leak into another chapter's generation context. An optional
@@ -893,10 +915,17 @@ export class ChapterRepository {
       if (row.status !== 'pending') {
         continue
       }
-      const candidate: ExtractionCandidate = ExtractionCandidateSchema.parse({
-        kind: row.kind,
-        data: row.payloadJson
-      })
+      let candidate: ExtractionCandidate
+      try {
+        candidate = ExtractionCandidateSchema.parse({
+          kind: row.kind,
+          data: row.payloadJson
+        })
+      } catch {
+        // A corrupt payload is an author-facing recovery case, not an internal
+        // Zod crash: surface a typed error the IPC layer can show.
+        throw new AppError('INVALID_INPUT', '抽取候选数据损坏，请重新分析')
+      }
       // The candidate row owns confidence; the payload value is only a fallback
       // for rows written outside `ConsistencyRepository.saveCandidates`.
       const confidence = row.confidence ?? candidate.data.confidence

@@ -90,11 +90,15 @@ export class ChapterAnalysisService {
         promptVersionId: EXTRACTION_PROMPT_VERSION_ID
       })
 
+      // Anchor this chapter's ticks to the previous canon chapter's committed
+      // story time; without a baseline the model may start anywhere.
+      const priorStoryTime = this.chapters.getPreviousCanonStoryTime(view.chapter.order)
       const extracted = await this.extraction.extract({
         chapter: view,
         content: expectedContent,
         provider: input.provider,
         model: input.model,
+        priorStoryTime,
         signal: input.signal,
         onUsage: input.onUsage
       })
