@@ -1,0 +1,111 @@
+import {
+  AppError,
+  ChapterDraftSchema,
+  type ChapterCommitInput,
+  type ChapterContextPreview,
+  type ChapterListItem,
+  type ChapterUpdateDraftInput,
+  type ChapterView
+} from '@novel-studio/core'
+import { CHAPTER_PROMPT_VERSION_ID, CHAPTER_SYSTEM, buildChapterPrompt } from '../ai/prompts'
+import { generateStructured } from '../ai/structured'
+import type { AiGenerationUsage, AiProvider } from '../ai/types'
+import type { ChapterRepository } from '../repositories'
+import type { ChapterContextService } from './chapterContext'
+
+/** Repository and context dependencies for `ChapterService`. */
+export interface ChapterServiceDeps {
+  chapters: ChapterRepository
+  context: ChapterContextService
+}
+
+/** Input for one AI chapter-draft generation. */
+export interface ChapterGenerateDraftInput {
+  chapterId: string
+  instruction?: string
+  provider: AiProvider
+  model: string
+  signal?: AbortSignal
+  /**
+   * Called with token usage for every provider call that reports usage:
+   * successful calls and provider-raised validation failures. Calls that fail
+   * without usage (transport/auth/cancel) are not reported. Callback errors are
+   * ignored.
+   */
+  onUsage?: (usage: AiGenerationUsage) => void
+}
+
+/**
+ * Chapter orchestration over the Task 3 repository and Task 6 context
+ * assembler: lists the materialized chapter tree, exposes context previews,
+ * generates drafts from the budgeted context through the shared
+ * structured-generation runner, and persists them as draft revisions.
+ *
+ * A generated draft records its model, `chapter.generate.v1` prompt version,
+ * and `ai` source. Already-canon chapters cannot be regenerated. If the signal
+ * aborts after the provider returns but before persistence, nothing is written
+ * and `AI_CANCELLED` is thrown.
+ */
+export class ChapterService {
+  private readonly chapters: ChapterRepository
+  private readonly context: ChapterContextService
+
+  constructor(deps: ChapterServiceDeps) {
+    this.chapters = deps.chapters
+    this.context = deps.context
+  }
+
+  /** Materializes approved plan items, then returns the chapter tree. */
+  list(): ChapterListItem[] {
+    this.chapters.materializeFromPlan()
+    return this.chapters.list()
+  }
+
+  get(chapterId: string): ChapterView {
+    return this.chapters.get(chapterId)
+  }
+
+  previewContext(chapterId: string, instruction?: string): ChapterContextPreview {
+    return this.context.preview(chapterId, instruction)
+  }
+
+  async generateDraft(input: ChapterGenerateDraftInput): Promise<ChapterView> {
+    const view = this.chapters.get(input.chapterId)
+    if (view.chapter.status === 'canon') {
+      throw new AppError('INVALID_INPUT', '已定稿章节不能重新生成')
+    }
+
+    const preview = this.context.preview(input.chapterId, input.instruction)
+    const draft = await generateStructured({
+      provider: input.provider,
+      model: input.model,
+      schema: ChapterDraftSchema,
+      system: CHAPTER_SYSTEM,
+      prompt: buildChapterPrompt(preview),
+      label: '章节草稿',
+      maxTokens: 8000,
+      signal: input.signal,
+      onUsage: input.onUsage
+    })
+
+    // The provider may resolve just after a cancellation: never persist a
+    // draft the author already cancelled.
+    if (input.signal?.aborted === true) {
+      throw new AppError('AI_CANCELLED', 'AI 请求已取消')
+    }
+
+    return this.chapters.createDraft(input.chapterId, draft, {
+      model: input.model,
+      promptVersionId: CHAPTER_PROMPT_VERSION_ID,
+      source: 'ai'
+    })
+  }
+
+  updateDraft(input: ChapterUpdateDraftInput): ChapterView {
+    return this.chapters.updateDraft(input.chapterId, input.revisionId, input.content)
+  }
+
+  commit(input: ChapterCommitInput): ChapterView {
+    return this.chapters.commit(input.chapterId, input.revisionId)
+  }
+}

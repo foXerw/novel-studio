@@ -1,10 +1,17 @@
-import type { BlueprintDirection, BlueprintIntake } from '@novel-studio/core'
+import type {
+  BlueprintDirection,
+  BlueprintIntake,
+  ChapterContextPreview
+} from '@novel-studio/core'
 
 /**
  * Prompt versions recorded with generated artifacts. Bump a version whenever
  * the corresponding system/user prompt changes so old outputs can be traced.
  */
 export const PROMPT_VERSIONS = { intake: 1, blueprint: 1 } as const
+
+/** Prompt version recorded on every AI-generated chapter draft. */
+export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v1'
 
 const JSON_ONLY_RULE = '只输出 JSON，不要 Markdown 围栏，不要任何解释文字。'
 
@@ -114,6 +121,23 @@ JSON 必须严格符合以下结构：
 - 计划项使用稳定 key：卷为 v1、v2…，章为 v1c1、v1c2…（父级 key + c + 序号）；使用嵌套 children 表达层级。
 - 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值（例如 must、should、event、character、trait、volume、chapter），不要翻译这些值。`
 
+/** System prompt for chapter draft generation (`ChapterDraft`). */
+export const CHAPTER_SYSTEM = `你是资深中文小说作者。你会收到本章已批准的规划、故事核心、Bible 设定、实体、锚点与近章上下文，请据此写出本章正文并给出本章摘要。
+
+${JSON_ONLY_RULE}
+
+JSON 必须严格符合以下结构：
+{
+  "content": "本章正文（中文字符串，不能为空）",
+  "summary": "本章摘要（中文字符串，不能为空）"
+}
+
+要求：
+- content 为本章正文，长度为 2500–3500 个中文字符。
+- summary 为本章摘要，长度为 150–250 个中文字符。
+- 正文与摘要必须使用中文叙事，不要输出 Markdown 标题、列表或任何解释文字。
+- 必须严格服从已批准的本章计划（标题、摘要与节拍）、锚点与 Bible 设定：不得偏离节拍，不得违背设定，不得提前写出后续章节才会发生的事。`
+
 /** User prompt for seed intake. The seed is included verbatim. */
 export function buildIntakePrompt(seed: string): string {
   return `故事种子：
@@ -134,6 +158,18 @@ ${JSON.stringify(intake, null, 2)}
 ${JSON.stringify(direction, null, 2)}
 
 请基于以上故事种子大纲与创作方向生成完整故事蓝图：storyContract、4–12 个 entities、5–15 条 bibleEntries、must/should 锚点，以及 1–3 卷、每卷 3–8 章、每章 1–4 个 beats 的嵌套 plan。保留并落实大纲中的锚点。只输出 JSON，不要 Markdown 围栏。`
+}
+
+/**
+ * User prompt for chapter generation: every included context section, in
+ * order, rendered under a `## <label>` header. Sections the context budget
+ * marked as not included are omitted entirely.
+ */
+export function buildChapterPrompt(preview: ChapterContextPreview): string {
+  return preview.sections
+    .filter((section) => section.included)
+    .map((section) => `## ${section.label}\n${section.content}`)
+    .join('\n\n')
 }
 
 /**
