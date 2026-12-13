@@ -38,13 +38,20 @@ npm run lint       # ESLint（flat config）
 
 ## 原生模块
 
-SQLite 使用 `better-sqlite3`，需要在 Electron ABI 下重建：
+SQLite 使用 `better-sqlite3`。`npm install` 安装的是当前系统 Node ABI 的二进制，Vitest 直接使用它；
+运行 Electron 前需要针对 Electron ABI 重建：
 
 ```bash
 npm run rebuild:native
 ```
 
-`better-sqlite3` 与 `@electron/rebuild` 会在 Task 3 引入；在此之前该脚本会提示命令不存在。
+- 重建成功后系统 Node 将无法加载该模块（`NODE_MODULE_VERSION` 不匹配）；重新运行测试前执行
+  `npm rebuild better-sqlite3` 恢复系统 Node ABI。
+- 系统 Node 快速加载检查：
+  ```bash
+  node -e "const D=require('better-sqlite3'); new D(':memory:').close(); console.log('sqlite ok')"
+  ```
+- Electron 内的加载在 Task 14 冒烟测试中验证。
 
 ## 设计 token
 

@@ -1,0 +1,115 @@
+import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+
+/**
+ * Drizzle mirror of the M1 `library.db` tables created by
+ * `migrations/library/001_init.sql` (see `docs/02-data-model.md` §2).
+ *
+ * The SQL migrations own the physical schema; these definitions provide typed
+ * query building. `series`, `editor_sessions`, `templates`, and `exports` are
+ * deferred to M2.
+ */
+
+const PROJECT_STATUSES = ['active', 'archived', 'trash'] as const
+const AI_PROTOCOLS = ['openai_compatible', 'anthropic', 'google', 'ollama'] as const
+const USAGE_FEATURES = [
+  'blueprint',
+  'plan',
+  'generation',
+  'extraction',
+  'review_l1',
+  'review_l2',
+  'review_l3',
+  'summary',
+  'impact',
+  'import',
+  'other'
+] as const
+const BACKUP_REASONS = ['auto_open', 'auto_close', 'daily', 'manual', 'pre_migration'] as const
+
+export const projects = sqliteTable(
+  'projects',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    folderPath: text('folder_path').notNull().unique(),
+    manifestHash: text('manifest_hash'),
+    genre: text('genre'),
+    status: text('status', { enum: PROJECT_STATUSES }).notNull().default('active'),
+    seriesId: text('series_id'),
+    coverPath: text('cover_path'),
+    wordCount: integer('word_count').notNull().default(0),
+    chapterCount: integer('chapter_count').notNull().default(0),
+    lastOpenedAt: text('last_opened_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    schemaVersion: integer('schema_version').notNull().default(1),
+    pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0),
+    lastError: text('last_error')
+  },
+  (table) => [
+    index('idx_projects_status').on(table.status),
+    index('idx_projects_last_opened_at').on(table.lastOpenedAt)
+  ]
+)
+
+export const appSettings = sqliteTable('app_settings', {
+  key: text('key').primaryKey(),
+  valueJson: text('value_json').notNull(),
+  updatedAt: text('updated_at').notNull()
+})
+
+export const aiProviders = sqliteTable('ai_providers', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  protocol: text('protocol', { enum: AI_PROTOCOLS }).notNull(),
+  baseUrl: text('base_url').notNull(),
+  defaultModel: text('default_model').notNull(),
+  /** Reference into the OS keychain / encrypted store; never a plaintext key. */
+  keyRef: text('key_ref'),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull()
+})
+
+export const usageLedger = sqliteTable('usage_ledger', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  feature: text('feature', { enum: USAGE_FEATURES }).notNull(),
+  providerId: text('provider_id'),
+  model: text('model'),
+  inputTokens: integer('input_tokens').notNull().default(0),
+  outputTokens: integer('output_tokens').notNull().default(0),
+  cachedTokens: integer('cached_tokens').notNull().default(0),
+  costEstimate: real('cost_estimate'),
+  createdAt: text('created_at').notNull()
+})
+
+export const backups = sqliteTable('backups', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id')
+    .notNull()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  path: text('path').notNull(),
+  reason: text('reason', { enum: BACKUP_REASONS }).notNull(),
+  schemaVersion: integer('schema_version').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  createdAt: text('created_at').notNull()
+})
+
+export const schemaMigrations = sqliteTable('schema_migrations', {
+  version: integer('version').primaryKey(),
+  description: text('description').notNull(),
+  appliedAt: text('applied_at').notNull()
+})
+
+export const librarySchema = {
+  projects,
+  appSettings,
+  aiProviders,
+  usageLedger,
+  backups,
+  schemaMigrations
+}
+
+export type LibrarySchema = typeof librarySchema

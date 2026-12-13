@@ -1,0 +1,112 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { applyMigrations } from './migrate'
+import { openSqlite, type SqliteDatabase } from './sqlite'
+
+const LIBRARY_MIGRATIONS_DIR = fileURLToPath(new URL('./migrations/library', import.meta.url))
+
+function withTempDb(run: (db: SqliteDatabase, dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrate-'))
+  const db = openSqlite(join(dir, 'library.db'))
+  try {
+    run(db, dir)
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function tableNames(db: SqliteDatabase): string[] {
+  return db
+    .prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all()
+    .map((row) => row.name)
+}
+
+interface MigrationRow {
+  version: number
+  description: string
+  applied_at: string
+}
+
+function migrationRows(db: SqliteDatabase): MigrationRow[] {
+  return db
+    .prepare<[], MigrationRow>('SELECT version, description, applied_at FROM schema_migrations ORDER BY version')
+    .all()
+}
+
+describe('openSqlite', () => {
+  it('enables WAL, foreign keys, busy timeout, and NORMAL synchronous', () => {
+    withTempDb((db) => {
+      expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
+      expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
+      expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
+      expect(db.pragma('synchronous', { simple: true })).toBe(1)
+    })
+  })
+})
+
+describe('applyMigrations', () => {
+  it('creates the M1 library tables and records the migration', () => {
+    withTempDb((db) => {
+      applyMigrations(db, LIBRARY_MIGRATIONS_DIR, 'library')
+
+      expect(tableNames(db)).toEqual([
+        'ai_providers',
+        'app_settings',
+        'backups',
+        'projects',
+        'schema_migrations',
+        'usage_ledger'
+      ])
+
+      const rows = migrationRows(db)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ version: 1, description: 'init' })
+      expect(Number.isFinite(Date.parse(rows[0].applied_at))).toBe(true)
+    })
+  })
+
+  it('is idempotent when applied twice', () => {
+    withTempDb((db) => {
+      applyMigrations(db, LIBRARY_MIGRATIONS_DIR, 'library')
+
+      expect(() => applyMigrations(db, LIBRARY_MIGRATIONS_DIR, 'library')).not.toThrow()
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1])
+    })
+  })
+
+  it('rolls back a failed migration and leaves earlier versions intact', () => {
+    withTempDb((db, dir) => {
+      const migrationsDir = join(dir, 'migrations')
+      mkdirSync(migrationsDir)
+      writeFileSync(join(migrationsDir, '001_ok.sql'), 'CREATE TABLE first_table (id TEXT PRIMARY KEY);')
+
+      applyMigrations(db, migrationsDir, 'test')
+
+      writeFileSync(
+        join(migrationsDir, '002_bad.sql'),
+        "CREATE TABLE second_table (id TEXT PRIMARY KEY);\nINSERT INTO missing_table (id) VALUES ('x');"
+      )
+
+      expect(() => applyMigrations(db, migrationsDir, 'test')).toThrow(/002_bad\.sql/)
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1])
+      expect(tableNames(db)).toContain('first_table')
+      expect(tableNames(db)).not.toContain('second_table')
+    })
+  })
+
+  it('rejects filenames that do not match NNN_description.sql', () => {
+    withTempDb((db, dir) => {
+      const migrationsDir = join(dir, 'migrations')
+      mkdirSync(migrationsDir)
+      writeFileSync(join(migrationsDir, '1_bad.sql'), 'SELECT 1;')
+
+      expect(() => applyMigrations(db, migrationsDir, 'test')).toThrow(/invalid migration filename/i)
+      expect(migrationRows(db)).toEqual([])
+    })
+  })
+})
