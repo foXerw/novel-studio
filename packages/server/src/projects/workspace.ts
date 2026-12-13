@@ -61,6 +61,17 @@ export function makeProjectFolderName(title: string, id: string): string {
   return `${sanitizeFolderName(title)}-${id.slice(0, 8)}`
 }
 
+/**
+ * Canonical location of a deleted project's folder inside the workspace trash.
+ *
+ * The library row's `folder_path` is rewritten to this path on delete, so
+ * restore/scan/backup code can always trust `folder_path` to point at the real
+ * folder even though the folder is no longer in the workspace root.
+ */
+export function trashPath(workspaceDir: string, projectId: string): string {
+  return join(workspaceDir, TRASH_DIR_NAME, projectId)
+}
+
 function manifestPath(projectDir: string): string {
   return join(projectDir, PROJECT_MANIFEST_FILE)
 }

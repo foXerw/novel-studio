@@ -10,9 +10,11 @@ import {
   type ProjectStatus,
   type ProjectSummary
 } from '@novel-studio/core'
+import type { BackupReason } from '../db/librarySchema'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { backupProjectDatabase } from './backup'
 import { acquireProjectLock, releaseProjectLock } from './lock'
 import {
   PROJECT_DB_FILE,
@@ -20,6 +22,7 @@ import {
   TRASH_DIR_NAME,
   makeProjectFolderName,
   readProjectManifest,
+  trashPath,
   writeProjectManifest
 } from './workspace'
 
@@ -213,8 +216,11 @@ export class ProjectRegistry {
   }
 
   /**
-   * Opens a project: closes any active project, applies project migrations,
-   * takes the single-writer lock, and stamps `last_opened_at`.
+   * Opens a project: closes any active project, takes the single-writer lock,
+   * applies project migrations, and stamps `last_opened_at`.
+   *
+   * The lock is acquired before the project database is opened or migrated, so
+   * a rejected second writer never writes schema or content.
    */
   open(projectId: string): ProjectSummary {
     if (this.active?.projectId === projectId) {
@@ -233,32 +239,41 @@ export class ProjectRegistry {
       throw new AppError('NOT_FOUND', '项目文件已丢失')
     }
 
-    const database = openSqlite(databasePath)
+    // Acquire outside the try: a failed acquisition must not release another
+    // process's lock.
+    acquireProjectLock(row.folder_path, process.pid, hostname())
+
+    let database: SqliteDatabase | null = null
     try {
+      database = openSqlite(databasePath)
       applyProjectMigrations(database)
+
+      const openedAt = this.now()
+      this.library
+        .prepare<[string, string]>(
+          'UPDATE projects SET last_opened_at = ?, last_error = NULL WHERE id = ?'
+        )
+        .run(openedAt, projectId)
+
+      const summary: ProjectSummary = { ...toSummary(row), lastOpenedAt: openedAt }
+      this.active = { projectId, folderPath: row.folder_path, db: database, summary }
+      return summary
     } catch (error) {
-      database.close()
-      this.setLastError(projectId, errorMessage(error))
+      // Any post-lock failure must not leak the DB handle or wedge the lock:
+      // retries would otherwise see a false PROJECT_LOCKED until process exit.
+      try {
+        database?.close()
+      } catch {
+        // Preserve the original failure.
+      }
+      releaseProjectLock(row.folder_path)
+      try {
+        this.setLastError(projectId, errorMessage(error))
+      } catch {
+        // The library write may be the original failure; keep the first error.
+      }
       throw error
     }
-
-    try {
-      acquireProjectLock(row.folder_path, process.pid, hostname())
-    } catch (error) {
-      database.close()
-      throw error
-    }
-
-    const openedAt = this.now()
-    this.library
-      .prepare<[string, string]>(
-        'UPDATE projects SET last_opened_at = ?, last_error = NULL WHERE id = ?'
-      )
-      .run(openedAt, projectId)
-
-    const summary: ProjectSummary = { ...toSummary(row), lastOpenedAt: openedAt }
-    this.active = { projectId, folderPath: row.folder_path, db: database, summary }
-    return summary
   }
 
   /** The active project's summary and open database, or `null` when closed. */
@@ -285,35 +300,65 @@ export class ProjectRegistry {
   }
 
   /**
-   * Closes the project if active, moves its folder to `<workspace>/.trash/<id>`,
-   * and marks the library row `trash`. The row is kept for recovery.
+   * Closes the project if active, takes the single-writer lock, moves its folder
+   * to `<workspace>/.trash/<id>`, and marks the library row `trash` with the real
+   * trash path. The row is kept for recovery. Deleting is a write, so a live
+   * writer on another instance yields `PROJECT_LOCKED`.
    */
   delete(projectId: string): void {
     const row = this.findProject(projectId)
     if (row === null) {
       throw new AppError('NOT_FOUND', '项目不存在')
     }
+    if (row.status === 'trash') {
+      return
+    }
 
     if (this.active?.projectId === projectId) {
       this.close()
     }
 
-    if (existsSync(row.folder_path)) {
-      const trashDir = join(this.workspaceDir, TRASH_DIR_NAME)
-      mkdirSync(trashDir, { recursive: true })
-      const destination = join(trashDir, projectId)
-      rmSync(destination, { recursive: true, force: true })
-      renameSync(row.folder_path, destination)
+    const source = row.folder_path
+    const destination = trashPath(this.workspaceDir, projectId)
+    const deletedAt = this.now()
+
+    if (!existsSync(source)) {
+      this.markTrashed(projectId, destination, deletedAt)
+      return
     }
 
-    this.library
-      .prepare<[string, string]>(
-        "UPDATE projects SET status = 'trash', updated_at = ? WHERE id = ?"
-      )
-      .run(this.now(), projectId)
+    acquireProjectLock(source, process.pid, hostname())
+    let lockDirectory = source
+    let moved = false
+    try {
+      mkdirSync(join(this.workspaceDir, TRASH_DIR_NAME), { recursive: true })
+      rmSync(destination, { recursive: true, force: true })
+      renameSync(source, destination)
+      moved = true
+      lockDirectory = destination
+      this.markTrashed(projectId, destination, deletedAt)
+    } catch (error) {
+      // Keep the folder and row consistent when the library update fails: move
+      // the folder back so the row's `folder_path` still points at real files.
+      if (moved) {
+        try {
+          renameSync(destination, source)
+          lockDirectory = source
+        } catch {
+          // Leave the folder in trash; the original error is still reported.
+        }
+      }
+      throw error
+    } finally {
+      releaseProjectLock(lockDirectory)
+    }
   }
 
-  /** Renames the project in the library and manifest; the folder stays put. */
+  /**
+   * Renames the project in content truth (`project.db.project.title`), the
+   * manifest, and the library row. The folder name/path stays put and
+   * `manifest_hash` is recomputed from the exact written manifest.
+   */
   rename(projectId: string, name: string): ProjectSummary {
     const title = name.trim()
     if (title.length === 0) {
@@ -321,20 +366,73 @@ export class ProjectRegistry {
     }
 
     const row = this.requireProject(projectId)
-    const manifest = readProjectManifest(row.folder_path)
-    writeProjectManifest(row.folder_path, { ...manifest, title })
+    const databasePath = join(row.folder_path, PROJECT_DB_FILE)
+    if (!existsSync(row.folder_path) || !existsSync(databasePath)) {
+      throw new AppError('NOT_FOUND', '项目文件已丢失')
+    }
 
+    const active = this.active?.projectId === projectId ? this.active : null
+    let lockAcquired = false
+    if (active === null) {
+      // Renaming writes content truth, so it must take the single-writer lock.
+      acquireProjectLock(row.folder_path, process.pid, hostname())
+      lockAcquired = true
+    }
+
+    const renamedAt = this.now()
+    try {
+      const manifest = readProjectManifest(row.folder_path)
+
+      const database = active?.db ?? openSqlite(databasePath)
+      try {
+        database
+          .prepare<[string, string]>('UPDATE project SET title = ?, updated_at = ?')
+          .run(title, renamedAt)
+      } finally {
+        if (active === null) {
+          database.close()
+        }
+      }
+
+      const manifestJson = writeProjectManifest(row.folder_path, { ...manifest, title })
+      const manifestHash = createHash('sha256').update(manifestJson).digest('hex')
+
+      this.library
+        .prepare<[string, string, string, string]>(
+          'UPDATE projects SET name = ?, manifest_hash = ?, updated_at = ? WHERE id = ?'
+        )
+        .run(title, manifestHash, renamedAt, projectId)
+
+      const summary: ProjectSummary = { ...toSummary(row), name: title }
+      if (active !== null) {
+        active.summary = summary
+      }
+      return summary
+    } finally {
+      if (lockAcquired) {
+        releaseProjectLock(row.folder_path)
+      }
+    }
+  }
+
+  /** Creates a backup snapshot and records a `backups` row for the project. */
+  backup(projectId: string, reason: BackupReason): string {
+    const row = this.findProject(projectId)
+    if (row === null) {
+      throw new AppError('NOT_FOUND', '项目不存在')
+    }
+    return backupProjectDatabase(row.folder_path, reason, {
+      library: this.library,
+      projectId
+    })
+  }
+
+  private markTrashed(projectId: string, destination: string, updatedAt: string): void {
     this.library
       .prepare<[string, string, string]>(
-        'UPDATE projects SET name = ?, updated_at = ? WHERE id = ?'
+        "UPDATE projects SET status = 'trash', folder_path = ?, updated_at = ? WHERE id = ?"
       )
-      .run(title, this.now(), projectId)
-
-    const summary: ProjectSummary = { ...toSummary(row), name: title }
-    if (this.active?.projectId === projectId) {
-      this.active.summary = summary
-    }
-    return summary
+      .run(destination, updatedAt, projectId)
   }
 
   private findProject(projectId: string): LibraryProjectRow | null {

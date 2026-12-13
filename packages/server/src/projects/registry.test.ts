@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync
+} from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AppError, type ProjectCreateInput } from '@novel-studio/core'
@@ -9,7 +17,7 @@ import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { backupProjectDatabase } from './backup'
 import { PROJECT_LOCK_FILE, releaseProjectLock } from './lock'
 import { ProjectRegistry } from './registry'
-import { makeProjectFolderName, readProjectManifest } from './workspace'
+import { makeProjectFolderName, readProjectManifest, trashPath } from './workspace'
 
 interface LibraryProjectRow {
   id: string
@@ -357,6 +365,70 @@ describe('ProjectRegistry.open', () => {
     }
   })
 
+  it('rejects a second writer before touching the project database', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      const databasePath = join(created.folderPath, 'project.db')
+      removeDatabaseFiles(databasePath)
+      const empty = openSqlite(databasePath)
+      empty.close()
+
+      writeFileSync(
+        join(created.folderPath, PROJECT_LOCK_FILE),
+        JSON.stringify({
+          pid: 999999,
+          host: 'another-host',
+          startedAt: new Date().toISOString()
+        })
+      )
+
+      const error = captureError(() => fixture.registry.open(created.id))
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('PROJECT_LOCKED')
+
+      // Lock acquisition happens first, so no migration/schema write occurred.
+      const untouched = openSqlite(databasePath)
+      try {
+        expect(
+          untouched
+            .prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .all()
+        ).toEqual([])
+      } finally {
+        untouched.close()
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('closes the database and releases the lock when a post-lock write fails', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      fixture.library.exec(
+        `CREATE TRIGGER fail_open
+         BEFORE UPDATE ON projects
+         BEGIN
+           SELECT RAISE(ABORT, 'open blocked');
+         END`
+      )
+
+      const error = captureError(() => fixture.registry.open(created.id))
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/open blocked/)
+
+      expect(fixture.registry.getActive()).toBeNull()
+      expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+
+      fixture.library.exec('DROP TRIGGER fail_open')
+      expect(fixture.registry.open(created.id).id).toBe(created.id)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('takes over stale locks when the PID is gone or the lock is older than 24h', () => {
     const fixture = createFixture()
     try {
@@ -384,6 +456,27 @@ describe('ProjectRegistry.open', () => {
         })
       )
       expect(() => fixture.registry.open(created.id)).not.toThrow()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('protects a fresh partial lock but takes over an old unreadable lock', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      const lockPath = join(created.folderPath, PROJECT_LOCK_FILE)
+      writeFileSync(lockPath, '')
+
+      const error = captureError(() => fixture.registry.open(created.id))
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('PROJECT_LOCKED')
+      expect(existsSync(lockPath)).toBe(true)
+
+      const ancient = new Date(Date.now() - 60_000)
+      utimesSync(lockPath, ancient, ancient)
+      expect(fixture.registry.open(created.id).id).toBe(created.id)
+      expect(readLock(created.folderPath).pid).toBe(process.pid)
     } finally {
       dispose(fixture)
     }
@@ -447,10 +540,67 @@ describe('ProjectRegistry.delete', () => {
       expect(existsSync(join(trashed, 'project.json'))).toBe(true)
 
       expect(fixture.registry.list().map((project) => project.id)).toEqual([second.id])
-      expect(libraryRow(fixture.library, first.id)).toMatchObject({
-        status: 'trash',
-        folder_path: first.folderPath
+      const row = libraryRow(fixture.library, first.id)
+      expect(row.status).toBe('trash')
+      expect(row.folder_path).toBe(trashPath(fixture.workspaceDir, first.id))
+      expect(row.folder_path).toBe(trashed)
+      expect(existsSync(row.folder_path)).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('refuses to delete a project owned by another live writer', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      fixture.registry.open(created.id)
+
+      const second = newRegistry(fixture)
+      const error = captureError(() => second.delete(created.id))
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('PROJECT_LOCKED')
+      expect(existsSync(created.folderPath)).toBe(true)
+      expect(libraryRow(fixture.library, created.id).status).toBe('active')
+
+      fixture.registry.close()
+      second.delete(created.id)
+      expect(libraryRow(fixture.library, created.id).status).toBe('trash')
+      expect(existsSync(trashPath(fixture.workspaceDir, created.id))).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('moves the folder back when the trash update fails', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      fixture.library.exec(
+        `CREATE TRIGGER fail_delete
+         BEFORE UPDATE ON projects
+         BEGIN
+           SELECT RAISE(ABORT, 'delete blocked');
+         END`
+      )
+
+      const error = captureError(() => fixture.registry.delete(created.id))
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/delete blocked/)
+
+      expect(existsSync(created.folderPath)).toBe(true)
+      expect(existsSync(trashPath(fixture.workspaceDir, created.id))).toBe(false)
+      expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+      expect(libraryRow(fixture.library, created.id)).toMatchObject({
+        status: 'active',
+        folder_path: created.folderPath
       })
+
+      fixture.library.exec('DROP TRIGGER fail_delete')
+      fixture.registry.delete(created.id)
+      expect(libraryRow(fixture.library, created.id).folder_path).toBe(
+        trashPath(fixture.workspaceDir, created.id)
+      )
     } finally {
       dispose(fixture)
     }
@@ -458,7 +608,7 @@ describe('ProjectRegistry.delete', () => {
 })
 
 describe('ProjectRegistry.rename', () => {
-  it('updates the library name and manifest title without moving the folder', () => {
+  it('updates content truth, the manifest, and the library hash without moving the folder', () => {
     const fixture = createFixture()
     try {
       const created = fixture.registry.create(input())
@@ -470,8 +620,31 @@ describe('ProjectRegistry.rename', () => {
       expect(renamed.folderPath).toBe(created.folderPath)
       expect(libraryRow(fixture.library, created.id).name).toBe('新的书名')
       expect(readProjectManifest(created.folderPath).title).toBe('新的书名')
+      expect(projectRow(created.folderPath)).toMatchObject({ title: '新的书名' })
+      expect(libraryRow(fixture.library, created.id).manifest_hash).toBe(
+        createHash('sha256')
+          .update(readFileSync(join(created.folderPath, 'project.json')))
+          .digest('hex')
+      )
       expect(fixture.registry.list()[0].name).toBe('新的书名')
       expect(fixture.registry.getActive()?.summary.name).toBe('新的书名')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('refuses to rename a project owned by another live writer', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      fixture.registry.open(created.id)
+
+      const second = newRegistry(fixture)
+      const error = captureError(() => second.rename(created.id, '新的书名'))
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('PROJECT_LOCKED')
+      expect(libraryRow(fixture.library, created.id).name).toBe('星海拾荒者')
+      expect(readProjectManifest(created.folderPath).title).toBe('星海拾荒者')
     } finally {
       dispose(fixture)
     }
@@ -496,10 +669,7 @@ describe('backupProjectDatabase', () => {
         )
         .run('entity-1', '林澈', START, START)
 
-      const backupPath = backupProjectDatabase(created.folderPath, 'manual', {
-        library: fixture.library,
-        projectId: created.id
-      })
+      const backupPath = fixture.registry.backup(created.id, 'manual')
 
       expect(backupPath.startsWith(join(created.folderPath, 'backups'))).toBe(true)
       expect(backupPath).toContain('manual')
@@ -529,12 +699,23 @@ describe('backupProjectDatabase', () => {
       })
       expect(Number.isFinite(Date.parse(rows[0].created_at))).toBe(true)
 
-      const second = backupProjectDatabase(created.folderPath, 'pre_migration', {
-        library: fixture.library,
-        projectId: created.id
-      })
+      const second = fixture.registry.backup(created.id, 'pre_migration')
       expect(second).not.toBe(backupPath)
       expect(fixture.library.prepare<[], BackupRow>('SELECT * FROM backups').all()).toHaveLength(2)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('keeps the required two-argument helper file-only', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+
+      const backupPath = backupProjectDatabase(created.folderPath, 'manual')
+
+      expect(existsSync(backupPath)).toBe(true)
+      expect(fixture.library.prepare<[], BackupRow>('SELECT * FROM backups').all()).toEqual([])
     } finally {
       dispose(fixture)
     }

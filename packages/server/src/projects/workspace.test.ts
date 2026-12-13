@@ -7,6 +7,7 @@ import {
   makeProjectFolderName,
   readProjectManifest,
   sanitizeFolderName,
+  trashPath,
   writeProjectManifest
 } from './workspace'
 
@@ -79,6 +80,12 @@ describe('makeProjectFolderName', () => {
     expect(first).toBe('A-B-11111111')
     expect(second).toBe('A-B-22222222')
     expect(first).not.toBe(second)
+  })
+})
+
+describe('trashPath', () => {
+  it('returns the canonical workspace trash location for a project id', () => {
+    expect(trashPath('/workspace', 'abc123')).toBe(join('/workspace', '.trash', 'abc123'))
   })
 })
 
