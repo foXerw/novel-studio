@@ -346,6 +346,37 @@ describe('StudioPage', () => {
     expect(screen.getByText('已丢弃：Bible 设定、实体')).toBeInTheDocument()
   })
 
+  it('shows the over-budget label as a notice, not a dropped section', async () => {
+    renderStudio({
+      preview: chapterPreview({
+        sections: [
+          {
+            id: 'story',
+            label: '故事核心',
+            content: '必要内容仍然超预算。',
+            estimatedTokens: 15000,
+            included: true
+          },
+          {
+            id: 'entities',
+            label: '实体',
+            content: '林昼（角色）',
+            estimatedTokens: 40,
+            included: false
+          }
+        ],
+        totalEstimatedTokens: 15000,
+        droppedFor: ['实体', '预算仍超出']
+      })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: /上下文约/ }))
+
+    expect(screen.getByText('已丢弃：实体')).toBeInTheDocument()
+    expect(screen.getByText(/预算仍超出/)).toBeInTheDocument()
+    expect(screen.queryByText('已丢弃：实体、预算仍超出')).not.toBeInTheDocument()
+  })
+
   it('omits a blank instruction from the generate payload', async () => {
     const { generate } = renderStudio({ chapters: plannedChapters() })
     const input = await screen.findByLabelText('本章指令（可选）')

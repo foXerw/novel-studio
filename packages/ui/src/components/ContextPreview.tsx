@@ -2,6 +2,9 @@ import type { ChapterContextPreview } from '@novel-studio/core'
 import { useId, useState } from 'react'
 import { Button } from './Button'
 
+/** Server marker appended to `droppedFor` when mandatory sections still overflow. */
+const OVER_BUDGET_LABEL = '预算仍超出'
+
 export interface ContextPreviewProps {
   /** Budgeted preview for the selected chapter, or null before one is chosen. */
   preview: ChapterContextPreview | null
@@ -77,6 +80,9 @@ export function ContextPreview({
     )
   }
 
+  const overBudget = preview.droppedFor.includes(OVER_BUDGET_LABEL)
+  const droppedLabels = preview.droppedFor.filter((label) => label !== OVER_BUDGET_LABEL)
+
   return (
     <section className="context-preview" aria-labelledby={headingId}>
       <div className="context-preview-head">
@@ -116,11 +122,17 @@ export function ContextPreview({
               </li>
             ))}
           </ul>
-          {preview.droppedFor.length > 0 ? (
-            <p className="context-dropped">已丢弃：{preview.droppedFor.join('、')}</p>
-          ) : (
+          {overBudget ? (
+            <p className="context-over-budget" role="status">
+              {OVER_BUDGET_LABEL}：即使丢弃可裁剪内容，必要上下文仍超过总预算。
+            </p>
+          ) : null}
+          {droppedLabels.length > 0 ? (
+            <p className="context-dropped">已丢弃：{droppedLabels.join('、')}</p>
+          ) : null}
+          {droppedLabels.length === 0 && !overBudget ? (
             <p className="context-dropped">全部上下文都在预算内。</p>
-          )}
+          ) : null}
         </div>
       ) : null}
     </section>

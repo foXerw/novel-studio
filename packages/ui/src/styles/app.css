@@ -1930,6 +1930,12 @@
   line-height: 1.7;
 }
 
+.context-over-budget {
+  color: var(--tone-warn-ink);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
 @media (max-width: 900px) {
   .studio-layout {
     grid-template-columns: minmax(0, 1fr);
