@@ -23,7 +23,8 @@ import {
   entityAliases,
   planItems,
   planRevisions,
-  project as projectTable
+  project as projectTable,
+  volumes
 } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
 
@@ -139,7 +140,7 @@ export class BlueprintRepository {
     if (projectRow === undefined) {
       throw new AppError('NOT_FOUND', '项目不存在')
     }
-    if (this.hasMaterializedChapters()) {
+    if (this.hasMaterializedPlan()) {
       throw new AppError('INVALID_INPUT', '已有章节草稿或定稿，不能重新生成蓝图')
     }
 
@@ -475,7 +476,7 @@ export class BlueprintRepository {
   }
 
   updatePlanItem(id: string, patch: BlueprintPlanItemPatch): BlueprintView {
-    if (this.hasMaterializedChapters()) {
+    if (this.hasMaterializedPlan()) {
       throw new AppError('INVALID_INPUT', '章节已开始生成，不能直接修改规划')
     }
 
@@ -538,8 +539,17 @@ export class BlueprintRepository {
     return view
   }
 
-  /** Once a chapter row exists the plan tree is locked to prevent drift. */
-  private hasMaterializedChapters(): boolean {
-    return this.db.select({ id: chapters.id }).from(chapters).limit(1).get() !== undefined
+  /**
+   * Once any volume or chapter row exists the plan tree is locked to prevent
+   * drift. A volume-only approved plan materializes `volumes` without chapter
+   * rows, so checking chapters alone would let a regeneration delete and
+   * recreate the plan items those volumes mirror.
+   */
+  private hasMaterializedPlan(): boolean {
+    const chapter = this.db.select({ id: chapters.id }).from(chapters).limit(1).get()
+    if (chapter !== undefined) {
+      return true
+    }
+    return this.db.select({ id: volumes.id }).from(volumes).limit(1).get() !== undefined
   }
 }

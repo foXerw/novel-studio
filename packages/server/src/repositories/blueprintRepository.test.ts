@@ -741,6 +741,40 @@ describe('BlueprintRepository updates', () => {
 })
 
 describe('BlueprintRepository chapter lock', () => {
+  it('rejects saveDraft and updatePlanItem once a volume row exists without chapters', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapter = view.planItems.find((item) => item.level === 'chapter')!
+      const now = nowIso()
+      fixture.sqlite
+        .prepare<[string, string, number, string, string]>(
+          'INSERT INTO volumes (id, title, "order", created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run(volume.id, volume.title, 0, now, now)
+
+      const saveError = captureAppError(() => fixture.repo.saveDraft(makeDraft()))
+      expect(saveError.code).toBe('INVALID_INPUT')
+      expect(saveError.message).toBe('已有章节草稿或定稿，不能重新生成蓝图')
+
+      const planError = captureAppError(() =>
+        fixture.repo.updatePlanItem(chapter.id, { title: '改名' })
+      )
+      expect(planError.code).toBe('INVALID_INPUT')
+      expect(planError.message).toBe('章节已开始生成，不能直接修改规划')
+
+      // Both guards reject before any write.
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(view.planItems.length)
+      const planRow = fixture.sqlite
+        .prepare<[string], { title: string }>('SELECT title FROM plan_items WHERE id = ?')
+        .get(chapter.id)
+      expect(planRow?.title).toBe(chapter.title)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('rejects saveDraft and updatePlanItem once a chapter row exists', () => {
     const fixture = createFixture()
     try {
