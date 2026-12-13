@@ -36,7 +36,7 @@ type AnalysisLoadState =
   | { status: 'error'; message: string }
   | { status: 'ready'; analysis: ChapterAnalysisView | null }
 
-type AnalysisTarget = { chapterId: string; revisionId: string }
+type AnalysisTarget = { chapterId: string }
 
 const LIVE_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
 
@@ -52,6 +52,8 @@ interface EditorError {
 }
 
 const AUTOSAVE_DELAY_MS = 600
+/** How often a server-side `running` analysis is re-read without a local job. */
+const ANALYSIS_POLL_INTERVAL_MS = 1000
 
 const STATUS_LABELS: Record<ChapterStatus, string> = {
   planned: '待写',
@@ -298,6 +300,45 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       active = false
     }
   }, [api, chapterId, attempt, analysisAttempt])
+
+  // An analysis that was already `running` when this page loaded has no local
+  // job id, so `useJob` cannot poll it. Re-read the analysis view until the
+  // server leaves `running`, then reload the chapter so the revision badge and
+  // commit gate agree. Cleaned up on unmount/chapter change.
+  const analysisRunningWithoutJob =
+    analysisJobId === null &&
+    analysisState.status === 'ready' &&
+    analysisState.analysis !== null &&
+    analysisState.analysis.status === 'running'
+
+  useEffect(() => {
+    if (!analysisRunningWithoutJob) return
+    let active = true
+    const targetChapterId = chapterId
+    const poll = async () => {
+      try {
+        const next = await api.chapters.analysis({ chapterId: targetChapterId })
+        if (!active || activeChapterRef.current !== targetChapterId) return
+        if (next === null || next.status !== 'running') {
+          active = false
+          await reloadAfterAnalysis({ chapterId: targetChapterId })
+          return
+        }
+        setAnalysisState({ status: 'ready', analysis: next })
+      } catch (error) {
+        if (!active || activeChapterRef.current !== targetChapterId) return
+        active = false
+        setAnalysisState({ status: 'error', message: errorMessage(error) })
+      }
+    }
+    const timer = setInterval(() => {
+      void poll()
+    }, ANALYSIS_POLL_INTERVAL_MS)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [api, chapterId, analysisRunningWithoutJob])
 
   // Terminal analysis jobs are handled once. The target ref ties late
   // completions to the chapter/revision that started them, so navigating away
@@ -678,7 +719,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       })
       if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
 
-      analysisTargetRef.current = { chapterId: startChapterId, revisionId }
+      analysisTargetRef.current = { chapterId: startChapterId }
       handledAnalysisJobRef.current = null
       setAnalysisJobId(started.id)
       setAnalysisState((current) => {
@@ -835,6 +876,20 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       setSaveState('已保存')
       setFrozen(true)
       committedRef.current = true
+
+      // Canon commit resolves the run's candidates (pending → accepted); refresh
+      // the panel so counts and status describe the committed revision.
+      try {
+        const nextAnalysis = await api.chapters.analysis({ chapterId: startChapterId })
+        if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
+        setAnalysisState({
+          status: 'ready',
+          analysis: reconcileAnalysisStatus(nextAnalysis)
+        })
+      } catch {
+        // The commit already succeeded; keep the previous panel rather than
+        // turning a successful commit into an error.
+      }
     } catch (error) {
       if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
       if (isStaleRevisionError(error)) {
@@ -1113,6 +1168,11 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
               <aside className="editor-aside">
                 <ChapterAnalysisPanel
                   analysis={loadedAnalysis}
+                  analysisError={
+                    loadedAnalysis !== null && loadedAnalysis.status === 'error'
+                      ? revision?.analysisError ?? null
+                      : null
+                  }
                   loading={analysisState.status === 'loading'}
                   error={analysisState.status === 'error' ? analysisState.message : null}
                   onRetry={() => setAnalysisAttempt((value) => value + 1)}

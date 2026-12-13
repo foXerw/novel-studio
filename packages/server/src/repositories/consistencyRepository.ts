@@ -144,6 +144,9 @@ function emptyCounts(): CandidateCounts {
   return { total: 0, pending: 0, accepted: 0, rejected: 0 }
 }
 
+/** Message stored when a project open finds analyses orphaned by a restart. */
+export const INTERRUPTED_ANALYSIS_ERROR = '应用重启，分析已中断'
+
 /** Synchronous Drizzle transaction handle shared by the analysis write helpers. */
 type AnalysisWriteTransaction = Parameters<
   Parameters<BetterSQLite3Database['transaction']>[0]
@@ -353,6 +356,36 @@ export class ConsistencyRepository {
       issues: this.openL0Issues(chapterId, revision.id),
       chapterTime: readChapterTime(latestRun?.statsJson)
     }
+  }
+
+  /**
+   * Marks every orphaned `running` analysis as `error` in one transaction. A
+   * project runtime is only constructed when no live job exists in this
+   * process (R17), so at that point a `running` row can only belong to a
+   * previous process. M3 does not resume jobs: the revision must be
+   * re-analyzed. Returns the number of interrupted revisions.
+   */
+  recoverInterruptedAnalyses(): number {
+    const now = nowIso()
+    return this.db.transaction((tx) => {
+      const revisions = tx
+        .update(chapterRevisions)
+        .set({
+          analysisStatus: 'error',
+          analysisError: INTERRUPTED_ANALYSIS_ERROR
+        })
+        .where(eq(chapterRevisions.analysisStatus, 'running'))
+        .run()
+      tx.update(extractionRuns)
+        .set({
+          status: 'error',
+          error: INTERRUPTED_ANALYSIS_ERROR,
+          finishedAt: now
+        })
+        .where(eq(extractionRuns.status, 'running'))
+        .run()
+      return revisions.changes
+    })
   }
 
   /**

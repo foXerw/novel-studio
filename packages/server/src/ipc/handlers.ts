@@ -283,6 +283,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     const repo = new BlueprintRepository(active.db)
     const chapters = new ChapterRepository(active.db)
     const consistency = new ConsistencyRepository(active.db)
+    // R17: a runtime is only built when no live job exists in this process, so
+    // a persisted `running` analysis belongs to a previous process. Fail it
+    // instead of leaving Canon commit permanently blocked.
+    consistency.recoverInterruptedAnalyses()
     const jobs = new JobRunner(active.db)
     const blueprintJobs = new BlueprintJobService({
       repo,

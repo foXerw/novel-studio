@@ -12,7 +12,10 @@ import {
 import { describe, expect, it } from 'vitest'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
-import { ConsistencyRepository } from './consistencyRepository'
+import {
+  ConsistencyRepository,
+  INTERRUPTED_ANALYSIS_ERROR
+} from './consistencyRepository'
 
 interface Fixture {
   dir: string
@@ -1002,6 +1005,71 @@ describe('ConsistencyRepository.completeAnalysis', () => {
           )
           .get()
       ).toEqual({ status: 'error', error: '写入失败' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('fails orphaned running analyses in one transaction and reports the revision count', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'running')
+      const interruptedRunId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+
+      insertChapter(fixture.sqlite, 'chapter-2', 2)
+      insertRevision(fixture.sqlite, 'revision-2', 'chapter-2')
+      fixture.repo.setAnalysisStatus('chapter-2', 'revision-2', 'ready')
+      const doneRunId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-2',
+        revisionId: 'revision-2',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.completeExtractionRun(doneRunId, {
+        chapterTime: { label: null, startTick: null, endTick: null },
+        total: 0,
+        pending: 0,
+        accepted: 0,
+        rejected: 0
+      })
+
+      expect(fixture.repo.recoverInterruptedAnalyses()).toBe(1)
+
+      expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({ status: 'error' })
+      const revision = fixture.sqlite
+        .prepare<[], { analysis_status: string; analysis_error: string | null }>(
+          "SELECT analysis_status, analysis_error FROM chapter_revisions WHERE id = 'revision-1'"
+        )
+        .get()
+      expect(revision).toEqual({
+        analysis_status: 'error',
+        analysis_error: INTERRUPTED_ANALYSIS_ERROR
+      })
+      expect(fixture.repo.getAnalysis('chapter-2')).toMatchObject({ status: 'ready' })
+
+      const runs = fixture.sqlite
+        .prepare<
+          [],
+          { id: string; status: string; error: string | null; finished_at: string | null }
+        >('SELECT id, status, error, finished_at FROM extraction_runs ORDER BY rowid')
+        .all()
+      expect(runs[0]).toMatchObject({
+        id: interruptedRunId,
+        status: 'error',
+        error: INTERRUPTED_ANALYSIS_ERROR
+      })
+      expect(runs[0]?.finished_at).not.toBeNull()
+      expect(runs[1]).toMatchObject({ id: doneRunId, status: 'done', error: null })
+
+      // Idempotent: a second runtime construction finds nothing running.
+      expect(fixture.repo.recoverInterruptedAnalyses()).toBe(0)
     } finally {
       dispose(fixture)
     }

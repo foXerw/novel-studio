@@ -54,7 +54,8 @@ const FORESHADOW_ISSUE: L0Issue = {
 
 function draftView(
   content: string = DRAFT_CONTENT,
-  analysisStatus: AnalysisStatus = 'ready'
+  analysisStatus: AnalysisStatus = 'ready',
+  analysisError: string | null = null
 ): ChapterView {
   return makeChapterView({
     chapter: makeChapterDetail({
@@ -70,7 +71,8 @@ function draftView(
       content,
       status: 'draft',
       wordCount: countCharacters(content),
-      analysisStatus
+      analysisStatus,
+      analysisError
     }),
     summary: '林昼遇见旧友，铜铃示警。'
   })
@@ -499,6 +501,29 @@ describe('ChapterPage', () => {
     expect(await screen.findByText('已保存')).toBeInTheDocument()
   })
 
+  it('reloads analysis counts after a successful commit', async () => {
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(
+        readyAnalysis({
+          candidates: { total: 2, pending: 2, accepted: 0, rejected: 0 }
+        })
+      )
+      .mockResolvedValueOnce(
+        readyAnalysis({
+          candidates: { total: 2, pending: 1, accepted: 1, rejected: 0 }
+        })
+      )
+    renderEditor({ analysis })
+
+    expect(await screen.findByText('待确认 2')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '定稿' }))
+
+    expect(await screen.findByText('已接受 1')).toBeInTheDocument()
+    expect(screen.getByText('待确认 1')).toBeInTheDocument()
+    expect(analysis).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the draft editable when commit fails', async () => {
     const commit = vi.fn<UiApi['chapters']['commit']>(async () => {
       throw new UiError('INTERNAL', '数据库写入失败')
@@ -645,6 +670,48 @@ describe('ChapterPage', () => {
     expect(await screen.findByText('已过期')).toBeInTheDocument()
     expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
   })
+
+  it('polls a remote running analysis until it becomes ready', async () => {
+    const runningView = draftView(DRAFT_CONTENT, 'running')
+    const readyView = draftView(DRAFT_CONTENT, 'ready')
+    const get = vi
+      .fn<UiApi['chapters']['get']>()
+      .mockResolvedValueOnce(runningView)
+      .mockResolvedValueOnce(readyView)
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ status: 'running' }))
+      .mockResolvedValueOnce(readyAnalysis({ status: 'ready' }))
+      .mockResolvedValue(readyAnalysis({ status: 'ready' }))
+    renderEditor({ view: runningView, get, analysis })
+
+    expect(await screen.findByText('分析中')).toBeInTheDocument()
+    expect(await screen.findByText('就绪', {}, { timeout: 2500 })).toBeInTheDocument()
+    expect(analysis).toHaveBeenCalledTimes(3)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: '定稿' })).toBeEnabled()
+  }, 5000)
+
+  it('stops polling a remote analysis when it fails and shows the error text', async () => {
+    const runningView = draftView(DRAFT_CONTENT, 'running')
+    const errorView = draftView(DRAFT_CONTENT, 'error', 'AI 服务超时，请重试')
+    const failedAnalysis = readyAnalysis({ status: 'error' })
+    const get = vi
+      .fn<UiApi['chapters']['get']>()
+      .mockResolvedValueOnce(runningView)
+      .mockResolvedValueOnce(errorView)
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ status: 'running' }))
+      .mockResolvedValue(failedAnalysis)
+    renderEditor({ view: runningView, get, analysis })
+
+    expect(await screen.findByText('分析中')).toBeInTheDocument()
+    expect(await screen.findByText('失败', {}, { timeout: 2500 })).toBeInTheDocument()
+    expect(screen.getByText('AI 服务超时，请重试')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重新分析' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+  }, 5000)
 
   it('marks analysis stale after autosave and offers reanalysis', async () => {
     const { updateDraft } = renderEditor()

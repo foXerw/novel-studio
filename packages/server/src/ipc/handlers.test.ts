@@ -855,6 +855,50 @@ describe('createIpcHandlers', () => {
     })
   })
 
+  it('recovers orphaned running analyses when the project runtime is built', async () => {
+    fixture.seedChapter('p1')
+    const chapterRepo = new ChapterRepository(fixture.activeDb)
+    const created = chapterRepo.createDraft(
+      'p1',
+      { content: '中断的分析正文。', summary: '中断的分析摘要。' },
+      DRAFT_META
+    )
+    const revisionId = created.revision!.id
+    const now = nowIso()
+    fixture.activeDb
+      .prepare<[string]>(
+        "UPDATE chapter_revisions SET analysis_status = 'running', analysis_error = NULL WHERE id = ?"
+      )
+      .run(revisionId)
+    fixture.activeDb
+      .prepare<[string, string, string]>(
+        `INSERT INTO extraction_runs (id, chapter_id, revision_id, status, started_at)
+         VALUES (?, 'p1', ?, 'running', ?)`
+      )
+      .run(newId(), revisionId, now)
+
+    // The first runtime-constructing call recovers the orphaned rows.
+    const result = await fixture.handlers[IpcChannels.chaptersAnalysis]({ chapterId: 'p1' })
+    expect(result).toMatchObject({
+      ok: true,
+      data: { chapterId: 'p1', revisionId, status: 'error' }
+    })
+    expect(
+      fixture.activeDb
+        .prepare<[], { status: string; error: string | null }>(
+          'SELECT status, error FROM extraction_runs'
+        )
+        .get()
+    ).toEqual({ status: 'error', error: '应用重启，分析已中断' })
+    expect(
+      fixture.activeDb
+        .prepare<[string], { analysis_error: string | null }>(
+          'SELECT analysis_error FROM chapter_revisions WHERE id = ?'
+        )
+        .get(revisionId)
+    ).toEqual({ analysis_error: '应用重启，分析已中断' })
+  })
+
   it('starts an analysis job and reports the resulting analysis view', async () => {
     const provider = new FakeAiProvider()
     provider.enqueue(

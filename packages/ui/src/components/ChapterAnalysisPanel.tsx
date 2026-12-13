@@ -12,6 +12,8 @@ import { Button } from './Button'
 
 export interface ChapterAnalysisPanelProps {
   analysis: ChapterAnalysisView | null
+  /** Stored analysis failure text shown with the `失败` status. */
+  analysisError?: string | null
   /** True while the analysis view is being loaded for the first time/retried. */
   loading: boolean
   /** Chinese message when the analysis view could not be read. */
@@ -124,6 +126,7 @@ function IssueRow({ issue }: { issue: L0Issue }) {
  */
 export function ChapterAnalysisPanel({
   analysis,
+  analysisError = null,
   loading,
   error,
   onRetry,
@@ -204,6 +207,16 @@ export function ChapterAnalysisPanel({
 
           {!loading && error === null && analysis !== null ? (
             <>
+              {analysis.status === 'error' &&
+              analysisError !== null &&
+              analysisError.trim().length > 0 ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>本章分析失败</strong>
+                    <p>{analysisError}</p>
+                  </div>
+                </div>
+              ) : null}
               <div className="analysis-counts">
                 <span className="analysis-count">待确认 {analysis.candidates.pending}</span>
                 <span className="analysis-count">已接受 {analysis.candidates.accepted}</span>
