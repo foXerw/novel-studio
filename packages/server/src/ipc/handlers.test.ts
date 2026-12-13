@@ -1,0 +1,472 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  AppError,
+  IpcChannels,
+  nowIso,
+  type AiSettingsInput,
+  type JobRecord,
+  type ProjectCreateInput,
+  type ProjectSummary
+} from '@novel-studio/core'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { AiSettingsService } from '../ai/settings'
+import { UsageRepository } from '../ai/usage'
+import { applyLibraryMigrations } from '../db/libraryMigrations'
+import { applyProjectMigrations } from '../db/projectMigrations'
+import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { JobRepository } from '../jobs/jobRepository'
+import { MemorySecretStore } from '../secrets/memorySecretStore'
+import { createIpcHandlers, type IpcHandlers, type ProjectRegistryLike } from './handlers'
+
+const RAW_KEY = 'sk-ipc-secret-123456'
+const INVALID_INPUT = {
+  ok: false,
+  error: { code: 'INVALID_INPUT', message: '输入参数无效' }
+}
+const JOB_RUNNING = {
+  ok: false,
+  error: { code: 'JOB_RUNNING', message: '当前有生成任务，请先取消或等待' }
+}
+const NO_ACTIVE_PROJECT = {
+  ok: false,
+  error: { code: 'NO_ACTIVE_PROJECT', message: '请先打开一个项目' }
+}
+const INTERNAL = {
+  ok: false,
+  error: { code: 'INTERNAL', message: '发生内部错误，请稍后重试' }
+}
+const PROJECT_MISMATCH = {
+  ok: false,
+  error: { code: 'INVALID_INPUT', message: '项目不匹配，请重新打开项目' }
+}
+
+interface ActiveProject {
+  summary: ProjectSummary
+  db: SqliteDatabase
+}
+
+function makeSummary(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
+  return {
+    id: 'p1',
+    name: '测试项目',
+    genre: null,
+    status: 'active',
+    folderPath: 'C:/workspace/p1',
+    wordCount: 0,
+    chapterCount: 0,
+    lastOpenedAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    pinned: false,
+    ...overrides
+  }
+}
+
+class FakeProjectRegistry implements ProjectRegistryLike {
+  readonly projects = new Map<string, ProjectSummary>()
+  readonly dbs = new Map<string, SqliteDatabase>()
+  activeProject: ActiveProject | null = null
+  readonly calls = { list: 0, create: 0, open: 0, close: 0, delete: 0, rename: 0 }
+
+  list(): ProjectSummary[] {
+    this.calls.list += 1
+    return [...this.projects.values()]
+  }
+
+  create(input: ProjectCreateInput): ProjectSummary {
+    this.calls.create += 1
+    const id = `created-${this.calls.create}`
+    const summary = makeSummary({ id, name: input.title, genre: input.genre ?? null })
+    this.projects.set(id, summary)
+    return summary
+  }
+
+  open(projectId: string): ProjectSummary {
+    this.calls.open += 1
+    const summary = this.projects.get(projectId)
+    const db = this.dbs.get(projectId)
+    if (summary === undefined || db === undefined) {
+      throw new AppError('NOT_FOUND', '项目不存在')
+    }
+    this.activeProject = { summary, db }
+    return summary
+  }
+
+  close(): void {
+    this.calls.close += 1
+    this.activeProject = null
+  }
+
+  delete(projectId: string): void {
+    this.calls.delete += 1
+    this.projects.delete(projectId)
+    this.dbs.delete(projectId)
+    if (this.activeProject?.summary.id === projectId) {
+      this.activeProject = null
+    }
+  }
+
+  rename(projectId: string, name: string): ProjectSummary {
+    this.calls.rename += 1
+    const current = this.projects.get(projectId)
+    if (current === undefined) {
+      throw new AppError('NOT_FOUND', '项目不存在')
+    }
+    const summary = { ...current, name }
+    this.projects.set(projectId, summary)
+    if (this.activeProject?.summary.id === projectId) {
+      this.activeProject = { ...this.activeProject, summary }
+    }
+    return summary
+  }
+
+  getActive(): ActiveProject | null {
+    return this.activeProject
+  }
+}
+
+interface ProjectDbFixture {
+  summary: ProjectSummary
+  db: SqliteDatabase
+}
+
+function createProjectDb(dir: string, id: string, name: string): ProjectDbFixture {
+  const db = openSqlite(join(dir, `${id}.db`))
+  applyProjectMigrations(db)
+  const now = nowIso()
+  db.prepare<[string, string, string, string]>(
+    `INSERT INTO project (id, title, story_contract_json, created_at, updated_at)
+     VALUES (?, ?, '{}', ?, ?)`
+  ).run(id, name, now, now)
+  return { summary: makeSummary({ id, name, folderPath: join(dir, id) }), db }
+}
+
+interface HandlerFixture {
+  dir: string
+  library: SqliteDatabase
+  projectDbs: SqliteDatabase[]
+  registry: FakeProjectRegistry
+  handlers: IpcHandlers
+  project: ProjectSummary
+  secondProject: ProjectSummary
+  activeDb: SqliteDatabase
+  jobRepo: JobRepository
+}
+
+function createFixture(): HandlerFixture {
+  const dir = mkdtempSync(join(tmpdir(), 'novel-studio-ipc-'))
+  const library = openSqlite(join(dir, 'library.db'))
+  applyLibraryMigrations(library)
+
+  const aiSettings = new AiSettingsService({
+    library,
+    secretStore: new MemorySecretStore()
+  })
+  const usage = new UsageRepository(library)
+
+  const registry = new FakeProjectRegistry()
+  const first = createProjectDb(dir, 'p1', '测试项目')
+  const second = createProjectDb(dir, 'p2', '第二项目')
+  for (const entry of [first, second]) {
+    registry.projects.set(entry.summary.id, entry.summary)
+    registry.dbs.set(entry.summary.id, entry.db)
+  }
+  registry.activeProject = { summary: first.summary, db: first.db }
+
+  const handlers = createIpcHandlers({
+    appInfo: {
+      version: '0.1.0',
+      platform: 'win32',
+      workspaceDir: join(dir, 'workspace')
+    },
+    registry,
+    aiSettings,
+    usage
+  })
+
+  return {
+    dir,
+    library,
+    projectDbs: [first.db, second.db],
+    registry,
+    handlers,
+    project: first.summary,
+    secondProject: second.summary,
+    activeDb: first.db,
+    jobRepo: new JobRepository(first.db)
+  }
+}
+
+function dispose(fixture: HandlerFixture): void {
+  for (const db of fixture.projectDbs) {
+    db.close()
+  }
+  fixture.library.close()
+  rmSync(fixture.dir, { recursive: true, force: true })
+}
+
+function countJobs(db: SqliteDatabase): number {
+  const row = db.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM jobs').get()
+  return row?.count ?? 0
+}
+
+async function waitForJob(
+  repo: JobRepository,
+  id: string,
+  status: JobRecord['status'],
+  timeoutMs = 2000
+): Promise<JobRecord> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const job = repo.get(id)
+    if (job?.status === status) {
+      return job
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`等待任务状态超时：${status}`)
+}
+
+describe('createIpcHandlers', () => {
+  let fixture: HandlerFixture
+
+  beforeEach(() => {
+    fixture = createFixture()
+  })
+
+  afterEach(() => {
+    dispose(fixture)
+  })
+
+  it('registers exactly the contracted channels', () => {
+    const channels = [...Object.values(IpcChannels)].sort()
+    expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
+    for (const channel of channels) {
+      expect(typeof fixture.handlers[channel]).toBe('function')
+    }
+    expect((fixture.handlers as Record<string, unknown>)['projects:unknown']).toBeUndefined()
+  })
+
+  it('returns app info including the workspace directory', async () => {
+    const result = await fixture.handlers[IpcChannels.appGetInfo](undefined)
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        version: '0.1.0',
+        platform: 'win32',
+        workspaceDir: join(fixture.dir, 'workspace')
+      }
+    })
+  })
+
+  it('lists projects through the registry', async () => {
+    const result = await fixture.handlers[IpcChannels.projectsList](undefined)
+    expect(result).toEqual({ ok: true, data: [fixture.project, fixture.secondProject] })
+    expect(fixture.registry.calls.list).toBe(1)
+  })
+
+  it('rejects an invalid input envelope with INVALID_INPUT', async () => {
+    expect(await fixture.handlers[IpcChannels.projectsList]({ extra: true })).toEqual(
+      INVALID_INPUT
+    )
+    expect(await fixture.handlers[IpcChannels.projectsOpen]({})).toEqual(INVALID_INPUT)
+    expect(await fixture.handlers[IpcChannels.aiClearKey]({ providerId: '' })).toEqual(
+      INVALID_INPUT
+    )
+    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: 42 })).toEqual(INVALID_INPUT)
+  })
+
+  it('creates a project and renames it', async () => {
+    const createInput: ProjectCreateInput = {
+      title: '新故事',
+      permissionMode: 'director',
+      reviewPreset: 'standard'
+    }
+    const created = await fixture.handlers[IpcChannels.projectsCreate](createInput)
+    expect(created).toMatchObject({ ok: true, data: { name: '新故事', status: 'active' } })
+    if (!created.ok) {
+      throw new Error('expected project creation to succeed')
+    }
+    const createdProject = created.data as ProjectSummary
+
+    const renamed = await fixture.handlers[IpcChannels.projectsRename]({
+      projectId: createdProject.id,
+      name: '改名后的故事'
+    })
+    expect(renamed).toMatchObject({ ok: true, data: { id: createdProject.id, name: '改名后的故事' } })
+
+    expect(
+      await fixture.handlers[IpcChannels.projectsRename]({
+        projectId: createdProject.id,
+        name: '   '
+      })
+    ).toEqual(INVALID_INPUT)
+  })
+
+  it('never returns a plaintext AI key in settings responses', async () => {
+    const input: AiSettingsInput = {
+      provider: {
+        id: 'provider-1',
+        name: 'DeepSeek',
+        protocol: 'openai_compatible',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: RAW_KEY,
+        defaultModel: 'deepseek-chat'
+      }
+    }
+
+    const saved = await fixture.handlers[IpcChannels.aiSaveSettings](input)
+    expect(saved).toMatchObject({
+      ok: true,
+      data: { defaultProviderId: 'provider-1', providers: [{ hasKey: true }] }
+    })
+    expect(JSON.stringify(saved)).not.toContain(RAW_KEY)
+
+    const settings = await fixture.handlers[IpcChannels.aiGetSettings](undefined)
+    expect(settings.ok).toBe(true)
+    expect(JSON.stringify(settings)).not.toContain(RAW_KEY)
+    expect(JSON.stringify(settings)).not.toContain('ipc-secret')
+    if (!settings.ok) {
+      throw new Error('expected settings to load')
+    }
+    const view = settings.data as {
+      providers: Array<{ hasKey: boolean; keyMask: string | null }>
+    }
+    expect(view.providers[0]).toMatchObject({ hasKey: true, keyMask: 'sk-…3456' })
+  })
+
+  it('maps BLUEPRINT_NOT_READY from the blueprint service', async () => {
+    const result = await fixture.handlers[IpcChannels.blueprintApprove](undefined)
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: 'BLUEPRINT_NOT_READY',
+        message: '请先批准全部必选锚点并生成规划'
+      }
+    })
+  })
+
+  it('returns NO_ACTIVE_PROJECT for project-scoped channels', async () => {
+    fixture.registry.activeProject = null
+    expect(await fixture.handlers[IpcChannels.blueprintGet](undefined)).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: 'any' })).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.blueprintApprove](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+  })
+
+  it('returns the empty blueprint as null for a fresh project', async () => {
+    const result = await fixture.handlers[IpcChannels.blueprintGet](undefined)
+    expect(result).toEqual({ ok: true, data: null })
+  })
+
+  it('gets a job record or null', async () => {
+    const job = fixture.jobRepo.create({ type: 'blueprint' })
+
+    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: job.id })).toEqual({
+      ok: true,
+      data: job
+    })
+    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: 'missing' })).toEqual({
+      ok: true,
+      data: null
+    })
+  })
+
+  it('cancels a job and returns the resulting record', async () => {
+    const job = fixture.jobRepo.create({ type: 'blueprint' })
+
+    const result = await fixture.handlers[IpcChannels.jobsCancel]({ jobId: job.id })
+    if (!result.ok) {
+      throw new Error(`expected cancel to succeed: ${JSON.stringify(result.error)}`)
+    }
+    expect(result.data).toMatchObject({ id: job.id, status: 'cancelled' })
+    expect(fixture.jobRepo.get(job.id)?.status).toBe('cancelled')
+  })
+
+  it('maps a missing job to NOT_FOUND', async () => {
+    const result = await fixture.handlers[IpcChannels.jobsCancel]({ jobId: 'missing' })
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '任务不存在' }
+    })
+  })
+
+  it('starts intake against the active project and injects its project id', async () => {
+    const result = await fixture.handlers[IpcChannels.blueprintIntake]({
+      seed: '雨夜，失忆少年听见影子的低语。'
+    })
+    if (!result.ok) {
+      throw new Error(`expected intake to start: ${JSON.stringify(result.error)}`)
+    }
+    const job = result.data as JobRecord
+    expect(job).toMatchObject({ type: 'blueprint', status: 'queued' })
+    expect(JSON.parse(job.inputJson ?? 'null')).toEqual({
+      seed: '雨夜，失忆少年听见影子的低语。',
+      projectId: fixture.project.id
+    })
+
+    // No provider is configured in the fixture, so `aiSettings.resolve()` fails
+    // inside the job; waiting for the terminal row proves the runtime wired it.
+    const failed = await waitForJob(fixture.jobRepo, job.id, 'error')
+    expect(failed.error).toContain('尚未配置 AI 服务商')
+  })
+
+  it('rejects blueprint starts whose projectId does not match the active project', async () => {
+    const result = await fixture.handlers[IpcChannels.blueprintIntake]({
+      seed: '雨夜，失忆少年听见影子的低语。',
+      projectId: fixture.secondProject.id
+    })
+    expect(result).toEqual(PROJECT_MISMATCH)
+    expect(countJobs(fixture.activeDb)).toBe(0)
+  })
+
+  it('maps unknown errors to a generic INTERNAL error without leaking details', async () => {
+    fixture.registry.list = () => {
+      throw new Error('boom sk-secret-stack')
+    }
+
+    const result = await fixture.handlers[IpcChannels.projectsList](undefined)
+    expect(result).toEqual(INTERNAL)
+    expect(JSON.stringify(result)).not.toContain('boom')
+    expect(JSON.stringify(result)).not.toContain('sk-secret')
+  })
+
+  it.each(['queued', 'running'] as const)(
+    'blocks open/close/delete while a blueprint job is %s',
+    async (status) => {
+      const job = fixture.jobRepo.create({ type: 'blueprint' })
+      if (status === 'running') {
+        fixture.jobRepo.update(job.id, { status: 'running', startedAt: nowIso() })
+      }
+      const callsBefore = { ...fixture.registry.calls }
+
+      expect(
+        await fixture.handlers[IpcChannels.projectsOpen]({ projectId: fixture.secondProject.id })
+      ).toEqual(JOB_RUNNING)
+      expect(await fixture.handlers[IpcChannels.projectsClose](undefined)).toEqual(JOB_RUNNING)
+      expect(
+        await fixture.handlers[IpcChannels.projectsDelete]({ projectId: fixture.secondProject.id })
+      ).toEqual(JOB_RUNNING)
+
+      expect(fixture.registry.calls).toEqual(callsBefore)
+      expect(fixture.registry.activeProject?.summary.id).toBe(fixture.project.id)
+    }
+  )
+
+  it('allows switching projects after the job is cancelled', async () => {
+    const job = fixture.jobRepo.create({ type: 'blueprint' })
+    expect(await fixture.handlers[IpcChannels.projectsOpen]({ projectId: fixture.secondProject.id }))
+      .toEqual(JOB_RUNNING)
+
+    const cancelled = await fixture.handlers[IpcChannels.jobsCancel]({ jobId: job.id })
+    expect(cancelled.ok).toBe(true)
+
+    const opened = await fixture.handlers[IpcChannels.projectsOpen]({
+      projectId: fixture.secondProject.id
+    })
+    expect(opened).toMatchObject({ ok: true, data: { id: fixture.secondProject.id } })
+    expect(fixture.registry.activeProject?.summary.id).toBe(fixture.secondProject.id)
+  })
+})

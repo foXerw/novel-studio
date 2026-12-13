@@ -1,10 +1,24 @@
 /**
  * IPC contract shared by the main process, preload bridge, and renderer.
  *
- * Task 2 ships only the first channel. Later tasks extend `IpcChannels` and
- * `IpcContract` additively; the channel-name test (unique + namespaced) stays
- * valid as entries are appended.
+ * Every renderer -> main call is a channel in `IpcChannels`; `IpcContract` gives
+ * the expected input/output types. The compile-time assertions below keep the
+ * runtime channel map and the contract type from drifting apart.
  */
+
+import type { AnchorHardness } from './enums'
+import type {
+  AiConnectionTestResult,
+  AiSettingsInput,
+  AiSettingsView,
+  AppInfo,
+  BlueprintDirection,
+  BlueprintIntake,
+  BlueprintView,
+  JobRecord,
+  ProjectCreateInput,
+  ProjectSummary
+} from './types'
 
 export type IpcResult<T> =
   { ok: true; data: T } | { ok: false; error: { code: string; message: string } }
@@ -16,13 +30,86 @@ export interface IpcMethod<Input = unknown, Output = unknown> {
 }
 
 export const IpcChannels = {
-  appGetVersion: 'app:getVersion'
+  appGetInfo: 'app:getInfo',
+  projectsList: 'projects:list',
+  projectsCreate: 'projects:create',
+  projectsOpen: 'projects:open',
+  projectsClose: 'projects:close',
+  projectsDelete: 'projects:delete',
+  projectsRename: 'projects:rename',
+  aiGetSettings: 'ai:getSettings',
+  aiSaveSettings: 'ai:saveSettings',
+  aiClearKey: 'ai:clearKey',
+  aiTestConnection: 'ai:testConnection',
+  blueprintIntake: 'blueprint:intake',
+  blueprintGenerate: 'blueprint:generate',
+  blueprintGet: 'blueprint:get',
+  blueprintApproveAnchor: 'blueprint:approveAnchor',
+  blueprintUpdateAnchor: 'blueprint:updateAnchor',
+  blueprintUpdateEntity: 'blueprint:updateEntity',
+  blueprintUpdateBibleEntry: 'blueprint:updateBibleEntry',
+  blueprintUpdatePlanItem: 'blueprint:updatePlanItem',
+  blueprintApprove: 'blueprint:approve',
+  jobsGet: 'jobs:get',
+  jobsCancel: 'jobs:cancel'
 } as const
 
 export type IpcContract = {
-  [IpcChannels.appGetVersion]: IpcMethod<void, string>
+  [IpcChannels.appGetInfo]: IpcMethod<void, AppInfo>
+  [IpcChannels.projectsList]: IpcMethod<void, ProjectSummary[]>
+  [IpcChannels.projectsCreate]: IpcMethod<ProjectCreateInput, ProjectSummary>
+  [IpcChannels.projectsOpen]: IpcMethod<{ projectId: string }, ProjectSummary>
+  [IpcChannels.projectsClose]: IpcMethod<void, void>
+  [IpcChannels.projectsDelete]: IpcMethod<{ projectId: string }, void>
+  [IpcChannels.projectsRename]: IpcMethod<{ projectId: string; name: string }, ProjectSummary>
+  [IpcChannels.aiGetSettings]: IpcMethod<void, AiSettingsView>
+  [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
+  [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>
+  [IpcChannels.aiTestConnection]: IpcMethod<{ providerId: string }, AiConnectionTestResult>
+  [IpcChannels.blueprintIntake]: IpcMethod<{ seed: string; projectId?: string }, JobRecord>
+  [IpcChannels.blueprintGenerate]: IpcMethod<
+    { intake: BlueprintIntake; direction: BlueprintDirection; projectId?: string },
+    JobRecord
+  >
+  [IpcChannels.blueprintGet]: IpcMethod<void, BlueprintView | null>
+  [IpcChannels.blueprintApproveAnchor]: IpcMethod<{ anchorId: string }, BlueprintView>
+  [IpcChannels.blueprintUpdateAnchor]: IpcMethod<
+    { id: string; patch: { title?: string; description?: string; hardness?: AnchorHardness } },
+    BlueprintView
+  >
+  [IpcChannels.blueprintUpdateEntity]: IpcMethod<
+    { id: string; patch: { name?: string; summary?: string } },
+    BlueprintView
+  >
+  [IpcChannels.blueprintUpdateBibleEntry]: IpcMethod<
+    { id: string; patch: { title?: string; content?: string } },
+    BlueprintView
+  >
+  [IpcChannels.blueprintUpdatePlanItem]: IpcMethod<
+    { id: string; patch: { title?: string; summary?: string } },
+    BlueprintView
+  >
+  [IpcChannels.blueprintApprove]: IpcMethod<void, BlueprintView>
+  [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
+  [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
 }
 
 export type IpcChannel = keyof IpcContract
 export type IpcInput<K extends IpcChannel> = IpcContract[K]['input']
 export type IpcOutput<K extends IpcChannel> = IpcContract[K]['output']
+
+/**
+ * Task 2 follow-up: prove at compile time that every `IpcChannels` value is a
+ * key of `IpcContract` and every contract key is one of the channel values.
+ * Either direction drifting makes one of the `extends` checks false, and the
+ * `AssertTrue` constraint then fails the build.
+ */
+type IpcChannelValue = (typeof IpcChannels)[keyof typeof IpcChannels]
+type AssertTrue<T extends true> = T
+export type IpcChannelContractAlignment = AssertTrue<
+  [IpcChannelValue] extends [keyof IpcContract]
+    ? [keyof IpcContract] extends [IpcChannelValue]
+      ? true
+      : false
+    : false
+>

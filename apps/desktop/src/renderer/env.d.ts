@@ -1,7 +1,9 @@
-import type { NovelStudioApi } from '../preload'
+import type { IpcChannel, IpcResult } from '@novel-studio/core'
 
 declare global {
   interface Window {
-    novelStudio: NovelStudioApi
+    novelStudio: {
+      invoke: (channel: IpcChannel, payload: unknown) => Promise<IpcResult<unknown>>
+    }
   }
 }

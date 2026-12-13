@@ -1,0 +1,396 @@
+import {
+  AiSettingsInputSchema,
+  AiSettingsViewSchema,
+  AnchorHardnessSchema,
+  AppError,
+  BlueprintDirectionSchema,
+  BlueprintIntakeSchema,
+  BlueprintViewSchema,
+  IpcChannels,
+  JobRecordSchema,
+  ProjectCreateInputSchema,
+  ProjectSummarySchema,
+  type AiConnectionTestResult,
+  type AiSettingsInput,
+  type AiSettingsView,
+  type AppInfo,
+  type BlueprintView,
+  type IpcChannel,
+  type IpcResult,
+  type JobRecord,
+  type ProjectCreateInput,
+  type ProjectSummary
+} from '@novel-studio/core'
+import { z, ZodError } from 'zod'
+import type { AiResolvedProvider } from '../ai/types'
+import type { UsageRepository } from '../ai/usage'
+import type { SqliteDatabase } from '../db/sqlite'
+import { JobRunner } from '../jobs/jobRunner'
+import { BlueprintRepository } from '../repositories/blueprintRepository'
+import { BlueprintJobService } from '../services/blueprintJobService'
+
+/** Structural faces of the services so tests can supply fakes. */
+export interface ProjectRegistryLike {
+  list(): ProjectSummary[]
+  create(input: ProjectCreateInput): ProjectSummary
+  open(projectId: string): ProjectSummary
+  close(): void
+  delete(projectId: string): void
+  rename(projectId: string, name: string): ProjectSummary
+  getActive(): { summary: ProjectSummary; db: SqliteDatabase } | null
+}
+
+export interface AiSettingsLike {
+  getView(): Promise<AiSettingsView>
+  save(input: AiSettingsInput): Promise<AiSettingsView>
+  clearKey(providerId: string): Promise<AiSettingsView>
+  testConnection(providerId: string): Promise<AiConnectionTestResult>
+  resolve(providerId?: string, modelOverride?: string): Promise<AiResolvedProvider>
+}
+
+export interface IpcHandlerDeps {
+  /** Identity returned by `app:getInfo` (main injects Electron/process values). */
+  appInfo: AppInfo
+  registry: ProjectRegistryLike
+  aiSettings: AiSettingsLike
+  usage: UsageRepository
+}
+
+export type IpcHandler = (input: unknown) => Promise<IpcResult<unknown>>
+export type IpcHandlers = Record<IpcChannel, IpcHandler>
+
+const NO_ACTIVE_PROJECT_MESSAGE = '请先打开一个项目'
+const JOB_RUNNING_MESSAGE = '当前有生成任务，请先取消或等待'
+const INVALID_INPUT_MESSAGE = '输入参数无效'
+const INTERNAL_MESSAGE = '发生内部错误，请稍后重试'
+const PROJECT_MISMATCH_MESSAGE = '项目不匹配，请重新打开项目'
+
+// ---------------------------------------------------------------------------
+// Input schemas
+// ---------------------------------------------------------------------------
+
+const VoidInput = z.undefined()
+const ProjectIdInput = z.object({ projectId: z.string().min(1) }).strict()
+const ProjectRenameInput = z
+  .object({ projectId: z.string().min(1), name: z.string().trim().min(1) })
+  .strict()
+const ProviderIdInput = z.object({ providerId: z.string().min(1) }).strict()
+const IntakeInput = z
+  .object({ seed: z.string().trim().min(1), projectId: z.string().min(1).optional() })
+  .strict()
+const GenerateInput = z
+  .object({
+    intake: BlueprintIntakeSchema,
+    direction: BlueprintDirectionSchema,
+    projectId: z.string().min(1).optional()
+  })
+  .strict()
+const AnchorIdInput = z.object({ anchorId: z.string().min(1) }).strict()
+const AnchorPatchSchema = z
+  .object({
+    title: z.string().min(1).optional(),
+    description: z.string().optional(),
+    hardness: AnchorHardnessSchema.optional()
+  })
+  .strict()
+const EntityPatchSchema = z
+  .object({ name: z.string().min(1).optional(), summary: z.string().optional() })
+  .strict()
+const BibleEntryPatchSchema = z
+  .object({ title: z.string().min(1).optional(), content: z.string().optional() })
+  .strict()
+const PlanItemPatchSchema = z
+  .object({ title: z.string().min(1).optional(), summary: z.string().optional() })
+  .strict()
+const UpdateAnchorInput = z
+  .object({ id: z.string().min(1), patch: AnchorPatchSchema })
+  .strict()
+const UpdateEntityInput = z
+  .object({ id: z.string().min(1), patch: EntityPatchSchema })
+  .strict()
+const UpdateBibleEntryInput = z
+  .object({ id: z.string().min(1), patch: BibleEntryPatchSchema })
+  .strict()
+const UpdatePlanItemInput = z
+  .object({ id: z.string().min(1), patch: PlanItemPatchSchema })
+  .strict()
+const JobIdInput = z.object({ jobId: z.string().min(1) }).strict()
+
+// ---------------------------------------------------------------------------
+// Output schemas (the response side of the main boundary)
+// ---------------------------------------------------------------------------
+
+const AppInfoSchema: z.ZodType<AppInfo> = z
+  .object({
+    version: z.string().min(1),
+    platform: z.string().min(1),
+    workspaceDir: z.string().min(1)
+  })
+  .strict()
+const ProjectListSchema: z.ZodType<ProjectSummary[]> = z.array(ProjectSummarySchema)
+const ConnectionResultSchema: z.ZodType<AiConnectionTestResult> = z
+  .object({ ok: z.boolean(), message: z.string() })
+  .strict()
+const NullableBlueprintSchema: z.ZodType<BlueprintView | null> = BlueprintViewSchema.nullable()
+const NullableJobSchema: z.ZodType<JobRecord | null> = JobRecordSchema.nullable()
+const VoidOutput = z.void()
+
+// ---------------------------------------------------------------------------
+// Result envelope helpers
+// ---------------------------------------------------------------------------
+
+function failure(code: string, message: string): IpcResult<never> {
+  return { ok: false, error: { code, message } }
+}
+
+/**
+ * Maps service errors onto the wire envelope. `AppError` keeps its typed code
+ * and Chinese message; raw Zod failures become `INVALID_INPUT`; everything else
+ * becomes a generic `INTERNAL` error so stacks, SQL text, and secret material
+ * never cross the IPC boundary.
+ */
+function mapError(error: unknown): IpcResult<never> {
+  if (error instanceof AppError) {
+    return failure(error.code, error.message)
+  }
+  if (error instanceof ZodError) {
+    return failure('INVALID_INPUT', INVALID_INPUT_MESSAGE)
+  }
+  return failure('INTERNAL', INTERNAL_MESSAGE)
+}
+
+/**
+ * Wraps a handler: validates the raw IPC payload, runs the service call,
+ * validates the response, and always resolves to an `IpcResult` envelope.
+ */
+function handle<I, O>(
+  inputSchema: z.ZodType<I>,
+  outputSchema: z.ZodType<O> | null,
+  run: (input: I) => O | Promise<O>
+): IpcHandler {
+  return async (raw) => {
+    let input: I
+    try {
+      input = inputSchema.parse(raw)
+    } catch {
+      return failure('INVALID_INPUT', INVALID_INPUT_MESSAGE)
+    }
+
+    let output: O
+    try {
+      output = await run(input)
+    } catch (error) {
+      return mapError(error)
+    }
+
+    if (outputSchema !== null) {
+      try {
+        output = outputSchema.parse(output)
+      } catch {
+        return failure('INTERNAL', INTERNAL_MESSAGE)
+      }
+    }
+
+    return { ok: true, data: output }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handler factory
+// ---------------------------------------------------------------------------
+
+interface ProjectRuntime {
+  projectId: string
+  repo: BlueprintRepository
+  jobs: JobRunner
+  blueprintJobs: BlueprintJobService
+}
+
+/**
+ * Creates the complete typed handler map. The library-level services come from
+ * `deps`; per-project `BlueprintRepository`/`JobRunner`/`BlueprintJobService`
+ * runtimes are built lazily for the active project and cached by project id.
+ */
+export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
+  let runtime: ProjectRuntime | null = null
+
+  function discardRuntime(): void {
+    runtime = null
+  }
+
+  function getRuntime(): ProjectRuntime {
+    const active = deps.registry.getActive()
+    if (active === null) {
+      discardRuntime()
+      throw new AppError('NO_ACTIVE_PROJECT', NO_ACTIVE_PROJECT_MESSAGE)
+    }
+    if (runtime !== null && runtime.projectId === active.summary.id) {
+      return runtime
+    }
+
+    const repo = new BlueprintRepository(active.db)
+    const jobs = new JobRunner(active.db)
+    const blueprintJobs = new BlueprintJobService({
+      repo,
+      jobs,
+      usage: deps.usage,
+      resolveAi: () => deps.aiSettings.resolve()
+    })
+    runtime = { projectId: active.summary.id, repo, jobs, blueprintJobs }
+    return runtime
+  }
+
+  /** R17: a queued/running job pins the active project until it is cancelled. */
+  function hasActiveJob(): boolean {
+    const active = deps.registry.getActive()
+    if (active === null) {
+      return false
+    }
+    const row = active.db
+      .prepare<[], { status: string }>(
+        "SELECT status FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+      )
+      .get()
+    return row !== undefined
+  }
+
+  function assertNoActiveJob(): void {
+    if (hasActiveJob()) {
+      throw new AppError('JOB_RUNNING', JOB_RUNNING_MESSAGE)
+    }
+  }
+
+  function assertProjectMatch(inputProjectId: string | undefined, projectId: string): void {
+    if (inputProjectId !== undefined && inputProjectId !== projectId) {
+      throw new AppError('INVALID_INPUT', PROJECT_MISMATCH_MESSAGE)
+    }
+  }
+
+  return {
+    [IpcChannels.appGetInfo]: handle(VoidInput, AppInfoSchema, () => deps.appInfo),
+
+    [IpcChannels.projectsList]: handle(VoidInput, ProjectListSchema, () =>
+      deps.registry.list()
+    ),
+
+    [IpcChannels.projectsCreate]: handle(
+      ProjectCreateInputSchema,
+      ProjectSummarySchema,
+      (input) => deps.registry.create(input)
+    ),
+
+    [IpcChannels.projectsOpen]: handle(
+      ProjectIdInput,
+      ProjectSummarySchema,
+      (input) => {
+        assertNoActiveJob()
+        const summary = deps.registry.open(input.projectId)
+        discardRuntime()
+        return summary
+      }
+    ),
+
+    [IpcChannels.projectsClose]: handle(VoidInput, VoidOutput, () => {
+      assertNoActiveJob()
+      deps.registry.close()
+      discardRuntime()
+    }),
+
+    [IpcChannels.projectsDelete]: handle(ProjectIdInput, VoidOutput, (input) => {
+      assertNoActiveJob()
+      deps.registry.delete(input.projectId)
+      discardRuntime()
+    }),
+
+    [IpcChannels.projectsRename]: handle(
+      ProjectRenameInput,
+      ProjectSummarySchema,
+      (input) => deps.registry.rename(input.projectId, input.name)
+    ),
+
+    [IpcChannels.aiGetSettings]: handle(VoidInput, AiSettingsViewSchema, () =>
+      deps.aiSettings.getView()
+    ),
+
+    [IpcChannels.aiSaveSettings]: handle(
+      AiSettingsInputSchema,
+      AiSettingsViewSchema,
+      (input) => deps.aiSettings.save(input)
+    ),
+
+    [IpcChannels.aiClearKey]: handle(ProviderIdInput, AiSettingsViewSchema, (input) =>
+      deps.aiSettings.clearKey(input.providerId)
+    ),
+
+    [IpcChannels.aiTestConnection]: handle(
+      ProviderIdInput,
+      ConnectionResultSchema,
+      (input) => deps.aiSettings.testConnection(input.providerId)
+    ),
+
+    [IpcChannels.blueprintIntake]: handle(IntakeInput, JobRecordSchema, (input) => {
+      const project = getRuntime()
+      assertProjectMatch(input.projectId, project.projectId)
+      return project.blueprintJobs.startIntake({
+        seed: input.seed,
+        projectId: project.projectId
+      })
+    }),
+
+    [IpcChannels.blueprintGenerate]: handle(GenerateInput, JobRecordSchema, (input) => {
+      const project = getRuntime()
+      assertProjectMatch(input.projectId, project.projectId)
+      return project.blueprintJobs.startGenerate({
+        intake: input.intake,
+        direction: input.direction,
+        projectId: project.projectId
+      })
+    }),
+
+    [IpcChannels.blueprintGet]: handle(VoidInput, NullableBlueprintSchema, () =>
+      getRuntime().repo.get()
+    ),
+
+    [IpcChannels.blueprintApproveAnchor]: handle(
+      AnchorIdInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.approveAnchor(input.anchorId)
+    ),
+
+    [IpcChannels.blueprintUpdateAnchor]: handle(
+      UpdateAnchorInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.updateAnchor(input.id, input.patch)
+    ),
+
+    [IpcChannels.blueprintUpdateEntity]: handle(
+      UpdateEntityInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.updateEntity(input.id, input.patch)
+    ),
+
+    [IpcChannels.blueprintUpdateBibleEntry]: handle(
+      UpdateBibleEntryInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.updateBibleEntry(input.id, input.patch)
+    ),
+
+    [IpcChannels.blueprintUpdatePlanItem]: handle(
+      UpdatePlanItemInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.updatePlanItem(input.id, input.patch)
+    ),
+
+    [IpcChannels.blueprintApprove]: handle(VoidInput, BlueprintViewSchema, () =>
+      getRuntime().repo.approve()
+    ),
+
+    [IpcChannels.jobsGet]: handle(JobIdInput, NullableJobSchema, (input) =>
+      getRuntime().jobs.get(input.jobId)
+    ),
+
+    [IpcChannels.jobsCancel]: handle(JobIdInput, JobRecordSchema, (input) =>
+      getRuntime().jobs.cancel(input.jobId)
+    )
+  }
+}

@@ -36,6 +36,13 @@ export interface ProjectSummary {
   pinned: boolean
 }
 
+/** Application identity exposed to the renderer through `app:getInfo`. */
+export interface AppInfo {
+  version: string
+  platform: string
+  workspaceDir: string
+}
+
 /** Human-readable `project.json` manifest written inside each project folder. */
 export interface ProjectManifest {
   schemaVersion: number
@@ -213,6 +220,12 @@ export interface AiProviderView {
 export interface AiSettingsView {
   providers: AiProviderView[]
   defaultProviderId: string | null
+}
+
+/** Result of probing a configured provider; display copy is Chinese. */
+export interface AiConnectionTestResult {
+  ok: boolean
+  message: string
 }
 
 export interface JobRecord {

@@ -1,7 +1,35 @@
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { IpcChannels } from './ipc'
+import { IpcResultSchema } from './schemas'
 
 const CHANNEL_PREFIX = /^(app|projects|ai|blueprint|jobs):/
+
+/** The full M1 channel contract; extend this list only with new IPC tasks. */
+const EXPECTED_CHANNELS = [
+  'app:getInfo',
+  'projects:list',
+  'projects:create',
+  'projects:open',
+  'projects:close',
+  'projects:delete',
+  'projects:rename',
+  'ai:getSettings',
+  'ai:saveSettings',
+  'ai:clearKey',
+  'ai:testConnection',
+  'blueprint:intake',
+  'blueprint:generate',
+  'blueprint:get',
+  'blueprint:approveAnchor',
+  'blueprint:updateAnchor',
+  'blueprint:updateEntity',
+  'blueprint:updateBibleEntry',
+  'blueprint:updatePlanItem',
+  'blueprint:approve',
+  'jobs:get',
+  'jobs:cancel'
+] as const
 
 describe('IpcChannels', () => {
   const values = Object.values(IpcChannels)
@@ -18,5 +46,35 @@ describe('IpcChannels', () => {
     for (const channel of values) {
       expect(channel).toMatch(CHANNEL_PREFIX)
     }
+  })
+
+  it('exposes exactly the M1 channel contract', () => {
+    expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
+  })
+})
+
+describe('IpcResultSchema', () => {
+  it('accepts an ok result with the expected data', () => {
+    const schema = IpcResultSchema(z.string())
+    expect(schema.safeParse({ ok: true, data: 'hello' }).success).toBe(true)
+  })
+
+  it('rejects an ok result whose data has the wrong shape', () => {
+    const schema = IpcResultSchema(z.number())
+    expect(schema.safeParse({ ok: true, data: 'hello' }).success).toBe(false)
+  })
+
+  it('accepts an error result with code and message', () => {
+    const schema = IpcResultSchema(z.unknown())
+    const parsed = schema.safeParse({
+      ok: false,
+      error: { code: 'NO_ACTIVE_PROJECT', message: '请先打开一个项目' }
+    })
+    expect(parsed.success).toBe(true)
+  })
+
+  it('rejects an error result without a message', () => {
+    const schema = IpcResultSchema(z.unknown())
+    expect(schema.safeParse({ ok: false, error: { code: 'INTERNAL' } }).success).toBe(false)
   })
 })

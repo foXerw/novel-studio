@@ -1,11 +1,16 @@
+import type { IpcChannel, IpcResult } from '@novel-studio/core'
 import { contextBridge, ipcRenderer } from 'electron'
 
 export interface NovelStudioApi {
-  getVersion: () => Promise<string>
+  invoke: (channel: IpcChannel, payload: unknown) => Promise<IpcResult<unknown>>
 }
 
+/**
+ * The only renderer-accessible surface: a typed invoke bridge. No Node APIs,
+ * filesystem, or secret material are exposed.
+ */
 const novelStudioApi: NovelStudioApi = {
-  getVersion: () => ipcRenderer.invoke('app:getVersion') as Promise<string>
+  invoke: (channel, payload) => ipcRenderer.invoke(channel, payload) as Promise<IpcResult<unknown>>
 }
 
 contextBridge.exposeInMainWorld('novelStudio', novelStudioApi)

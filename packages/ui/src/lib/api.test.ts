@@ -1,0 +1,243 @@
+import type {
+  AiSettingsInput,
+  BlueprintDirection,
+  BlueprintIntake,
+  IpcChannel,
+  IpcResult,
+  ProjectCreateInput,
+  ProjectSummary
+} from '@novel-studio/core'
+import { describe, expect, it } from 'vitest'
+import { createUiApi, UiError, type UiApi, type UiInvoke } from './api'
+
+const summary: ProjectSummary = {
+  id: 'p1',
+  name: '测试项目',
+  genre: null,
+  status: 'active',
+  folderPath: 'C:/workspace/p1',
+  wordCount: 0,
+  chapterCount: 0,
+  lastOpenedAt: null,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  pinned: false
+}
+
+const projectInput: ProjectCreateInput = {
+  title: '新故事',
+  permissionMode: 'director',
+  reviewPreset: 'standard'
+}
+
+const intake: BlueprintIntake = {
+  premise: '失忆少年与影子结盟。',
+  anchors: [],
+  gaps: [],
+  directions: [
+    {
+      id: 'd1',
+      title: '光与影',
+      tone: '温暖',
+      summary: '少年学会与影子共存。'
+    }
+  ]
+}
+
+const direction: BlueprintDirection = intake.directions[0]!
+const settingsInput: AiSettingsInput = {
+  provider: {
+    id: 'provider-1',
+    name: 'DeepSeek',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: 'sk-ui-test-key',
+    defaultModel: 'deepseek-chat'
+  }
+}
+
+interface Invocation {
+  name: string
+  run(api: UiApi): Promise<unknown>
+  channel: IpcChannel
+  payload: unknown
+}
+
+const INVOCATIONS: Invocation[] = [
+  { name: 'app.getInfo', run: (api) => api.app.getInfo(), channel: 'app:getInfo', payload: undefined },
+  { name: 'projects.list', run: (api) => api.projects.list(), channel: 'projects:list', payload: undefined },
+  {
+    name: 'projects.create',
+    run: (api) => api.projects.create(projectInput),
+    channel: 'projects:create',
+    payload: projectInput
+  },
+  {
+    name: 'projects.open',
+    run: (api) => api.projects.open({ projectId: 'p1' }),
+    channel: 'projects:open',
+    payload: { projectId: 'p1' }
+  },
+  {
+    name: 'projects.close',
+    run: (api) => api.projects.close(),
+    channel: 'projects:close',
+    payload: undefined
+  },
+  {
+    name: 'projects.delete',
+    run: (api) => api.projects.delete({ projectId: 'p1' }),
+    channel: 'projects:delete',
+    payload: { projectId: 'p1' }
+  },
+  {
+    name: 'projects.rename',
+    run: (api) => api.projects.rename({ projectId: 'p1', name: '新名字' }),
+    channel: 'projects:rename',
+    payload: { projectId: 'p1', name: '新名字' }
+  },
+  {
+    name: 'ai.getSettings',
+    run: (api) => api.ai.getSettings(),
+    channel: 'ai:getSettings',
+    payload: undefined
+  },
+  {
+    name: 'ai.saveSettings',
+    run: (api) => api.ai.saveSettings(settingsInput),
+    channel: 'ai:saveSettings',
+    payload: settingsInput
+  },
+  {
+    name: 'ai.clearKey',
+    run: (api) => api.ai.clearKey({ providerId: 'provider-1' }),
+    channel: 'ai:clearKey',
+    payload: { providerId: 'provider-1' }
+  },
+  {
+    name: 'ai.testConnection',
+    run: (api) => api.ai.testConnection({ providerId: 'provider-1' }),
+    channel: 'ai:testConnection',
+    payload: { providerId: 'provider-1' }
+  },
+  {
+    name: 'blueprint.intake',
+    run: (api) => api.blueprint.intake({ seed: '雨夜' }),
+    channel: 'blueprint:intake',
+    payload: { seed: '雨夜' }
+  },
+  {
+    name: 'blueprint.generate',
+    run: (api) => api.blueprint.generate({ intake, direction }),
+    channel: 'blueprint:generate',
+    payload: { intake, direction }
+  },
+  {
+    name: 'blueprint.get',
+    run: (api) => api.blueprint.get(),
+    channel: 'blueprint:get',
+    payload: undefined
+  },
+  {
+    name: 'blueprint.approveAnchor',
+    run: (api) => api.blueprint.approveAnchor({ anchorId: 'a1' }),
+    channel: 'blueprint:approveAnchor',
+    payload: { anchorId: 'a1' }
+  },
+  {
+    name: 'blueprint.updateAnchor',
+    run: (api) => api.blueprint.updateAnchor({ id: 'a1', patch: { title: '新标题', hardness: 'must' } }),
+    channel: 'blueprint:updateAnchor',
+    payload: { id: 'a1', patch: { title: '新标题', hardness: 'must' } }
+  },
+  {
+    name: 'blueprint.updateEntity',
+    run: (api) => api.blueprint.updateEntity({ id: 'e1', patch: { name: '林昼', summary: '影语者' } }),
+    channel: 'blueprint:updateEntity',
+    payload: { id: 'e1', patch: { name: '林昼', summary: '影语者' } }
+  },
+  {
+    name: 'blueprint.updateBibleEntry',
+    run: (api) =>
+      api.blueprint.updateBibleEntry({ id: 'b1', patch: { title: '新设定', content: '内容' } }),
+    channel: 'blueprint:updateBibleEntry',
+    payload: { id: 'b1', patch: { title: '新设定', content: '内容' } }
+  },
+  {
+    name: 'blueprint.updatePlanItem',
+    run: (api) =>
+      api.blueprint.updatePlanItem({ id: 'v1', patch: { title: '第一卷', summary: '概述' } }),
+    channel: 'blueprint:updatePlanItem',
+    payload: { id: 'v1', patch: { title: '第一卷', summary: '概述' } }
+  },
+  {
+    name: 'blueprint.approve',
+    run: (api) => api.blueprint.approve(),
+    channel: 'blueprint:approve',
+    payload: undefined
+  },
+  {
+    name: 'jobs.get',
+    run: (api) => api.jobs.get({ jobId: 'j1' }),
+    channel: 'jobs:get',
+    payload: { jobId: 'j1' }
+  },
+  {
+    name: 'jobs.cancel',
+    run: (api) => api.jobs.cancel({ jobId: 'j1' }),
+    channel: 'jobs:cancel',
+    payload: { jobId: 'j1' }
+  }
+]
+
+interface RecordedCall {
+  channel: IpcChannel
+  payload: unknown
+}
+
+function recorder(data: unknown = null): { api: UiApi; calls: RecordedCall[] } {
+  const calls: RecordedCall[] = []
+  const invoke: UiInvoke = async (channel, payload) => {
+    calls.push({ channel, payload })
+    return { ok: true, data }
+  }
+  return { api: createUiApi(invoke), calls }
+}
+
+describe('createUiApi', () => {
+  it('unwraps an ok result', async () => {
+    const invoke: UiInvoke = async () => ({ ok: true, data: [summary] })
+    const api = createUiApi(invoke)
+    await expect(api.projects.list()).resolves.toEqual([summary])
+  })
+
+  it('throws a UiError with code and message for an error result', async () => {
+    const invoke: UiInvoke = async () => ({
+      ok: false,
+      error: { code: 'NO_ACTIVE_PROJECT', message: '请先打开一个项目' }
+    })
+    const api = createUiApi(invoke)
+
+    const error: unknown = await api.blueprint.get().catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(UiError)
+    expect(error).toMatchObject({
+      name: 'UiError',
+      code: 'NO_ACTIVE_PROJECT',
+      message: '请先打开一个项目'
+    })
+  })
+
+  it('returns null data unchanged for nullable responses', async () => {
+    const invoke: UiInvoke = async (): Promise<IpcResult<unknown>> => ({ ok: true, data: null })
+    const api = createUiApi(invoke)
+    await expect(api.blueprint.get()).resolves.toBeNull()
+    await expect(api.jobs.get({ jobId: 'missing' })).resolves.toBeNull()
+  })
+
+  for (const invocation of INVOCATIONS) {
+    it(`${invocation.name} invokes ${invocation.channel} with the expected payload`, async () => {
+      const { api, calls } = recorder()
+      await invocation.run(api)
+      expect(calls).toEqual([{ channel: invocation.channel, payload: invocation.payload }])
+    })
+  }
+})
