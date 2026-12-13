@@ -83,8 +83,8 @@ export class JobRunner {
   /**
    * R18: true only while this process owns a queued or running job. Persisted
    * rows left `queued`/`running` by a previous process are deliberately not
-   * live: M1 does not resume them, so blocking project switches on such
-   * orphans would dead-end navigation after an ordinary quit-mid-job.
+   * live: jobs are not resumed across a restart, so blocking project switches
+   * on such orphans would dead-end navigation after an ordinary quit-mid-job.
    */
   hasLiveActive(): boolean {
     for (const queued of this.queue) {

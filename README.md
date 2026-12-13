@@ -103,8 +103,9 @@ npm run typecheck && npm test && npm run lint && npm run build
 - `npm run rebuild:native` 已执行（Electron ABI）。
 - 已配置可用的 AI 服务商（真实 provider/key，或本地 OpenAI 兼容 mock）。
 - 没有 provider/key 时无法完成 AI 步骤；此时以集成测试
-  `packages/server/src/integration/m1Flow.test.ts` 作为等价验证（它注入 FakeAiProvider，
-  覆盖 intake → generate → 审批 → 切换项目 → 用量账本）。
+  `packages/server/src/integration/m1Flow.test.ts`（intake → generate → 审批 → 切换项目 →
+  用量账本）和 `packages/server/src/integration/m2Flow.test.ts`（物化 → 生成草稿 → 编辑 →
+  原子定稿 → 后续章节上下文）作为等价验证。
 
 清单：
 
@@ -113,7 +114,12 @@ npm run typecheck && npm test && npm run lint && npm run build
 3. 进入蓝图审阅：逐条批准全部 `must` 锚点 → 批准蓝图 → 返回库首页。
 4. 新建项目 B：打开后蓝图应为空（项目 A 的数据不会串入）。
 5. 重新打开项目 A：蓝图仍为已批准状态。
-6. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+6. 进入章节工作室：确认卷/章清单、本章计划与预算化上下文预览正常显示。
+7. 对第 1 章点“生成本章”，等待完成后自动进入编辑器；修改正文并等状态显示“已保存”。
+8. 再次修改后立刻点“返回工作室”，重新打开同一章，确认刚才的修改仍在（返回前会先保存）。
+9. 点“定稿”，确认编辑器转为只读；回到工作室打开第 2 章，确认上下文预览包含第 1 章的
+   近章摘要与上一章结尾。
+10. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -157,7 +163,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **已批准蓝图即 M2 计划**：不做 AI 规划调用、滚动规划或规划变更提案；章节物化后，
   重新生成蓝图与编辑规划项都会被锁定，避免章节与计划漂移。
 - **编辑器**：Markdown 文本域。TipTap、流式生成、行内 AI 改写、场景偏移与本地撤销历史
-  推迟到 M4+。
+  推迟到 M3+。
 - **生成**：结构化非流式输出；一次只处理当前一章，暂不支持批量或跨章并行生成。
 - **R17/R18 仍然生效**：本进程存在任何存活任务（含 `generation`）时禁止打开/关闭/删除
   项目；重启后遗留的 queued/running 任务行不阻塞导航（M2 不恢复任务）。
