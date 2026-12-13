@@ -191,6 +191,36 @@ class FailingProvider implements AiProvider {
   }
 }
 
+/**
+ * A provider that raises a typed invalid-output error carrying usage on the
+ * first call, then returns a valid result. This mirrors real HTTP providers,
+ * which never return a parsed-but-invalid object.
+ */
+class InvalidOutputWithUsageProvider implements AiProvider {
+  calls = 0
+  private readonly failureUsage: AiGenerationUsage
+  private readonly result: unknown
+
+  constructor(failureUsage: AiGenerationUsage, result: unknown) {
+    this.failureUsage = failureUsage
+    this.result = result
+  }
+
+  async generateObject<T>(): Promise<AiGenerationResult<T>> {
+    this.calls += 1
+    if (this.calls === 1) {
+      throw new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不是有效的 JSON 或不符合结构要求', {
+        usage: this.failureUsage
+      })
+    }
+    return { object: this.result as T, usage: { inputTokens: 11, outputTokens: 7 } }
+  }
+
+  async testConnection(): Promise<void> {
+    // Unused in these tests.
+  }
+}
+
 async function captureAppError(promise: Promise<unknown>): Promise<AppError> {
   try {
     await promise
@@ -312,6 +342,25 @@ describe('BlueprintService.intake', () => {
     expect(provider.calls[1]?.prompt).toContain('重新输出')
     expect(onUsage).toHaveBeenNthCalledWith(1, { inputTokens: 3, outputTokens: 1 })
     expect(onUsage).toHaveBeenNthCalledWith(2, { inputTokens: 2, outputTokens: 1 })
+  })
+
+  it('reports usage from a provider-raised validation failure before retrying', async () => {
+    const provider = new InvalidOutputWithUsageProvider({ inputTokens: 9, outputTokens: 4 }, validIntake)
+    const usages: AiGenerationUsage[] = []
+
+    const result = await new BlueprintService().intake({
+      seed: chineseSeed,
+      provider,
+      model: 'test-model',
+      onUsage: (usage) => usages.push(usage)
+    })
+
+    expect(result).toEqual(validIntake)
+    expect(provider.calls).toBe(2)
+    expect(usages).toEqual([
+      { inputTokens: 9, outputTokens: 4 },
+      { inputTokens: 11, outputTokens: 7 }
+    ])
   })
 
   it('reports usage for both calls when the repair retry succeeds', async () => {

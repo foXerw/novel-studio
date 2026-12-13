@@ -4,6 +4,7 @@ import { generateObject, generateText, type LanguageModel } from 'ai'
 import type {
   AiGenerationRequest,
   AiGenerationResult,
+  AiGenerationUsage,
   AiProvider,
   AiProviderConfig
 } from '../types'
@@ -12,9 +13,12 @@ import {
   extractJson,
   mapGenerationError,
   mapUsage,
+  mergeUsage,
   modelsUrl,
   shouldFallbackToTextGeneration,
-  versionedBaseUrl
+  usageFromError,
+  versionedBaseUrl,
+  withUsage
 } from './http'
 
 const STRICT_JSON_INSTRUCTION = '只输出一个 JSON 对象，不要 Markdown 围栏、注释或任何解释文字。'
@@ -48,6 +52,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
     })
     const model = client.chat(req.model)
 
+    let primaryFailureUsage: AiGenerationUsage | undefined
     try {
       const result = await generateObject({
         model,
@@ -64,9 +69,12 @@ export class OpenAiCompatibleProvider implements AiProvider {
       if (!shouldFallbackToTextGeneration(error, req.signal)) {
         throw mapGenerationError(error, req.signal)
       }
+      // The failed structured attempt may still have consumed tokens; account
+      // for them together with the fallback call.
+      primaryFailureUsage = usageFromError(error)
     }
 
-    return this.generateAsText(req, model)
+    return this.generateAsText(req, model, primaryFailureUsage)
   }
 
   async testConnection(): Promise<void> {
@@ -77,8 +85,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
   private async generateAsText<T>(
     req: AiGenerationRequest<T>,
-    model: LanguageModel
+    model: LanguageModel,
+    primaryFailureUsage?: AiGenerationUsage
   ): Promise<AiGenerationResult<T>> {
+    let text: string
+    let fallbackUsage: AiGenerationUsage
     try {
       const result = await generateText({
         model,
@@ -89,21 +100,30 @@ export class OpenAiCompatibleProvider implements AiProvider {
         abortSignal: req.signal,
         maxRetries: 0
       })
+      text = result.text
+      fallbackUsage = mapUsage(result.usage)
+    } catch (error) {
+      if (req.signal?.aborted) {
+        throw new AppError('AI_CANCELLED', 'AI 请求已取消')
+      }
+      throw withUsage(mapGenerationError(error, req.signal), primaryFailureUsage)
+    }
 
-      const parsed = req.schema.safeParse(extractJson(result.text))
+    const mergedUsage = mergeUsage(primaryFailureUsage, fallbackUsage)
+    try {
+      const parsed = req.schema.safeParse(extractJson(text))
       if (!parsed.success) {
         throw new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不符合预期结构')
       }
-
-      return { object: parsed.data, usage: mapUsage(result.usage) }
+      return { object: parsed.data, usage: mergedUsage ?? fallbackUsage }
     } catch (error) {
-      if (error instanceof AppError) {
-        if (req.signal?.aborted) {
-          throw new AppError('AI_CANCELLED', 'AI 请求已取消')
-        }
-        throw error
+      if (req.signal?.aborted) {
+        throw new AppError('AI_CANCELLED', 'AI 请求已取消')
       }
-      throw mapGenerationError(error, req.signal)
+      if (error instanceof AppError) {
+        throw withUsage(error, mergedUsage)
+      }
+      throw withUsage(mapGenerationError(error, req.signal), mergedUsage)
     }
   }
 }

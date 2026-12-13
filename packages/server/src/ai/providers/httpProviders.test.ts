@@ -176,7 +176,21 @@ describe('OpenAiCompatibleProvider', () => {
     expect(captured).toHaveLength(2)
     expect(requestBody(captured[1]).response_format).toBeUndefined()
     expect(result.object).toEqual({ title: '回退', count: 5 })
-    expect(result.usage.inputTokens).toBe(11)
+    // The failed structured attempt and the text fallback both consumed the
+    // same 11/7 usage reported by the mock.
+    expect(result.usage).toEqual({ inputTokens: 22, outputTokens: 14 })
+  })
+
+  it('keeps the summed usage when the text fallback output is also invalid', async () => {
+    installFetch(() => openAiCompletion('这不是 JSON'))
+    const provider = createAiProvider(OPENAI_CONFIG, 'sk-test-key')
+
+    await expect(
+      provider.generateObject({ schema, system: 's', prompt: 'p', model: 'gpt-test' })
+    ).rejects.toMatchObject({
+      code: 'AI_INVALID_OUTPUT',
+      details: { usage: { inputTokens: 22, outputTokens: 14 } }
+    })
   })
 
   it('falls back to text generation when the provider rejects the JSON schema format', async () => {
@@ -334,6 +348,28 @@ describe('AnthropicProvider', () => {
         model: 'claude-sonnet-4-5'
       })
     ).rejects.toMatchObject({ code: 'AI_HTTP_401' })
+  })
+
+  it('reports usage on invalid structured output', async () => {
+    installFetch(() =>
+      anthropicMessage('{"title":123,"count":"不是数字"}', {
+        input_tokens: 13,
+        output_tokens: 9
+      })
+    )
+    const provider = createAiProvider(ANTHROPIC_CONFIG, 'sk-ant-test')
+
+    await expect(
+      provider.generateObject({
+        schema,
+        system: 's',
+        prompt: 'p',
+        model: 'claude-sonnet-4-5'
+      })
+    ).rejects.toMatchObject({
+      code: 'AI_INVALID_OUTPUT',
+      details: { usage: { inputTokens: 13, outputTokens: 9 } }
+    })
   })
 
   it('maps generation timeouts to AI_HTTP_TIMEOUT', async () => {

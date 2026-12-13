@@ -22,9 +22,10 @@ export interface BlueprintIntakeInput {
   model: string
   signal?: AbortSignal
   /**
-   * Called with token usage for every completed provider call that returns a
-   * result, including validation-failed attempts. Not called for calls that
-   * throw (transport/auth/cancel). Callback errors are ignored.
+   * Called with token usage for every provider call that reports usage:
+   * successful calls and provider-raised validation failures. Calls that fail
+   * without usage (transport/auth/cancel) are not reported. Callback errors are
+   * ignored.
    */
   onUsage?: (usage: AiGenerationUsage) => void
 }
@@ -36,9 +37,10 @@ export interface BlueprintGenerateInput {
   model: string
   signal?: AbortSignal
   /**
-   * Called with token usage for every completed provider call that returns a
-   * result, including validation-failed attempts. Not called for calls that
-   * throw (transport/auth/cancel). Callback errors are ignored.
+   * Called with token usage for every provider call that reports usage:
+   * successful calls and provider-raised validation failures. Calls that fail
+   * without usage (transport/auth/cancel) are not reported. Callback errors are
+   * ignored.
    */
   onUsage?: (usage: AiGenerationUsage) => void
 }
@@ -56,8 +58,9 @@ interface GenerationConfig<T> {
 }
 
 /**
- * A provider call's outcome. `usage` is present whenever the provider returned
- * a result (valid or not); provider calls that throw carry no usage.
+ * A provider call's outcome. `usage` is present whenever the provider reported
+ * usage (a valid result or a typed invalid-output failure); calls that fail
+ * without usage (transport/auth/cancel) carry none.
  */
 type AttemptResult<T> =
   | { ok: true; value: T; usage: AiGenerationUsage }
@@ -94,6 +97,33 @@ function validationMessageOf(error: unknown): string | null {
   return null
 }
 
+/**
+ * Usage carried by a provider-raised validation failure (attached to
+ * `AppError.details.usage`), when present.
+ */
+function validationUsageOf(error: unknown): AiGenerationUsage | undefined {
+  if (!(error instanceof AppError) || error.code !== 'AI_INVALID_OUTPUT') {
+    return undefined
+  }
+  const details = error.details
+  if (typeof details !== 'object' || details === null) {
+    return undefined
+  }
+  const usage = (details as { usage?: unknown }).usage
+  if (typeof usage !== 'object' || usage === null) {
+    return undefined
+  }
+  const record = usage as Record<string, unknown>
+  if (typeof record.inputTokens !== 'number' || typeof record.outputTokens !== 'number') {
+    return undefined
+  }
+  return {
+    inputTokens: record.inputTokens,
+    outputTokens: record.outputTokens,
+    ...(typeof record.cachedTokens === 'number' ? { cachedTokens: record.cachedTokens } : {})
+  }
+}
+
 function isAbortLike(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted === true) {
     return true
@@ -126,9 +156,10 @@ function reportUsage(
  * Providers return raw structured objects (or claim they do), so every result
  * is re-validated here before being returned. Invalid output is retried once
  * with a repair prompt; cancellation, auth, and timeout failures propagate
- * unchanged. `onUsage` receives usage for each provider call that returns a
- * result (including validation failures), so callers can account for every
- * consumed call. Nothing is persisted (Task 8 owns persistence).
+ * unchanged. `onUsage` receives usage for each provider call that reports it
+ * (successful calls and provider-raised validation failures), so callers can
+ * account for every consumed call. Nothing is persisted (Task 8 owns
+ * persistence).
  */
 export class BlueprintService {
   async intake(input: BlueprintIntakeInput): Promise<BlueprintIntake> {
@@ -203,7 +234,7 @@ export class BlueprintService {
       }
       const validationMessage = validationMessageOf(error)
       if (validationMessage !== null) {
-        return { ok: false, validationMessage }
+        return { ok: false, validationMessage, usage: validationUsageOf(error) }
       }
       if (error instanceof AppError) {
         throw error

@@ -70,6 +70,74 @@ export function mapUsage(usage: ProviderUsageLike | undefined): AiGenerationUsag
   }
 }
 
+function isGenerationUsage(value: unknown): value is AiGenerationUsage {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.inputTokens === 'number' &&
+    typeof record.outputTokens === 'number' &&
+    (record.cachedTokens === undefined || typeof record.cachedTokens === 'number')
+  )
+}
+
+/**
+ * Reads token usage attached to a failed provider call. The AI SDK's
+ * `NoObjectGeneratedError` carries the usage of the invalid response, and our
+ * own `AI_INVALID_OUTPUT` errors may carry `details.usage` from a fallback.
+ */
+export function usageFromError(error: unknown): AiGenerationUsage | undefined {
+  if (NoObjectGeneratedError.isInstance(error)) {
+    return error.usage === undefined ? undefined : mapUsage(error.usage)
+  }
+  if (error instanceof AppError && error.code === 'AI_INVALID_OUTPUT') {
+    const details = error.details
+    if (typeof details !== 'object' || details === null) {
+      return undefined
+    }
+    const usage = (details as { usage?: unknown }).usage
+    return isGenerationUsage(usage) ? usage : undefined
+  }
+  return undefined
+}
+
+/** Sums two optional usage records; `undefined` means "no usage reported". */
+export function mergeUsage(
+  first: AiGenerationUsage | undefined,
+  second: AiGenerationUsage | undefined
+): AiGenerationUsage | undefined {
+  if (first === undefined) {
+    return second
+  }
+  if (second === undefined) {
+    return first
+  }
+
+  const cachedTokens =
+    first.cachedTokens === undefined && second.cachedTokens === undefined
+      ? undefined
+      : (first.cachedTokens ?? 0) + (second.cachedTokens ?? 0)
+  return {
+    inputTokens: first.inputTokens + second.inputTokens,
+    outputTokens: first.outputTokens + second.outputTokens,
+    ...(cachedTokens === undefined ? {} : { cachedTokens })
+  }
+}
+
+/** Returns `error` with `usage` attached to its `details`, preserving code/message. */
+export function withUsage(
+  error: AppError,
+  usage: AiGenerationUsage | undefined
+): AppError {
+  if (usage === undefined) {
+    return error
+  }
+  const details =
+    typeof error.details === 'object' && error.details !== null ? error.details : {}
+  return new AppError(error.code, error.message, { ...details, usage })
+}
+
 /**
  * Error thrown while generating through the AI SDK. Auth failures and
  * cancellation/timeouts become typed codes; everything else is readable INTERNAL.
@@ -91,11 +159,15 @@ export function mapGenerationError(error: unknown, signal?: AbortSignal): AppErr
       `AI 服务返回错误（HTTP ${error.statusCode ?? '未知'}）：${detail.slice(0, 300)}`
     )
   }
-  if (
-    NoObjectGeneratedError.isInstance(error) ||
-    TypeValidationError.isInstance(error) ||
-    JSONParseError.isInstance(error)
-  ) {
+  if (NoObjectGeneratedError.isInstance(error)) {
+    const usage = error.usage === undefined ? undefined : mapUsage(error.usage)
+    return new AppError(
+      'AI_INVALID_OUTPUT',
+      'AI 返回内容不是有效的 JSON 或不符合结构要求',
+      usage === undefined ? undefined : { usage }
+    )
+  }
+  if (TypeValidationError.isInstance(error) || JSONParseError.isInstance(error)) {
     return new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不是有效的 JSON 或不符合结构要求')
   }
   return new AppError('INTERNAL', `AI 调用失败：${errorMessage(error)}`)
