@@ -1,0 +1,649 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  AppError,
+  newId,
+  nowIso,
+  type BlueprintDraft,
+  type StoryContract
+} from '@novel-studio/core'
+import { describe, expect, it } from 'vitest'
+import { applyProjectMigrations } from '../db/projectMigrations'
+import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { BlueprintRepository } from './blueprintRepository'
+
+const storyContract: StoryContract = {
+  genre: '奇幻',
+  tone: '温暖而神秘',
+  themes: ['成长', '身份认同', '光与影'],
+  audience: '青少年与成年奇幻读者',
+  endingDirection: '少年接受光影共存，选择守护两个世界'
+}
+
+function makeDraft(overrides: Partial<BlueprintDraft> = {}): BlueprintDraft {
+  return {
+    premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
+    storyContract: { ...storyContract, themes: [...storyContract.themes] },
+    entities: [
+      {
+        key: 'hero',
+        type: 'character',
+        name: '林昼',
+        aliases: ['影子少年', '阿昼'],
+        summary: '能听见影子说话的失忆少年'
+      },
+      {
+        key: 'shadow',
+        type: 'character',
+        name: '影',
+        aliases: [],
+        summary: '林昼的影子，拥有王国记忆'
+      },
+      {
+        key: 'city',
+        type: 'location',
+        name: '无光之城',
+        aliases: ['影都'],
+        summary: '被抹去的王国残影'
+      }
+    ],
+    bibleEntries: [
+      { entityKey: 'hero', kind: 'trait', title: '影语者', content: '能听见影子低语的人。' },
+      { entityKey: 'shadow', kind: 'rule', title: '影子记忆', content: '影子保存着被遗忘之人的记忆。' },
+      {
+        entityKey: null,
+        kind: 'axiom',
+        title: '光影守恒',
+        content: '一个世界的影，必是另一个世界的光。'
+      }
+    ],
+    anchors: [
+      {
+        title: '雨夜初遇',
+        description: '少年第一次听见影子说话',
+        type: 'event',
+        hardness: 'must',
+        targetChapterStart: 1,
+        targetChapterEnd: 1
+      },
+      {
+        title: '王国真相',
+        description: '影子记忆揭示王国覆灭的经过',
+        type: 'state',
+        hardness: 'should',
+        targetChapterStart: 2,
+        targetChapterEnd: 4
+      },
+      {
+        title: '光影抉择',
+        description: '少年在两个世界之间做出选择',
+        type: 'ending',
+        hardness: 'must',
+        targetChapterStart: 5
+      }
+    ],
+    plan: [
+      {
+        key: 'v1',
+        level: 'volume',
+        title: '第一卷 雨夜启程',
+        summary: '少年发现自己能与影子对话，进入无光之城。',
+        beats: [],
+        children: [
+          {
+            key: 'v1c1',
+            level: 'chapter',
+            title: '第一章 雨夜低语',
+            summary: '少年第一次听见影子说话。',
+            beats: ['雨夜相遇', '影子开口'],
+            children: []
+          },
+          {
+            key: 'v1c2',
+            level: 'chapter',
+            title: '第二章 无光之城',
+            summary: '少年跟随影子进入被抹去的城市。',
+            beats: ['踏入城门'],
+            children: []
+          }
+        ]
+      }
+    ],
+    ...overrides
+  }
+}
+
+interface RepositoryFixture {
+  dir: string
+  sqlite: SqliteDatabase
+  repo: BlueprintRepository
+  projectId: string
+}
+
+function createFixture(): RepositoryFixture {
+  const dir = mkdtempSync(join(tmpdir(), 'novel-studio-blueprint-repo-'))
+  const sqlite = openSqlite(join(dir, 'project.db'))
+  applyProjectMigrations(sqlite)
+
+  const projectId = newId()
+  const now = nowIso()
+  sqlite
+    .prepare<[string, string, string, string]>(
+      'INSERT INTO project (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)'
+    )
+    .run(projectId, '测试项目', now, now)
+
+  return { dir, sqlite, repo: new BlueprintRepository(sqlite), projectId }
+}
+
+function dispose(fixture: RepositoryFixture): void {
+  fixture.sqlite.close()
+  rmSync(fixture.dir, { recursive: true, force: true })
+}
+
+function countRows(sqlite: SqliteDatabase, table: string): number {
+  const row = sqlite.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()
+  return row?.count ?? 0
+}
+
+function captureAppError(action: () => unknown): AppError {
+  try {
+    action()
+  } catch (error) {
+    expect(error).toBeInstanceOf(AppError)
+    return error as AppError
+  }
+  throw new Error('预期抛出 AppError，但没有抛出')
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+describe('BlueprintRepository.get', () => {
+  it('returns null for an empty project', () => {
+    const fixture = createFixture()
+    try {
+      expect(fixture.repo.get()).toBeNull()
+      const error = captureAppError(() => fixture.repo.approve())
+      expect(error.code).toBe('BLUEPRINT_NOT_READY')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('BlueprintRepository.saveDraft', () => {
+  it('persists entities, aliases, Bible entries, anchors, and the plan tree', () => {
+    const fixture = createFixture()
+    try {
+      const draft = makeDraft()
+      const view = fixture.repo.saveDraft(draft)
+
+      expect(view.premise).toBe(draft.premise)
+      expect(view.storyContract).toEqual(draft.storyContract)
+      expect(view.mustAnchorCount).toBe(2)
+      expect(view.approvedMustAnchorCount).toBe(0)
+      expect(view.approved).toBe(false)
+
+      expect(view.entities).toHaveLength(3)
+      for (const entity of view.entities) {
+        expect(entity.id).toMatch(UUID_PATTERN)
+        expect(entity.status).toBe('active')
+      }
+      const hero = view.entities.find((entity) => entity.name === '林昼')
+      expect(hero).toMatchObject({
+        type: 'character',
+        aliases: ['影子少年', '阿昼'],
+        summary: '能听见影子说话的失忆少年'
+      })
+      expect(hero).toBeDefined()
+
+      const aliasRows = fixture.sqlite
+        .prepare<[string], { alias: string }>(
+          'SELECT alias FROM entity_aliases WHERE entity_id = ? ORDER BY rowid'
+        )
+        .all(hero!.id)
+        .map((row) => row.alias)
+      expect(aliasRows).toEqual(['影子少年', '阿昼'])
+
+      expect(view.bibleEntries).toHaveLength(3)
+      const heroEntry = view.bibleEntries.find((entry) => entry.kind === 'trait')
+      expect(heroEntry).toMatchObject({
+        entityId: hero!.id,
+        title: '影语者',
+        content: '能听见影子低语的人。',
+        status: 'active'
+      })
+      const worldEntry = view.bibleEntries.find((entry) => entry.title === '光影守恒')
+      expect(worldEntry).toMatchObject({ entityId: null, kind: 'axiom' })
+
+      expect(view.anchors).toHaveLength(3)
+      for (const anchor of view.anchors) {
+        expect(anchor.status).toBe('planned')
+        expect(anchor.approvedAt).toBeNull()
+      }
+      const rawAnchors = fixture.sqlite
+        .prepare<
+          [],
+          {
+            title: string
+            source: string
+            target_chapter_start: number | null
+            target_chapter_end: number | null
+          }
+        >(
+          'SELECT title, source, target_chapter_start, target_chapter_end FROM anchors ORDER BY rowid'
+        )
+        .all()
+      expect(rawAnchors).toEqual([
+        {
+          title: '雨夜初遇',
+          source: 'ai',
+          target_chapter_start: 1,
+          target_chapter_end: 1
+        },
+        {
+          title: '王国真相',
+          source: 'ai',
+          target_chapter_start: 2,
+          target_chapter_end: 4
+        },
+        {
+          title: '光影抉择',
+          source: 'ai',
+          target_chapter_start: 5,
+          target_chapter_end: null
+        }
+      ])
+
+      expect(view.planItems).toHaveLength(3)
+      const volume = view.planItems.find((item) => item.level === 'volume')
+      expect(volume).toMatchObject({
+        parentId: null,
+        title: '第一卷 雨夜启程',
+        status: 'proposed',
+        order: 0,
+        beats: []
+      })
+      expect(volume).toBeDefined()
+      const chapters = view.planItems.filter((item) => item.level === 'chapter')
+      expect(chapters).toHaveLength(2)
+      expect(chapters[0]).toMatchObject({
+        parentId: volume!.id,
+        title: '第一章 雨夜低语',
+        order: 0,
+        beats: ['雨夜相遇', '影子开口'],
+        status: 'proposed'
+      })
+      expect(chapters[1]).toMatchObject({
+        parentId: volume!.id,
+        title: '第二章 无光之城',
+        order: 1,
+        beats: ['踏入城门']
+      })
+
+      const rawPlans = fixture.sqlite
+        .prepare<
+          [],
+          {
+            parent_id: string | null
+            level: string
+            sort_order: number
+            status: string
+            source: string
+            version: number
+            approved_at: string | null
+          }
+        >(
+          'SELECT parent_id, level, "order" AS sort_order, status, source, version, approved_at FROM plan_items ORDER BY rowid'
+        )
+        .all()
+      expect(rawPlans).toHaveLength(3)
+      expect(rawPlans[0]).toMatchObject({
+        parent_id: null,
+        level: 'volume',
+        sort_order: 0,
+        status: 'proposed',
+        source: 'ai',
+        version: 1,
+        approved_at: null
+      })
+      expect(rawPlans[1]).toMatchObject({ parent_id: volume!.id, level: 'chapter', sort_order: 0 })
+      expect(rawPlans[2]).toMatchObject({ parent_id: volume!.id, level: 'chapter', sort_order: 1 })
+
+      const projectRow = fixture.sqlite
+        .prepare<
+          [string],
+          { premise: string | null; story_contract_json: string | null; updated_at: string }
+        >('SELECT premise, story_contract_json, updated_at FROM project WHERE id = ?')
+        .get(fixture.projectId)
+      expect(projectRow?.premise).toBe(draft.premise)
+      expect(JSON.parse(projectRow?.story_contract_json ?? 'null')).toEqual(draft.storyContract)
+      expect(projectRow?.updated_at).toBeTruthy()
+
+      expect(fixture.repo.get()).toEqual(view)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('replaces the previous draft in one transaction', () => {
+    const fixture = createFixture()
+    try {
+      const first = fixture.repo.saveDraft(makeDraft())
+      const second = fixture.repo.saveDraft(
+        makeDraft({
+          premise: '新的前提。',
+          entities: [
+            {
+              key: 'solo',
+              type: 'character',
+              name: '苏晚',
+              aliases: ['晚晚'],
+              summary: '新的主角'
+            }
+          ],
+          bibleEntries: [],
+          anchors: [],
+          plan: []
+        })
+      )
+
+      expect(second.premise).toBe('新的前提。')
+      expect(second.storyContract).toEqual(first.storyContract)
+      expect(second.entities).toHaveLength(1)
+      expect(second.entities[0]?.name).toBe('苏晚')
+      expect(second.bibleEntries).toEqual([])
+      expect(second.anchors).toEqual([])
+      expect(second.planItems).toEqual([])
+      expect(second.mustAnchorCount).toBe(0)
+      expect(second.approved).toBe(false)
+      expect(countRows(fixture.sqlite, 'entities')).toBe(1)
+      expect(countRows(fixture.sqlite, 'entity_aliases')).toBe(1)
+      expect(countRows(fixture.sqlite, 'bible_entries')).toBe(0)
+      expect(countRows(fixture.sqlite, 'anchors')).toBe(0)
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('fails a duplicate entity key and leaves no partial rows', () => {
+    const fixture = createFixture()
+    try {
+      const duplicate = makeDraft({
+        entities: [
+          { key: 'dup', type: 'character', name: '甲', aliases: [], summary: '' },
+          { key: 'dup', type: 'character', name: '乙', aliases: [], summary: '' }
+        ]
+      })
+
+      const error = captureAppError(() => fixture.repo.saveDraft(duplicate))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(countRows(fixture.sqlite, 'entities')).toBe(0)
+      expect(countRows(fixture.sqlite, 'entity_aliases')).toBe(0)
+      expect(countRows(fixture.sqlite, 'bible_entries')).toBe(0)
+      expect(countRows(fixture.sqlite, 'anchors')).toBe(0)
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(0)
+      expect(fixture.repo.get()).toBeNull()
+      const projectRow = fixture.sqlite
+        .prepare<[], { premise: string | null }>('SELECT premise FROM project LIMIT 1')
+        .get()
+      expect(projectRow?.premise).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('fails a duplicate plan key and leaves no partial rows', () => {
+    const fixture = createFixture()
+    try {
+      const duplicate = makeDraft({
+        plan: [
+          {
+            key: 'v1',
+            level: 'volume',
+            title: '第一卷',
+            summary: '',
+            beats: [],
+            children: [
+              { key: 'dup', level: 'chapter', title: '第一章', summary: '', beats: [], children: [] },
+              { key: 'dup', level: 'chapter', title: '第二章', summary: '', beats: [], children: [] }
+            ]
+          }
+        ]
+      })
+
+      const error = captureAppError(() => fixture.repo.saveDraft(duplicate))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(0)
+      expect(countRows(fixture.sqlite, 'entities')).toBe(0)
+      expect(fixture.repo.get()).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('fails an unknown Bible entity key without writing anything', () => {
+    const fixture = createFixture()
+    try {
+      const invalid = makeDraft({
+        bibleEntries: [{ entityKey: 'missing', kind: 'trait', title: '未知', content: '未知' }]
+      })
+
+      const error = captureAppError(() => fixture.repo.saveDraft(invalid))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(countRows(fixture.sqlite, 'entities')).toBe(0)
+      expect(countRows(fixture.sqlite, 'bible_entries')).toBe(0)
+      expect(fixture.repo.get()).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rolls back the whole replace when an alias conflicts', () => {
+    const fixture = createFixture()
+    try {
+      const before = fixture.repo.saveDraft(makeDraft())
+      const invalid = makeDraft({
+        entities: [
+          {
+            key: 'hero',
+            type: 'character',
+            name: '林昼',
+            aliases: ['重复', '重复'],
+            summary: ''
+          }
+        ]
+      })
+
+      expect(() => fixture.repo.saveDraft(invalid)).toThrow()
+      expect(fixture.repo.get()).toEqual(before)
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('BlueprintRepository approval', () => {
+  it('requires every must anchor before approve(), then approves plan items and audits', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const mustAnchors = view.anchors.filter((anchor) => anchor.hardness === 'must')
+      expect(mustAnchors).toHaveLength(2)
+
+      expect(captureAppError(() => fixture.repo.approve()).code).toBe('BLUEPRINT_NOT_READY')
+
+      const first = fixture.repo.approveAnchor(mustAnchors[0]!.id)
+      expect(first.approvedMustAnchorCount).toBe(1)
+      expect(first.mustAnchorCount).toBe(2)
+      expect(first.approved).toBe(false)
+      const approvedAt = first.anchors.find((anchor) => anchor.id === mustAnchors[0]!.id)?.approvedAt
+      expect(approvedAt).not.toBeNull()
+      expect(Number.isFinite(Date.parse(approvedAt as string))).toBe(true)
+
+      expect(captureAppError(() => fixture.repo.approve()).code).toBe('BLUEPRINT_NOT_READY')
+
+      const second = fixture.repo.approveAnchor(mustAnchors[1]!.id)
+      expect(second.approvedMustAnchorCount).toBe(2)
+      expect(second.approved).toBe(false)
+
+      expect(countRows(fixture.sqlite, 'audit_log')).toBe(0)
+      const approved = fixture.repo.approve()
+
+      expect(approved.approved).toBe(true)
+      expect(approved.approvedMustAnchorCount).toBe(2)
+      expect(approved.planItems).not.toHaveLength(0)
+      for (const item of approved.planItems) {
+        expect(item.status).toBe('approved')
+      }
+      const rawPlans = fixture.sqlite
+        .prepare<[], { status: string; approved_at: string | null }>(
+          'SELECT status, approved_at FROM plan_items ORDER BY rowid'
+        )
+        .all()
+      expect(rawPlans.every((row) => row.status === 'approved')).toBe(true)
+      expect(rawPlans.every((row) => row.approved_at !== null)).toBe(true)
+
+      const auditRows = fixture.sqlite
+        .prepare<[], { entity_type: string; action: string; actor: string; after_json: string | null }>(
+          'SELECT entity_type, action, actor, after_json FROM audit_log ORDER BY rowid'
+        )
+        .all()
+      expect(auditRows).toHaveLength(1)
+      expect(auditRows[0]).toMatchObject({
+        entity_type: 'plan',
+        action: 'approve',
+        actor: 'user'
+      })
+      expect(JSON.parse(auditRows[0]?.after_json ?? 'null')).toMatchObject({ approved: true })
+
+      expect(fixture.repo.get()).toEqual(approved)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('throws NOT_FOUND when approving an unknown anchor', () => {
+    const fixture = createFixture()
+    try {
+      fixture.repo.saveDraft(makeDraft())
+      expect(captureAppError(() => fixture.repo.approveAnchor('missing')).code).toBe('NOT_FOUND')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('BlueprintRepository updates', () => {
+  it('persists edits and preserves approval state', () => {
+    const fixture = createFixture()
+    try {
+      const initial = fixture.repo.saveDraft(makeDraft())
+      const hero = initial.entities.find((entity) => entity.name === '林昼')!
+      const volume = initial.planItems.find((item) => item.level === 'volume')!
+      const heroEntry = initial.bibleEntries.find((entry) => entry.kind === 'trait')!
+      const shouldAnchor = initial.anchors.find((anchor) => anchor.hardness === 'should')!
+
+      const anchorEdited = fixture.repo.updateAnchor(shouldAnchor.id, {
+        title: '王国真相（修订）',
+        description: '修订后的描述',
+        hardness: 'must'
+      })
+      expect(anchorEdited.anchors.find((anchor) => anchor.id === shouldAnchor.id)).toMatchObject({
+        title: '王国真相（修订）',
+        description: '修订后的描述',
+        hardness: 'must'
+      })
+      expect(anchorEdited.mustAnchorCount).toBe(3)
+
+      const entityEdited = fixture.repo.updateEntity(hero.id, {
+        name: '林昼（修订）',
+        summary: '修订后的主角'
+      })
+      expect(entityEdited.entities.find((entity) => entity.id === hero.id)).toMatchObject({
+        name: '林昼（修订）',
+        summary: '修订后的主角',
+        status: 'active'
+      })
+
+      const bibleEdited = fixture.repo.updateBibleEntry(heroEntry.id, {
+        title: '影语者（修订）',
+        content: '修订后的设定。'
+      })
+      expect(bibleEdited.bibleEntries.find((entry) => entry.id === heroEntry.id)).toMatchObject({
+        title: '影语者（修订）',
+        content: '修订后的设定。',
+        status: 'active'
+      })
+
+      const planEdited = fixture.repo.updatePlanItem(volume.id, {
+        title: '第一卷（修订）',
+        summary: '修订后的规划。'
+      })
+      expect(planEdited.planItems.find((item) => item.id === volume.id)).toMatchObject({
+        title: '第一卷（修订）',
+        summary: '修订后的规划。',
+        status: 'proposed'
+      })
+
+      const mustAnchors = planEdited.anchors.filter((anchor) => anchor.hardness === 'must')
+      expect(mustAnchors).toHaveLength(3)
+      for (const anchor of mustAnchors) {
+        fixture.repo.approveAnchor(anchor.id)
+      }
+      const approved = fixture.repo.approve()
+      expect(approved.approved).toBe(true)
+      const approvedAnchor = approved.anchors.find((anchor) => anchor.hardness === 'must')!
+      const approvedAt = approvedAnchor.approvedAt
+
+      const afterApproval = fixture.repo.updateAnchor(approvedAnchor.id, { title: '批准后的修订' })
+      expect(afterApproval.approved).toBe(true)
+      expect(afterApproval.anchors.find((anchor) => anchor.id === approvedAnchor.id)).toMatchObject({
+        title: '批准后的修订',
+        approvedAt
+      })
+
+      const afterEntityEdit = fixture.repo.updateEntity(hero.id, { name: '再次修订' })
+      expect(afterEntityEdit.approved).toBe(true)
+      expect(afterEntityEdit.entities.find((entity) => entity.id === hero.id)?.name).toBe('再次修订')
+
+      const afterBibleEdit = fixture.repo.updateBibleEntry(heroEntry.id, { content: '再次修订' })
+      expect(afterBibleEdit.approved).toBe(true)
+      expect(
+        afterBibleEdit.bibleEntries.find((entry) => entry.id === heroEntry.id)?.content
+      ).toBe('再次修订')
+
+      const afterPlanEdit = fixture.repo.updatePlanItem(volume.id, { summary: '再次修订' })
+      expect(afterPlanEdit.approved).toBe(true)
+      expect(afterPlanEdit.planItems.find((item) => item.id === volume.id)).toMatchObject({
+        summary: '再次修订',
+        status: 'approved'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('throws NOT_FOUND for unknown ids', () => {
+    const fixture = createFixture()
+    try {
+      fixture.repo.saveDraft(makeDraft())
+      expect(captureAppError(() => fixture.repo.updateAnchor('missing', { title: 'x' })).code).toBe(
+        'NOT_FOUND'
+      )
+      expect(captureAppError(() => fixture.repo.updateEntity('missing', { name: 'x' })).code).toBe(
+        'NOT_FOUND'
+      )
+      expect(
+        captureAppError(() => fixture.repo.updateBibleEntry('missing', { title: 'x' })).code
+      ).toBe('NOT_FOUND')
+      expect(
+        captureAppError(() => fixture.repo.updatePlanItem('missing', { title: 'x' })).code
+      ).toBe('NOT_FOUND')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})

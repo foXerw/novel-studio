@@ -1,4 +1,5 @@
 export * from './types'
+export * from './blueprintRepository'
 export * from './entities'
 export * from './bible'
 export * from './anchors'
