@@ -1,0 +1,296 @@
+import {
+  AiSettingsInputSchema,
+  AppError,
+  nowIso,
+  type AiProtocol,
+  type AiProviderView,
+  type AiSettingsInput,
+  type AiSettingsView
+} from '@novel-studio/core'
+import type { SqliteDatabase } from '../db/sqlite'
+import type { SecretStore } from '../secrets/secretStore'
+import { createAiProvider } from './providers/factory'
+import { errorMessage } from './providers/http'
+import type { AiProviderConfig, AiResolvedProvider } from './types'
+
+const DEFAULT_PROVIDER_SETTING_KEY = 'ai.defaultProviderId'
+
+interface ProviderRow {
+  id: string
+  name: string
+  protocol: AiProtocol
+  base_url: string
+  default_model: string
+  key_ref: string | null
+  enabled: number
+  created_at: string
+  updated_at: string
+}
+
+interface SettingRow {
+  value_json: string
+}
+
+export interface AiSettingsServiceDeps {
+  library: SqliteDatabase
+  secretStore: SecretStore
+  /** Injectable provider constructor (tests substitute a fake). */
+  providerFactory?: typeof createAiProvider
+}
+
+/**
+ * Masks a secret for display: `sk-…abcd` for normal keys, a fixed mask for
+ * short keys. Never returns enough characters to reconstruct the key.
+ */
+export function maskSecret(secret: string): string {
+  if (secret.length <= 8) {
+    return '••••'
+  }
+  return `${secret.slice(0, 3)}…${secret.slice(-4)}`
+}
+
+/**
+ * Library-level AI settings: provider rows in `ai_providers`, the default
+ * provider id in `app_settings`, and API keys exclusively in `SecretStore`.
+ */
+export class AiSettingsService {
+  private readonly library: SqliteDatabase
+  private readonly secretStore: SecretStore
+  private readonly providerFactory: typeof createAiProvider
+
+  constructor(deps: AiSettingsServiceDeps) {
+    this.library = deps.library
+    this.secretStore = deps.secretStore
+    this.providerFactory = deps.providerFactory ?? createAiProvider
+  }
+
+  /** Providers with only `hasKey` + a mask. Plaintext keys never leave this class. */
+  async getView(): Promise<AiSettingsView> {
+    const rows = this.library
+      .prepare<[], ProviderRow>('SELECT * FROM ai_providers ORDER BY created_at ASC, rowid ASC')
+      .all()
+
+    const providers: AiProviderView[] = []
+    for (const row of rows) {
+      const secret = row.key_ref === null ? null : await this.secretStore.get(row.key_ref)
+      const hasKey = secret !== null && secret.length > 0
+      providers.push({
+        id: row.id,
+        name: row.name,
+        protocol: row.protocol,
+        baseUrl: row.base_url,
+        defaultModel: row.default_model,
+        enabled: row.enabled === 1,
+        hasKey,
+        keyMask: hasKey ? maskSecret(secret) : null
+      })
+    }
+
+    return { providers, defaultProviderId: this.getDefaultProviderId() }
+  }
+
+  /**
+   * Validates and upserts a provider. The secret is written before the library
+   * transaction (so a failed secret write leaves the DB untouched); if the DB
+   * write fails the previous secret value is restored best-effort.
+   */
+  async save(input: AiSettingsInput): Promise<AiSettingsView> {
+    const parsed = AiSettingsInputSchema.safeParse(input)
+    if (!parsed.success) {
+      throw new AppError('INVALID_INPUT', 'AI 设置无效，请检查 Base URL 与 API Key', {
+        issues: parsed.error.issues
+      })
+    }
+
+    const { provider, defaultProviderId } = parsed.data
+    const keyRef = `ai:${provider.id}`
+    const previousSecret = await this.secretStore.get(keyRef)
+    await this.secretStore.set(keyRef, provider.apiKey)
+
+    const now = nowIso()
+    try {
+      const write = this.library.transaction(() => {
+        this.library
+          .prepare<[string, string, string, string, string, string, string, string]>(
+            `INSERT INTO ai_providers (
+               id, name, protocol, base_url, default_model, key_ref, enabled, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               protocol = excluded.protocol,
+               base_url = excluded.base_url,
+               default_model = excluded.default_model,
+               key_ref = excluded.key_ref,
+               enabled = 1,
+               updated_at = excluded.updated_at`
+          )
+          .run(
+            provider.id,
+            provider.name,
+            provider.protocol,
+            provider.baseUrl,
+            provider.defaultModel,
+            keyRef,
+            now,
+            now
+          )
+        this.writeDefaultProviderId(defaultProviderId ?? provider.id, now)
+      })
+      write()
+    } catch (error) {
+      try {
+        if (previousSecret === null) {
+          await this.secretStore.delete(keyRef)
+        } else {
+          await this.secretStore.set(keyRef, previousSecret)
+        }
+      } catch {
+        // Best-effort cleanup; surface the original DB failure.
+      }
+      throw error
+    }
+
+    return this.getView()
+  }
+
+  /** Removes the stored key and clears `ai_providers.key_ref`. */
+  async clearKey(providerId: string): Promise<AiSettingsView> {
+    const row = this.requireProvider(providerId)
+    if (row.key_ref !== null) {
+      await this.secretStore.delete(row.key_ref)
+      this.library
+        .prepare<[string, string]>(
+          'UPDATE ai_providers SET key_ref = NULL, updated_at = ? WHERE id = ?'
+        )
+        .run(nowIso(), providerId)
+    }
+    return this.getView()
+  }
+
+  /**
+   * Probes the provider's models endpoint. Never throws: the caller receives a
+   * Chinese `{ ok, message }` result for display.
+   */
+  async testConnection(providerId: string): Promise<{ ok: boolean; message: string }> {
+    const row = this.findProvider(providerId)
+    if (row === null) {
+      return { ok: false, message: '未找到 AI 服务商' }
+    }
+    if (row.key_ref === null) {
+      return { ok: false, message: '服务商未配置 API Key' }
+    }
+
+    let secret: string | null
+    try {
+      secret = await this.secretStore.get(row.key_ref)
+    } catch (error) {
+      return {
+        ok: false,
+        message: `无法读取 API Key：${error instanceof AppError ? error.message : errorMessage(error)}`
+      }
+    }
+    if (secret === null || secret.length === 0) {
+      return { ok: false, message: '服务商未配置 API Key' }
+    }
+
+    try {
+      await this.providerFactory(this.toConfig(row), secret).testConnection()
+      return { ok: true, message: '连接成功' }
+    } catch (error) {
+      if (error instanceof AppError) {
+        switch (error.code) {
+          case 'AI_HTTP_401':
+            return { ok: false, message: '认证失败：API Key 无效或已过期' }
+          case 'AI_HTTP_TIMEOUT':
+            return { ok: false, message: '连接超时，请检查网络或 Base URL' }
+          default:
+            return { ok: false, message: `连接失败：${error.message}` }
+        }
+      }
+      return { ok: false, message: `连接失败：${errorMessage(error)}` }
+    }
+  }
+
+  /**
+   * Resolves the requested (or default) provider with its decrypted key and
+   * selected model. Per-project overrides are applied by callers via
+   * `modelOverride`.
+   */
+  async resolve(providerId?: string, modelOverride?: string): Promise<AiResolvedProvider> {
+    const targetId = providerId ?? this.getDefaultProviderId()
+    if (targetId === null) {
+      throw new AppError('AI_NOT_CONFIGURED', '尚未配置 AI 服务商，请先在设置中添加')
+    }
+
+    const row = this.findProvider(targetId)
+    if (row === null) {
+      throw new AppError('AI_NOT_CONFIGURED', '未找到指定的 AI 服务商')
+    }
+    if (row.key_ref === null) {
+      throw new AppError('AI_NOT_CONFIGURED', 'AI 服务商未配置 API Key')
+    }
+
+    const secret = await this.secretStore.get(row.key_ref)
+    if (secret === null || secret.length === 0) {
+      throw new AppError('AI_NOT_CONFIGURED', 'AI 服务商未配置 API Key')
+    }
+
+    return {
+      provider: this.providerFactory(this.toConfig(row), secret),
+      model: modelOverride ?? row.default_model,
+      providerId: row.id
+    }
+  }
+
+  private toConfig(row: ProviderRow): AiProviderConfig {
+    return {
+      id: row.id,
+      name: row.name,
+      protocol: row.protocol,
+      baseUrl: row.base_url,
+      defaultModel: row.default_model
+    }
+  }
+
+  private findProvider(providerId: string): ProviderRow | null {
+    return (
+      this.library
+        .prepare<[string], ProviderRow>('SELECT * FROM ai_providers WHERE id = ?')
+        .get(providerId) ?? null
+    )
+  }
+
+  private requireProvider(providerId: string): ProviderRow {
+    const row = this.findProvider(providerId)
+    if (row === null) {
+      throw new AppError('NOT_FOUND', 'AI 服务商不存在')
+    }
+    return row
+  }
+
+  private getDefaultProviderId(): string | null {
+    const row = this.library
+      .prepare<[string], SettingRow>('SELECT value_json FROM app_settings WHERE key = ?')
+      .get(DEFAULT_PROVIDER_SETTING_KEY)
+    if (row === undefined) {
+      return null
+    }
+    try {
+      const value: unknown = JSON.parse(row.value_json)
+      return typeof value === 'string' && value.length > 0 ? value : null
+    } catch {
+      return null
+    }
+  }
+
+  private writeDefaultProviderId(providerId: string, updatedAt: string): void {
+    this.library
+      .prepare<[string, string, string]>(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(DEFAULT_PROVIDER_SETTING_KEY, JSON.stringify(providerId), updatedAt)
+  }
+}

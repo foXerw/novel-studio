@@ -1,0 +1,109 @@
+import { createOpenAI } from '@ai-sdk/openai'
+import { AppError } from '@novel-studio/core'
+import { generateObject, generateText, type LanguageModel } from 'ai'
+import type {
+  AiGenerationRequest,
+  AiGenerationResult,
+  AiProvider,
+  AiProviderConfig
+} from '../types'
+import {
+  checkModelsEndpoint,
+  extractJson,
+  mapGenerationError,
+  mapUsage,
+  modelsUrl,
+  shouldFallbackToTextGeneration,
+  versionedBaseUrl
+} from './http'
+
+const STRICT_JSON_INSTRUCTION = '只输出一个 JSON 对象，不要 Markdown 围栏、注释或任何解释文字。'
+
+/**
+ * OpenAI-compatible chat-completions provider.
+ *
+ * Primary path: AI SDK `generateObject` with a JSON schema response format.
+ * Fallback: when a compatible provider rejects the schema format or returns
+ * unparseable output, retry once with a strict JSON instruction and parse the
+ * text with `extractJson()` + Zod.
+ */
+export class OpenAiCompatibleProvider implements AiProvider {
+  private readonly config: AiProviderConfig
+  private readonly secret: string
+
+  constructor(config: AiProviderConfig, secret: string) {
+    this.config = config
+    this.secret = secret
+  }
+
+  async generateObject<T>(req: AiGenerationRequest<T>): Promise<AiGenerationResult<T>> {
+    if (req.signal?.aborted) {
+      throw new AppError('AI_CANCELLED', 'AI 请求已取消')
+    }
+
+    const client = createOpenAI({
+      baseURL: versionedBaseUrl(this.config.baseUrl),
+      apiKey: this.secret,
+      name: this.config.id
+    })
+    const model = client.chat(req.model)
+
+    try {
+      const result = await generateObject({
+        model,
+        schema: req.schema,
+        system: req.system,
+        prompt: req.prompt,
+        temperature: req.temperature,
+        maxOutputTokens: req.maxTokens,
+        abortSignal: req.signal,
+        maxRetries: 0
+      })
+      return { object: result.object as T, usage: mapUsage(result.usage) }
+    } catch (error) {
+      if (!shouldFallbackToTextGeneration(error, req.signal)) {
+        throw mapGenerationError(error, req.signal)
+      }
+    }
+
+    return this.generateAsText(req, model)
+  }
+
+  async testConnection(): Promise<void> {
+    await checkModelsEndpoint(modelsUrl(this.config.baseUrl), {
+      Authorization: `Bearer ${this.secret}`
+    })
+  }
+
+  private async generateAsText<T>(
+    req: AiGenerationRequest<T>,
+    model: LanguageModel
+  ): Promise<AiGenerationResult<T>> {
+    try {
+      const result = await generateText({
+        model,
+        system: `${req.system}\n\n${STRICT_JSON_INSTRUCTION}`,
+        prompt: req.prompt,
+        temperature: req.temperature,
+        maxOutputTokens: req.maxTokens,
+        abortSignal: req.signal,
+        maxRetries: 0
+      })
+
+      const parsed = req.schema.safeParse(extractJson(result.text))
+      if (!parsed.success) {
+        throw new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不符合预期结构')
+      }
+
+      return { object: parsed.data, usage: mapUsage(result.usage) }
+    } catch (error) {
+      if (error instanceof AppError) {
+        if (req.signal?.aborted) {
+          throw new AppError('AI_CANCELLED', 'AI 请求已取消')
+        }
+        throw error
+      }
+      throw mapGenerationError(error, req.signal)
+    }
+  }
+}

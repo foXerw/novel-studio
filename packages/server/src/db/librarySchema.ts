@@ -11,7 +11,7 @@ import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core
 
 const PROJECT_STATUSES = ['active', 'archived', 'trash'] as const
 const AI_PROTOCOLS = ['openai_compatible', 'anthropic', 'google', 'ollama'] as const
-const USAGE_FEATURES = [
+export const USAGE_FEATURES = [
   'blueprint',
   'plan',
   'generation',
@@ -24,6 +24,8 @@ const USAGE_FEATURES = [
   'import',
   'other'
 ] as const
+export type UsageFeature = (typeof USAGE_FEATURES)[number]
+
 export const BACKUP_REASONS = [
   'auto_open',
   'auto_close',

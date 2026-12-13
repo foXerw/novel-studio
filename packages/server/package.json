@@ -16,9 +16,13 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^3.0.148",
+    "@ai-sdk/openai": "^3.0.149",
     "@novel-studio/core": "0.1.0",
+    "ai": "^6.0.347",
     "better-sqlite3": "^12.11.1",
-    "drizzle-orm": "^0.45.4"
+    "drizzle-orm": "^0.45.4",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0"
