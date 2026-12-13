@@ -2,6 +2,7 @@ import type {
   AiProviderView,
   AiSettingsInput,
   AiSettingsView,
+  JobRecord,
   ProjectSummary
 } from '@novel-studio/core'
 import type { UiApi } from '../lib/api'
@@ -70,6 +71,18 @@ function viewFromInput(input: AiSettingsInput): AiSettingsView {
   }
 }
 
+/** A queued blueprint job record for polling tests. */
+export function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
+  return {
+    id: 'job-1',
+    type: 'blueprint',
+    status: 'queued',
+    progress: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -77,10 +90,24 @@ export interface MockAiOverrides {
   testConnection?: UiApi['ai']['testConnection']
 }
 
+export interface MockBlueprintOverrides {
+  intake?: UiApi['blueprint']['intake']
+  generate?: UiApi['blueprint']['generate']
+  get?: UiApi['blueprint']['get']
+}
+
+export interface MockJobsOverrides {
+  get?: UiApi['jobs']['get']
+  cancel?: UiApi['jobs']['cancel']
+}
+
 export interface MockApiOverrides {
   list?: UiApi['projects']['list']
+  create?: UiApi['projects']['create']
   open?: UiApi['projects']['open']
   ai?: MockAiOverrides
+  blueprint?: MockBlueprintOverrides
+  jobs?: MockJobsOverrides
 }
 
 /**
@@ -89,10 +116,15 @@ export interface MockApiOverrides {
  */
 export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const ai = overrides.ai ?? {}
+  const blueprint = overrides.blueprint ?? {}
+  const jobs = overrides.jobs ?? {}
 
   return {
     projects: {
       list: overrides.list ?? (async () => []),
+      create:
+        overrides.create ??
+        (async (input) => makeProject({ id: 'p-new', name: input.title })),
       open: overrides.open ?? (async ({ projectId }) => makeProject({ id: projectId }))
     },
     ai: {
@@ -100,6 +132,17 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       saveSettings: ai.saveSettings ?? (async (input) => viewFromInput(input)),
       clearKey: ai.clearKey ?? (async () => makeSettingsView()),
       testConnection: ai.testConnection ?? (async () => ({ ok: true, message: '连接成功' }))
+    },
+    blueprint: {
+      intake: blueprint.intake ?? (async () => makeJob({ id: 'job-intake' })),
+      generate: blueprint.generate ?? (async () => makeJob({ id: 'job-generate' })),
+      get: blueprint.get ?? (async () => null)
+    },
+    jobs: {
+      get: jobs.get ?? (async () => null),
+      cancel:
+        jobs.cancel ??
+        (async ({ jobId }) => makeJob({ id: jobId, status: 'cancelled' }))
     }
   } as unknown as UiApi
 }

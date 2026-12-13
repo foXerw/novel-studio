@@ -1,0 +1,428 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { BlueprintIntake, BlueprintView } from '@novel-studio/core'
+import { describe, expect, it, vi } from 'vitest'
+import type { UiApi } from '../lib/api'
+import {
+  makeJob,
+  makeProject,
+  makeProviderView,
+  makeSettingsView,
+  mockApi
+} from '../test/mockApi'
+import { NewProjectPage } from './NewProjectPage'
+
+const configuredSettings = makeSettingsView({
+  providers: [makeProviderView({ hasKey: true, keyMask: 'sk-…abcd' })],
+  defaultProviderId: 'p1'
+})
+
+const intakeFixture: BlueprintIntake = {
+  premise: '一座城市在午夜消失，只有守夜人记得它。',
+  anchors: [
+    {
+      title: '城市在午夜消失',
+      description: '第一夜的钟声之后，整座城市从地图上消失。',
+      type: 'event',
+      hardness: 'must'
+    }
+  ],
+  gaps: ['守夜人为什么能记得？'],
+  directions: [
+    {
+      id: 'dir-cold',
+      title: '冷峻悬疑',
+      tone: '冷、克制',
+      summary: '追查城市消失的代价，是守夜人逐渐失去记忆。'
+    },
+    {
+      id: 'dir-warm',
+      title: '温柔奇幻',
+      tone: '暖、缓慢',
+      summary: '守夜人与城市的最后一场告别。'
+    }
+  ]
+}
+
+const blueprintFixture: BlueprintView = {
+  premise: intakeFixture.premise,
+  storyContract: {
+    genre: '奇幻',
+    tone: '悬疑',
+    themes: ['记忆'],
+    audience: '成人',
+    endingDirection: '苦甜'
+  },
+  entities: [],
+  bibleEntries: [],
+  anchors: [],
+  planItems: [],
+  mustAnchorCount: 0,
+  approvedMustAnchorCount: 0,
+  approved: false
+}
+
+const intakeDoneJob = makeJob({
+  id: 'job-intake',
+  status: 'done',
+  progress: 1,
+  outputJson: JSON.stringify(intakeFixture)
+})
+
+const generateDoneJob = makeJob({
+  id: 'job-generate',
+  status: 'done',
+  progress: 1,
+  outputJson: JSON.stringify(blueprintFixture)
+})
+
+interface RenderOptions {
+  getSettings?: UiApi['ai']['getSettings']
+  create?: UiApi['projects']['create']
+  open?: UiApi['projects']['open']
+  intake?: UiApi['blueprint']['intake']
+  generate?: UiApi['blueprint']['generate']
+  blueprintGet?: UiApi['blueprint']['get']
+  jobsGet?: UiApi['jobs']['get']
+  jobsCancel?: UiApi['jobs']['cancel']
+}
+
+function renderWizard(options: RenderOptions = {}) {
+  const api = mockApi({
+    ai: { getSettings: options.getSettings ?? (async () => configuredSettings) },
+    create: options.create,
+    open: options.open,
+    blueprint: {
+      intake: options.intake,
+      generate: options.generate,
+      get: options.blueprintGet
+    },
+    jobs: { get: options.jobsGet, cancel: options.jobsCancel }
+  })
+  const onCancel = vi.fn()
+  const onComplete = vi.fn()
+  const onOpenSettings = vi.fn()
+
+  render(
+    <NewProjectPage
+      api={api}
+      onCancel={onCancel}
+      onComplete={onComplete}
+      onOpenSettings={onOpenSettings}
+    />
+  )
+
+  return { api, onCancel, onComplete, onOpenSettings }
+}
+
+async function fillSeed(seed: string, title?: string) {
+  const textarea = await screen.findByLabelText('你的故事')
+  if (title !== undefined) {
+    fireEvent.change(screen.getByLabelText('书名（可选）'), { target: { value: title } })
+  }
+  fireEvent.change(textarea, { target: { value: seed } })
+  fireEvent.click(screen.getByRole('button', { name: '让 AI 理解我的故事' }))
+  return textarea
+}
+
+function runningIntakeApi() {
+  return {
+    intake: vi.fn<UiApi['blueprint']['intake']>(async () => makeJob({ id: 'job-intake' })),
+    jobsGet: vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-intake', status: 'running', progress: 0.2 })
+    )
+  }
+}
+
+describe('NewProjectPage', () => {
+  it('keeps continue disabled until the seed has text', async () => {
+    renderWizard()
+
+    const seed = await screen.findByLabelText('你的故事')
+    const submit = screen.getByRole('button', { name: '让 AI 理解我的故事' })
+
+    expect(screen.getByText(/不需要大纲、不需要提示词技巧/)).toBeInTheDocument()
+    expect(submit).toBeDisabled()
+
+    fireEvent.change(seed, { target: { value: '一句话' } })
+    expect(submit).toBeEnabled()
+
+    fireEvent.change(seed, { target: { value: '   ' } })
+    expect(submit).toBeDisabled()
+  })
+
+  it('offers the AI settings action when no provider has a key', async () => {
+    const { onOpenSettings } = renderWizard({
+      getSettings: async () =>
+        makeSettingsView({
+          providers: [makeProviderView({ hasKey: false })],
+          defaultProviderId: 'p1'
+        })
+    })
+
+    const action = await screen.findByRole('button', { name: '去设置 AI' })
+    expect(screen.queryByLabelText('你的故事')).not.toBeInTheDocument()
+
+    fireEvent.click(action)
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a Chinese settings error and retries', async () => {
+    const getSettings = vi
+      .fn<UiApi['ai']['getSettings']>()
+      .mockRejectedValueOnce(new Error('数据库不可用'))
+      .mockResolvedValueOnce(configuredSettings)
+
+    renderWizard({ getSettings })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('AI 设置载入失败')
+    expect(alert).toHaveTextContent('数据库不可用')
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByLabelText('你的故事')).toBeInTheDocument()
+  })
+
+  it('creates and opens the project before starting intake', async () => {
+    const create = vi.fn<UiApi['projects']['create']>(async (input) =>
+      makeProject({ id: 'p-new', name: input.title })
+    )
+    const open = vi.fn<UiApi['projects']['open']>(async ({ projectId }) =>
+      makeProject({ id: projectId })
+    )
+    const { intake, jobsGet } = runningIntakeApi()
+
+    renderWizard({ create, open, intake, jobsGet })
+    await fillSeed('城市在午夜消失', '雾城')
+
+    await waitFor(() => expect(intake).toHaveBeenCalledTimes(1))
+    expect(create).toHaveBeenCalledWith({
+      title: '雾城',
+      permissionMode: 'director',
+      reviewPreset: 'standard'
+    })
+    expect(open).toHaveBeenCalledWith({ projectId: 'p-new' })
+    expect(intake).toHaveBeenCalledWith({ seed: '城市在午夜消失' })
+    expect(await screen.findByText('AI 正在理解你的故事')).toBeInTheDocument()
+  })
+
+  it('falls back to 未命名故事 when the book title is blank', async () => {
+    const create = vi.fn<UiApi['projects']['create']>(async (input) =>
+      makeProject({ id: 'p-new', name: input.title })
+    )
+    const { intake, jobsGet } = runningIntakeApi()
+
+    renderWizard({ create, intake, jobsGet })
+    await fillSeed('一段故事')
+
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+    expect(create).toHaveBeenCalledWith({
+      title: '未命名故事',
+      permissionMode: 'director',
+      reviewPreset: 'standard'
+    })
+  })
+
+  it('renders the intake premise, anchors, gaps, and directions', async () => {
+    const { intake, jobsGet } = {
+      intake: vi.fn<UiApi['blueprint']['intake']>(async () =>
+        makeJob({ id: 'job-intake' })
+      ),
+      jobsGet: vi.fn<UiApi['jobs']['get']>(async () => intakeDoneJob)
+    }
+
+    renderWizard({ intake, jobsGet })
+    await fillSeed('城市在午夜消失')
+
+    expect(await screen.findByText('AI 的理解')).toBeInTheDocument()
+    expect(screen.getByText(intakeFixture.premise)).toBeInTheDocument()
+    expect(screen.getByText('城市在午夜消失')).toBeInTheDocument()
+    expect(screen.getByText('守夜人为什么能记得？')).toBeInTheDocument()
+    expect(screen.getByText('冷峻悬疑')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '冷峻悬疑' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: '温柔奇幻' })).toBeInTheDocument()
+  })
+
+  it('requires a direction before generating and calls blueprint.generate', async () => {
+    const generate = vi.fn<UiApi['blueprint']['generate']>(async () =>
+      makeJob({ id: 'job-generate' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      jobId === 'job-intake' ? intakeDoneJob : generateDoneJob
+    )
+    const { onComplete } = renderWizard({
+      intake: vi.fn(async () => makeJob({ id: 'job-intake' })),
+      generate,
+      jobsGet
+    })
+
+    await fillSeed('城市在午夜消失')
+    await screen.findByText('AI 的理解')
+
+    const button = screen.getByRole('button', { name: '生成蓝图' })
+    expect(button).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('radio', { name: '冷峻悬疑' }))
+    expect(button).toBeEnabled()
+
+    fireEvent.click(button)
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(1))
+    expect(generate).toHaveBeenCalledWith({
+      intake: intakeFixture,
+      direction: intakeFixture.directions[0]
+    })
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows job progress while understanding', async () => {
+    const { intake, jobsGet } = {
+      intake: vi.fn<UiApi['blueprint']['intake']>(async () =>
+        makeJob({ id: 'job-intake' })
+      ),
+      jobsGet: vi.fn<UiApi['jobs']['get']>(async () =>
+        makeJob({ id: 'job-intake', status: 'running', progress: 0.42 })
+      )
+    }
+
+    renderWizard({ intake, jobsGet })
+    await fillSeed('城市在午夜消失')
+
+    const bar = await screen.findByRole('progressbar')
+    await waitFor(() => expect(bar).toHaveAttribute('aria-valuenow', '42'))
+    expect(screen.getByText(/42%/)).toBeInTheDocument()
+    expect(screen.getByText('AI 正在理解你的故事')).toBeInTheDocument()
+  })
+
+  it('shows the job error and retries intake', async () => {
+    const intake = vi
+      .fn<UiApi['blueprint']['intake']>()
+      .mockResolvedValueOnce(makeJob({ id: 'job-intake-1' }))
+      .mockResolvedValueOnce(makeJob({ id: 'job-intake-2' }))
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      jobId === 'job-intake-1'
+        ? makeJob({ id: jobId, status: 'error', error: 'AI 调用失败：网络错误' })
+        : makeJob({
+            id: jobId,
+            status: 'done',
+            progress: 1,
+            outputJson: JSON.stringify(intakeFixture)
+          })
+    )
+
+    renderWizard({ intake, jobsGet })
+    await fillSeed('城市在午夜消失')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('AI 调用失败：网络错误')
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(intake).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('AI 的理解')).toBeInTheDocument()
+  })
+
+  it('retries blueprint generation after a job error', async () => {
+    const generate = vi
+      .fn<UiApi['blueprint']['generate']>()
+      .mockResolvedValueOnce(makeJob({ id: 'job-generate-1' }))
+      .mockResolvedValueOnce(makeJob({ id: 'job-generate-2' }))
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) => {
+      if (jobId === 'job-intake') {
+        return intakeDoneJob
+      }
+      if (jobId === 'job-generate-1') {
+        return makeJob({ id: jobId, status: 'error', error: 'AI 生成失败：超时' })
+      }
+      return generateDoneJob
+    })
+    const { onComplete } = renderWizard({
+      intake: vi.fn(async () => makeJob({ id: 'job-intake' })),
+      generate,
+      jobsGet
+    })
+
+    await fillSeed('城市在午夜消失')
+    await screen.findByText('AI 的理解')
+    fireEvent.click(screen.getByRole('radio', { name: '冷峻悬疑' }))
+    fireEvent.click(screen.getByRole('button', { name: '生成蓝图' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('AI 生成失败：超时')
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+  })
+
+  it('cancels a live job and returns to the seed step', async () => {
+    const intake = vi.fn<UiApi['blueprint']['intake']>(async () =>
+      makeJob({ id: 'job-intake' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-intake', status: 'running', progress: 0.2 })
+    )
+    const jobsCancel = vi.fn<UiApi['jobs']['cancel']>(async ({ jobId }) =>
+      makeJob({ id: jobId, status: 'cancelled' })
+    )
+
+    renderWizard({ intake, jobsGet, jobsCancel })
+    await fillSeed('留下的种子')
+    await screen.findByRole('progressbar')
+
+    fireEvent.click(screen.getByRole('button', { name: '取消任务' }))
+
+    await waitFor(() => expect(jobsCancel).toHaveBeenCalledWith({ jobId: 'job-intake' }))
+    const seed = await screen.findByLabelText('你的故事')
+    expect(seed).toHaveValue('留下的种子')
+    expect(screen.getByRole('button', { name: '让 AI 理解我的故事' })).toBeEnabled()
+  })
+
+  it('does not offer back navigation while generating', async () => {
+    const generate = vi.fn<UiApi['blueprint']['generate']>(async () =>
+      makeJob({ id: 'job-generate' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      jobId === 'job-intake'
+        ? intakeDoneJob
+        : makeJob({ id: 'job-generate', status: 'running', progress: 0.6 })
+    )
+
+    renderWizard({
+      intake: vi.fn(async () => makeJob({ id: 'job-intake' })),
+      generate,
+      jobsGet
+    })
+    await fillSeed('城市在午夜消失')
+    await screen.findByText('AI 的理解')
+    fireEvent.click(screen.getByRole('radio', { name: '冷峻悬疑' }))
+    fireEvent.click(screen.getByRole('button', { name: '生成蓝图' }))
+
+    expect(await screen.findByText('正在生成蓝图')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '返回书库' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '取消生成' })).toBeInTheDocument()
+  })
+
+  it('falls back to the saved blueprint when the job output is unreadable', async () => {
+    const generate = vi.fn<UiApi['blueprint']['generate']>(async () =>
+      makeJob({ id: 'job-generate' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      jobId === 'job-intake'
+        ? intakeDoneJob
+        : makeJob({ id: 'job-generate', status: 'done', progress: 1 })
+    )
+    const blueprintGet = vi.fn<UiApi['blueprint']['get']>(async () => blueprintFixture)
+    const { onComplete } = renderWizard({
+      intake: vi.fn(async () => makeJob({ id: 'job-intake' })),
+      generate,
+      jobsGet,
+      blueprintGet
+    })
+
+    await fillSeed('城市在午夜消失')
+    await screen.findByText('AI 的理解')
+    fireEvent.click(screen.getByRole('radio', { name: '冷峻悬疑' }))
+    fireEvent.click(screen.getByRole('button', { name: '生成蓝图' }))
+
+    await waitFor(() => expect(blueprintGet).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+  })
+})
