@@ -1,0 +1,68 @@
+/**
+ * Shared domain enumerations.
+ *
+ * Literal arrays are exported so Zod schemas and TypeScript types cannot drift
+ * apart: every union type is derived from its array with `as const`.
+ */
+
+export const PERMISSION_MODES = ['director', 'auto', 'chapter'] as const
+export type PermissionMode = (typeof PERMISSION_MODES)[number]
+
+export const REVIEW_PRESETS = ['fast', 'standard', 'deep'] as const
+export type ReviewPreset = (typeof REVIEW_PRESETS)[number]
+
+export const ENTITY_TYPES = [
+  'character',
+  'location',
+  'faction',
+  'item',
+  'ability',
+  'concept',
+  'organization',
+  'event',
+  'creature',
+  'deity',
+  'other'
+] as const
+export type EntityType = (typeof ENTITY_TYPES)[number]
+
+export const ENTITY_STATUSES = ['active', 'merged', 'deleted'] as const
+export type EntityStatus = (typeof ENTITY_STATUSES)[number]
+
+export const ANCHOR_TYPES = ['event', 'relationship', 'ending', 'state', 'scene'] as const
+export type AnchorType = (typeof ANCHOR_TYPES)[number]
+
+export const ANCHOR_HARDNESSES = ['must', 'should'] as const
+export type AnchorHardness = (typeof ANCHOR_HARDNESSES)[number]
+
+export const ANCHOR_STATUSES = ['planned', 'achieved', 'changed', 'abandoned'] as const
+export type AnchorStatus = (typeof ANCHOR_STATUSES)[number]
+
+export const PLAN_LEVELS = ['volume', 'arc', 'chapter'] as const
+export type PlanLevel = (typeof PLAN_LEVELS)[number]
+
+export const PLAN_ITEM_STATUSES = ['proposed', 'approved', 'superseded'] as const
+export type PlanItemStatus = (typeof PLAN_ITEM_STATUSES)[number]
+
+export const DRAFT_BIBLE_KINDS = [
+  'trait',
+  'rule',
+  'axiom',
+  'constraint',
+  'background',
+  'voice',
+  'other'
+] as const
+export type DraftBibleKind = (typeof DRAFT_BIBLE_KINDS)[number]
+
+export const BIBLE_ENTRY_STATUSES = ['active', 'superseded'] as const
+export type BibleEntryStatus = (typeof BIBLE_ENTRY_STATUSES)[number]
+
+export const PROJECT_STATUSES = ['active', 'archived', 'trash'] as const
+export type ProjectStatus = (typeof PROJECT_STATUSES)[number]
+
+export const JOB_STATUSES = ['queued', 'running', 'paused', 'done', 'error', 'cancelled'] as const
+export type JobStatus = (typeof JOB_STATUSES)[number]
+
+export const AI_PROTOCOLS = ['openai_compatible', 'anthropic'] as const
+export type AiProtocol = (typeof AI_PROTOCOLS)[number]

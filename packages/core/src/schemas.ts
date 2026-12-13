@@ -1,0 +1,345 @@
+import { z } from 'zod'
+import {
+  AI_PROTOCOLS,
+  ANCHOR_HARDNESSES,
+  ANCHOR_STATUSES,
+  ANCHOR_TYPES,
+  BIBLE_ENTRY_STATUSES,
+  DRAFT_BIBLE_KINDS,
+  ENTITY_STATUSES,
+  ENTITY_TYPES,
+  JOB_STATUSES,
+  PERMISSION_MODES,
+  PLAN_ITEM_STATUSES,
+  PLAN_LEVELS,
+  PROJECT_STATUSES,
+  REVIEW_PRESETS
+} from './enums'
+import type {
+  AiProviderInput,
+  AiProviderView,
+  AiSettingsInput,
+  AiSettingsView,
+  AnchorRow,
+  BibleEntryRow,
+  BlueprintDraft,
+  BlueprintIntake,
+  BlueprintView,
+  DraftAnchor,
+  DraftBibleEntry,
+  DraftEntity,
+  DraftPlanItem,
+  EntityRow,
+  JobRecord,
+  PlanItemRow,
+  ProjectCreateInput,
+  ProjectManifest,
+  ProjectSummary,
+  StoryContract
+} from './types'
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+export const PermissionModeSchema = z.enum(PERMISSION_MODES)
+export const ReviewPresetSchema = z.enum(REVIEW_PRESETS)
+export const EntityTypeSchema = z.enum(ENTITY_TYPES)
+export const EntityStatusSchema = z.enum(ENTITY_STATUSES)
+export const AnchorTypeSchema = z.enum(ANCHOR_TYPES)
+export const AnchorHardnessSchema = z.enum(ANCHOR_HARDNESSES)
+export const AnchorStatusSchema = z.enum(ANCHOR_STATUSES)
+export const PlanLevelSchema = z.enum(PLAN_LEVELS)
+export const PlanItemStatusSchema = z.enum(PLAN_ITEM_STATUSES)
+export const DraftBibleKindSchema = z.enum(DRAFT_BIBLE_KINDS)
+export const BibleEntryStatusSchema = z.enum(BIBLE_ENTRY_STATUSES)
+export const ProjectStatusSchema = z.enum(PROJECT_STATUSES)
+export const JobStatusSchema = z.enum(JOB_STATUSES)
+export const AiProtocolSchema = z.enum(AI_PROTOCOLS)
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+
+export const ProjectCreateInputSchema: z.ZodType<ProjectCreateInput> = z
+  .object({
+    title: z.string().trim().min(1),
+    genre: z.string().trim().min(1).optional(),
+    targetLength: z.number().int().positive().optional(),
+    permissionMode: PermissionModeSchema,
+    reviewPreset: ReviewPresetSchema
+  })
+  .strict()
+
+export const ProjectSummarySchema: z.ZodType<ProjectSummary> = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    genre: z.string().nullable(),
+    status: ProjectStatusSchema,
+    folderPath: z.string().min(1),
+    wordCount: z.number().int().nonnegative(),
+    chapterCount: z.number().int().nonnegative(),
+    lastOpenedAt: z.string().nullable(),
+    createdAt: z.string(),
+    pinned: z.boolean()
+  })
+  .strict()
+
+export const ProjectManifestSchema: z.ZodType<ProjectManifest> = z
+  .object({
+    schemaVersion: z.number().int().nonnegative(),
+    projectId: z.string().min(1),
+    title: z.string().min(1),
+    genre: z.string().nullable(),
+    premise: z.string(),
+    createdAt: z.string(),
+    appVersion: z.string().optional(),
+    cover: z.string().optional()
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Blueprint intake
+// ---------------------------------------------------------------------------
+
+export const BlueprintDirectionSchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    tone: z.string(),
+    summary: z.string()
+  })
+  .strict()
+
+export const BlueprintAnchorInputSchema = z
+  .object({
+    title: z.string().min(1),
+    description: z.string(),
+    type: AnchorTypeSchema,
+    hardness: AnchorHardnessSchema
+  })
+  .strict()
+
+export const BlueprintIntakeSchema: z.ZodType<BlueprintIntake> = z
+  .object({
+    premise: z.string().trim().min(1),
+    anchors: z.array(BlueprintAnchorInputSchema),
+    gaps: z.array(z.string()),
+    directions: z.array(BlueprintDirectionSchema).min(1)
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Blueprint draft (AI output)
+// ---------------------------------------------------------------------------
+
+export const DraftEntitySchema: z.ZodType<DraftEntity> = z
+  .object({
+    key: z.string().min(1),
+    type: EntityTypeSchema,
+    name: z.string().min(1),
+    aliases: z.array(z.string()),
+    summary: z.string()
+  })
+  .strict()
+
+export const DraftBibleEntrySchema: z.ZodType<DraftBibleEntry> = z
+  .object({
+    entityKey: z.string().min(1).nullable(),
+    kind: DraftBibleKindSchema,
+    title: z.string().min(1),
+    content: z.string()
+  })
+  .strict()
+
+export const DraftAnchorSchema: z.ZodType<DraftAnchor> = z
+  .object({
+    title: z.string().min(1),
+    description: z.string(),
+    type: AnchorTypeSchema,
+    hardness: AnchorHardnessSchema,
+    targetChapterStart: z.number().int().positive().optional(),
+    targetChapterEnd: z.number().int().positive().optional()
+  })
+  .strict()
+
+export const DraftPlanItemSchema: z.ZodType<DraftPlanItem> = z.lazy(() =>
+  z
+    .object({
+      key: z.string().min(1),
+      level: PlanLevelSchema,
+      title: z.string().min(1),
+      summary: z.string(),
+      beats: z.array(z.string()),
+      children: z.array(DraftPlanItemSchema)
+    })
+    .strict()
+)
+
+export const StoryContractSchema: z.ZodType<StoryContract> = z
+  .object({
+    genre: z.string(),
+    tone: z.string(),
+    themes: z.array(z.string()),
+    audience: z.string(),
+    endingDirection: z.string()
+  })
+  .strict()
+
+export const BlueprintDraftSchema: z.ZodType<BlueprintDraft> = z
+  .object({
+    premise: z.string().trim().min(1),
+    storyContract: StoryContractSchema,
+    entities: z.array(DraftEntitySchema),
+    bibleEntries: z.array(DraftBibleEntrySchema),
+    anchors: z.array(DraftAnchorSchema),
+    plan: z.array(DraftPlanItemSchema)
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Persisted blueprint rows and view
+// ---------------------------------------------------------------------------
+
+export const EntityRowSchema: z.ZodType<EntityRow> = z
+  .object({
+    id: z.string().min(1),
+    type: EntityTypeSchema,
+    name: z.string().min(1),
+    aliases: z.array(z.string()),
+    summary: z.string(),
+    status: EntityStatusSchema,
+    createdAt: z.string(),
+    updatedAt: z.string()
+  })
+  .strict()
+
+export const BibleEntryRowSchema: z.ZodType<BibleEntryRow> = z
+  .object({
+    id: z.string().min(1),
+    entityId: z.string().min(1).nullable(),
+    kind: DraftBibleKindSchema,
+    title: z.string().min(1),
+    content: z.string(),
+    status: BibleEntryStatusSchema,
+    createdAt: z.string(),
+    updatedAt: z.string()
+  })
+  .strict()
+
+export const AnchorRowSchema: z.ZodType<AnchorRow> = z
+  .object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    description: z.string(),
+    type: AnchorTypeSchema,
+    hardness: AnchorHardnessSchema,
+    status: AnchorStatusSchema,
+    approvedAt: z.string().nullable(),
+    createdAt: z.string(),
+    updatedAt: z.string()
+  })
+  .strict()
+
+export const PlanItemRowSchema: z.ZodType<PlanItemRow> = z
+  .object({
+    id: z.string().min(1),
+    parentId: z.string().min(1).nullable(),
+    level: PlanLevelSchema,
+    title: z.string().min(1),
+    summary: z.string(),
+    beats: z.array(z.string()),
+    status: PlanItemStatusSchema,
+    order: z.number().int().nonnegative(),
+    createdAt: z.string(),
+    updatedAt: z.string()
+  })
+  .strict()
+
+export const BlueprintViewSchema: z.ZodType<BlueprintView> = z
+  .object({
+    premise: z.string(),
+    storyContract: StoryContractSchema,
+    entities: z.array(EntityRowSchema),
+    bibleEntries: z.array(BibleEntryRowSchema),
+    anchors: z.array(AnchorRowSchema),
+    planItems: z.array(PlanItemRowSchema),
+    mustAnchorCount: z.number().int().nonnegative(),
+    approvedMustAnchorCount: z.number().int().nonnegative(),
+    approved: z.boolean()
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// AI settings
+// ---------------------------------------------------------------------------
+
+export const AiProviderInputSchema: z.ZodType<AiProviderInput> = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    protocol: AiProtocolSchema,
+    baseUrl: z.string().trim().url(),
+    apiKey: z.string().min(1),
+    defaultModel: z.string().min(1)
+  })
+  .strict()
+
+export const AiSettingsInputSchema: z.ZodType<AiSettingsInput> = z
+  .object({
+    provider: AiProviderInputSchema,
+    defaultProviderId: z.string().min(1).optional()
+  })
+  .strict()
+
+export const AiProviderViewSchema: z.ZodType<AiProviderView> = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    protocol: AiProtocolSchema,
+    baseUrl: z.string(),
+    defaultModel: z.string(),
+    enabled: z.boolean(),
+    hasKey: z.boolean(),
+    keyMask: z.string().nullable()
+  })
+  .strict()
+
+export const AiSettingsViewSchema: z.ZodType<AiSettingsView> = z
+  .object({
+    providers: z.array(AiProviderViewSchema),
+    defaultProviderId: z.string().min(1).nullable()
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Jobs and IPC results
+// ---------------------------------------------------------------------------
+
+export const JobRecordSchema: z.ZodType<JobRecord> = z
+  .object({
+    id: z.string().min(1),
+    type: z.string().min(1),
+    status: JobStatusSchema,
+    progress: z.number().min(0).max(1),
+    inputJson: z.string().optional(),
+    outputJson: z.string().optional(),
+    error: z.string().optional(),
+    createdAt: z.string(),
+    startedAt: z.string().optional(),
+    finishedAt: z.string().optional()
+  })
+  .strict()
+
+export function IpcResultSchema<T>(dataSchema: z.ZodType<T>) {
+  return z.discriminatedUnion('ok', [
+    z.object({ ok: z.literal(true), data: dataSchema }).strict(),
+    z
+      .object({
+        ok: z.literal(false),
+        error: z.object({ code: z.string(), message: z.string() }).strict()
+      })
+      .strict()
+  ])
+}
