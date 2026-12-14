@@ -574,7 +574,7 @@ ${beats}
 ## 已批准锚点
 ${anchors}
 
-## 状态切片（第 ${input.stateSlice.chapterOrder} 章之前）
+## 状态切片（第 ${input.chapter.order} 章之前）
 ### 世界事实
 ${worldFacts}
 ### 不确定信息

@@ -1283,9 +1283,37 @@ describe('ChapterReviewService revision scoping', () => {
       const prompt = provider.calls[0]!.prompt
       // The chapter heading keeps the real chapter order, not order - 1.
       expect(prompt).toContain('第 2 章：第二章 无光之城')
-      expect(prompt).toContain('状态切片（第 1 章之前）')
+      expect(prompt).toContain('状态切片（第 2 章之前）')
       expect(prompt).toContain('前章已确认事实')
       expect(prompt).not.toContain('本章旧定稿事实')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('labels the chapter-1 prior-state slice with 第 1 章 before an empty slice', async () => {
+    const fixture = createFixture()
+    try {
+      const revisionId = fixture.chapters.get(fixture.chapterOneId).revision!.id
+      insertCommittedFact(fixture, {
+        chapterId: fixture.chapterOneId,
+        order: 1,
+        value: '第一章定稿事实'
+      })
+
+      const provider = makeProvider([makeIssue({ anchorQuote: null })])
+      await fixture.service.run({
+        chapterId: fixture.chapterOneId,
+        revisionId,
+        provider,
+        model: 'review-model'
+      })
+
+      const prompt = provider.calls[0]!.prompt
+      expect(prompt).toContain('第 1 章：第一章 雨夜')
+      expect(prompt).toContain('状态切片（第 1 章之前）')
+      expect(prompt).not.toContain('第 0 章')
+      expect(prompt).not.toContain('第一章定稿事实')
     } finally {
       dispose(fixture)
     }
