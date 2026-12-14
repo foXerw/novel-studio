@@ -2,6 +2,7 @@ import type {
   AiSettingsInput,
   BlueprintDirection,
   BlueprintIntake,
+  FactCorrectionRequest,
   IpcChannel,
   IpcResult,
   ProjectCreateInput,
@@ -53,6 +54,12 @@ const settingsInput: AiSettingsInput = {
     apiKey: 'sk-ui-test-key',
     defaultModel: 'deepseek-chat'
   }
+}
+const factCorrection: FactCorrectionRequest = {
+  chapterId: 'c1',
+  action: 'suppress',
+  factId: 'f1',
+  reason: '重复事实'
 }
 
 interface Invocation {
@@ -238,10 +245,65 @@ const INVOCATIONS: Invocation[] = [
     payload: { chapterId: 'c1', revisionId: 'r1' }
   },
   {
+    name: 'chapters.startRevision',
+    run: (api) => api.chapters.startRevision({ chapterId: 'c1' }),
+    channel: 'chapters:startRevision',
+    payload: { chapterId: 'c1' }
+  },
+  {
+    name: 'chapters.previewImpact',
+    run: (api) => api.chapters.previewImpact({ chapterId: 'c1', revisionId: 'r1' }),
+    channel: 'chapters:previewImpact',
+    payload: { chapterId: 'c1', revisionId: 'r1' }
+  },
+  {
+    name: 'chapters.facts',
+    run: (api) => api.chapters.facts({ chapterId: 'c1' }),
+    channel: 'chapters:facts',
+    payload: { chapterId: 'c1' }
+  },
+  {
+    name: 'facts.correct',
+    run: (api) => api.facts.correct(factCorrection),
+    channel: 'facts:correct',
+    payload: factCorrection
+  },
+  {
+    name: 'consistency.overview',
+    run: (api) => api.consistency.overview(),
+    channel: 'consistency:overview',
+    payload: undefined
+  },
+  {
+    name: 'impacts.generateRepair',
+    run: (api) => api.impacts.generateRepair({ impactItemId: 'item-1' }),
+    channel: 'impacts:generateRepair',
+    payload: { impactItemId: 'item-1' }
+  },
+  {
+    name: 'impacts.resolve',
+    run: (api) =>
+      api.impacts.resolve({ impactItemId: 'item-1', action: 'dismiss', reason: '误报' }),
+    channel: 'impacts:resolve',
+    payload: { impactItemId: 'item-1', action: 'dismiss', reason: '误报' }
+  },
+  {
     name: 'reviews.dismiss',
     run: (api) => api.reviews.dismiss({ issueId: 'i1', reason: '误报，已确认无冲突' }),
     channel: 'reviews:dismiss',
     payload: { issueId: 'i1', reason: '误报，已确认无冲突' }
+  },
+  {
+    name: 'reviews.exception',
+    run: (api) => api.reviews.exception({ issueId: 'i1', reason: '作者确认', scope: 'chapter' }),
+    channel: 'reviews:exception',
+    payload: { issueId: 'i1', reason: '作者确认', scope: 'chapter' }
+  },
+  {
+    name: 'reviews.revokeException',
+    run: (api) => api.reviews.revokeException({ exceptionId: 'ex-1' }),
+    channel: 'reviews:revokeException',
+    payload: { exceptionId: 'ex-1' }
   },
   {
     name: 'candidates.accept',

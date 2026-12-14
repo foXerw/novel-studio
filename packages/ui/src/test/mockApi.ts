@@ -6,21 +6,29 @@ import type {
   BibleEntryRow,
   BlueprintView,
   CandidateView,
+  ChangeSetView,
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterDetail,
+  ChapterFactView,
+  ChapterFactsView,
   ChapterListItem,
   ChapterPlan,
   ChapterReviewView,
   ChapterRevisionView,
   ChapterView,
+  ConsistencyOverview,
   EntityRow,
   ExtractionCandidate,
+  FactOverrideView,
+  ImpactItemView,
+  ImpactPreview,
   JobRecord,
   PlanItemRow,
   ProjectSummary,
   ReviewIssueView,
   ReviewRunView,
+  StaleChapterView,
   UsageSummary
 } from '@novel-studio/core'
 import type { UiApi } from '../lib/api'
@@ -421,6 +429,147 @@ export function makeChapterReviewView(
   }
 }
 
+/** One pending impact item targeting a downstream chapter. */
+export function makeImpactItemView(
+  overrides: Partial<ImpactItemView> = {}
+): ImpactItemView {
+  return {
+    id: 'impact-1',
+    changeSetId: 'change-set-1',
+    targetType: 'chapter',
+    targetId: 'chapter-2',
+    targetChapterId: 'chapter-2',
+    targetChapterTitle: '第二章',
+    targetChapterStatus: 'canon',
+    severity: 'high',
+    reason: '上游章节修订影响本章。',
+    suggestedFix: '修订本章以消除依赖。',
+    autoFixable: true,
+    status: 'pending',
+    resolutionReason: null,
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    evidence: [],
+    ...overrides
+  }
+}
+
+/** One revision or fact-correction change set with zeroed status counts. */
+export function makeChangeSetView(overrides: Partial<ChangeSetView> = {}): ChangeSetView {
+  return {
+    id: 'change-set-1',
+    scope: 'chapter',
+    targetId: 'chapter-1',
+    targetTitle: '第一章',
+    baseRevisionId: 'rev-1',
+    newRevisionId: 'rev-2',
+    status: 'ready',
+    summary: '第1章修订',
+    createdAt: TIMESTAMP,
+    appliedAt: null,
+    counts: { total: 0, pending: 0, applied: 0, dismissed: 0, exception: 0 },
+    ...overrides
+  }
+}
+
+/** One downstream chapter marked stale by pending impacts. */
+export function makeStaleChapterView(
+  overrides: Partial<StaleChapterView> = {}
+): StaleChapterView {
+  return {
+    chapterId: 'chapter-2',
+    order: 2,
+    title: '第二章',
+    staleSince: TIMESTAMP,
+    pendingImpacts: 1,
+    maxSeverity: 'high',
+    ...overrides
+  }
+}
+
+/** Empty project-level consistency overview. */
+export function makeConsistencyOverview(
+  overrides: Partial<ConsistencyOverview> = {}
+): ConsistencyOverview {
+  return {
+    ledgerVersion: 0,
+    staleChapters: [],
+    changeSets: [],
+    impactItems: [],
+    ...overrides
+  }
+}
+
+/** Empty impact preview for a draft revision. */
+export function makeImpactPreview(overrides: Partial<ImpactPreview> = {}): ImpactPreview {
+  return {
+    chapterId: 'chapter-1',
+    revisionId: 'rev-2',
+    summary: '未影响下游章节',
+    items: [],
+    ...overrides
+  }
+}
+
+/** One active chapter fact with a schema-valid shape. */
+export function makeChapterFactView(
+  overrides: Partial<ChapterFactView> = {}
+): ChapterFactView {
+  return {
+    id: 'fact-1',
+    subjectId: 'entity-1',
+    subjectName: '林昼',
+    predicate: 'has_ability',
+    objectId: null,
+    objectName: null,
+    value: '灵视',
+    truthStatus: 'true',
+    narrativeMode: 'reality',
+    validFromTick: null,
+    validToTick: null,
+    timePrecision: 'unknown',
+    quote: null,
+    createdAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+/** One persisted fact override. */
+export function makeFactOverrideView(
+  overrides: Partial<FactOverrideView> = {}
+): FactOverrideView {
+  return {
+    id: 'override-1',
+    chapterId: 'chapter-1',
+    revisionId: null,
+    targetFactId: 'fact-1',
+    matchKey: 'entity-1|has_ability||灵视',
+    action: 'suppress',
+    payload: null,
+    scope: 'chapter',
+    reason: '重复事实',
+    status: 'active',
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+/** Empty chapter facts view; override facts/overrides/entities per test. */
+export function makeChapterFactsView(
+  overrides: Partial<ChapterFactsView> = {}
+): ChapterFactsView {
+  return {
+    chapterId: 'chapter-1',
+    canonRevisionId: null,
+    editable: false,
+    facts: [],
+    overrides: [],
+    entities: [],
+    ...overrides
+  }
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -456,10 +605,28 @@ export interface MockChaptersOverrides {
   analyze?: UiApi['chapters']['analyze']
   review?: UiApi['chapters']['review']
   runReview?: UiApi['chapters']['runReview']
+  startRevision?: UiApi['chapters']['startRevision']
+  previewImpact?: UiApi['chapters']['previewImpact']
+  facts?: UiApi['chapters']['facts']
+}
+
+export interface MockFactsOverrides {
+  correct?: UiApi['facts']['correct']
+}
+
+export interface MockConsistencyOverrides {
+  overview?: UiApi['consistency']['overview']
+}
+
+export interface MockImpactsOverrides {
+  generateRepair?: UiApi['impacts']['generateRepair']
+  resolve?: UiApi['impacts']['resolve']
 }
 
 export interface MockReviewsOverrides {
   dismiss?: UiApi['reviews']['dismiss']
+  exception?: UiApi['reviews']['exception']
+  revokeException?: UiApi['reviews']['revokeException']
 }
 
 export interface MockCandidatesOverrides {
@@ -474,6 +641,9 @@ export interface MockApiOverrides {
   ai?: MockAiOverrides
   blueprint?: MockBlueprintOverrides
   chapters?: MockChaptersOverrides
+  facts?: MockFactsOverrides
+  consistency?: MockConsistencyOverrides
+  impacts?: MockImpactsOverrides
   reviews?: MockReviewsOverrides
   candidates?: MockCandidatesOverrides
   jobs?: MockJobsOverrides
@@ -489,6 +659,9 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const ai = overrides.ai ?? {}
   const blueprint = overrides.blueprint ?? {}
   const chapters = overrides.chapters ?? {}
+  const facts = overrides.facts ?? {}
+  const consistency = overrides.consistency ?? {}
+  const impacts = overrides.impacts ?? {}
   const reviews = overrides.reviews ?? {}
   const candidates = overrides.candidates ?? {}
   const jobs = overrides.jobs ?? {}
@@ -563,11 +736,54 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     analysis: chapters.analysis ?? (async () => makeChapterAnalysisView()),
     analyze: chapters.analyze ?? (async () => makeJob({ id: 'job-analysis', type: 'extraction' })),
     review: chapters.review ?? (async () => makeChapterReviewView()),
-    runReview: chapters.runReview ?? (async () => makeJob({ id: 'job-review', type: 'review' }))
+    runReview: chapters.runReview ?? (async () => makeJob({ id: 'job-review', type: 'review' })),
+    startRevision:
+      chapters.startRevision ??
+      (async (input) =>
+        makeChapterView({
+          chapter: makeChapterDetail({
+            id: input.chapterId,
+            status: 'drafting',
+            canonRevisionId: 'rev-1'
+          }),
+          revision: makeChapterRevision({
+            id: 'rev-2',
+            chapterId: input.chapterId,
+            revisionNo: 2,
+            parentRevisionId: 'rev-1',
+            rootRevisionId: 'rev-1'
+          })
+        })),
+    previewImpact:
+      chapters.previewImpact ??
+      (async (input) =>
+        makeImpactPreview({ chapterId: input.chapterId, revisionId: input.revisionId })),
+    facts:
+      chapters.facts ??
+      (async (input) => makeChapterFactsView({ chapterId: input.chapterId }))
+  }
+
+  const factsApi: UiApi['facts'] = {
+    correct:
+      facts.correct ??
+      (async (input) => makeChapterFactsView({ chapterId: input.chapterId }))
+  }
+
+  const consistencyApi: UiApi['consistency'] = {
+    overview: consistency.overview ?? (async () => makeConsistencyOverview())
+  }
+
+  const impactsApi: UiApi['impacts'] = {
+    generateRepair:
+      impacts.generateRepair ??
+      (async () => makeJob({ id: 'job-repair', type: 'impact' })),
+    resolve: impacts.resolve ?? (async () => makeConsistencyOverview())
   }
 
   const reviewsApi: UiApi['reviews'] = {
-    dismiss: reviews.dismiss ?? (async () => makeChapterReviewView())
+    dismiss: reviews.dismiss ?? (async () => makeChapterReviewView()),
+    exception: reviews.exception ?? (async () => makeChapterReviewView()),
+    revokeException: reviews.revokeException ?? (async () => makeChapterReviewView())
   }
 
   const candidatesApi: UiApi['candidates'] = {
@@ -587,6 +803,9 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     ai: aiApi,
     blueprint: blueprintApi,
     chapters: chaptersApi,
+    facts: factsApi,
+    consistency: consistencyApi,
+    impacts: impactsApi,
     reviews: reviewsApi,
     candidates: candidatesApi,
     jobs: jobsApi

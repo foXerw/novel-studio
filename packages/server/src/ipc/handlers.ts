@@ -8,9 +8,14 @@ import {
   BlueprintViewSchema,
   ChapterAnalysisViewSchema,
   ChapterContextPreviewSchema,
+  ChapterFactsViewSchema,
   ChapterListItemSchema,
   ChapterReviewViewSchema,
   ChapterViewSchema,
+  ConsistencyExceptionScopeSchema,
+  ConsistencyOverviewSchema,
+  FactCorrectionRequestSchema,
+  ImpactPreviewSchema,
   IpcChannels,
   JobRecordSchema,
   ProjectCreateInputSchema,
@@ -22,9 +27,12 @@ import {
   type BlueprintView,
   type ChapterAnalysisView,
   type ChapterContextPreview,
+  type ChapterFactsView,
   type ChapterListItem,
   type ChapterReviewView,
   type ChapterView,
+  type ConsistencyOverview,
+  type ImpactPreview,
   type IpcChannel,
   type IpcResult,
   type JobRecord,
@@ -40,15 +48,19 @@ import { ChapterRepository } from '../repositories/chapterRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
 import { FactOverrideRepository } from '../repositories/factOverrideRepository'
+import { ImpactRepository } from '../repositories/impactRepository'
 import { BlueprintJobService } from '../services/blueprintJobService'
 import { ChapterAnalysisJobService } from '../services/chapterAnalysisJobService'
 import { ChapterAnalysisService } from '../services/chapterAnalysisService'
 import { ChapterContextService } from '../services/chapterContext'
+import { ChapterFactsService } from '../services/chapterFactsService'
 import { ChapterJobService } from '../services/chapterJobService'
 import { ChapterReviewJobService } from '../services/chapterReviewJobService'
 import { ChapterReviewService } from '../services/chapterReviewService'
 import { ChapterService } from '../services/chapterService'
 import { ExtractionService } from '../services/extractionService'
+import { ImpactRepairJobService } from '../services/impactRepairJobService'
+import { ImpactService } from '../services/impactService'
 
 /** Structural faces of the services so tests can supply fakes. */
 export interface ProjectRegistryLike {
@@ -165,6 +177,27 @@ const ChapterReviewInput = z.object({ chapterId: z.string().min(1) }).strict()
 const ChapterRunReviewInput = z
   .object({ chapterId: z.string().min(1), revisionId: z.string().min(1).optional() })
   .strict()
+const ChapterPreviewImpactInput = z
+  .object({ chapterId: z.string().min(1), revisionId: z.string().min(1) })
+  .strict()
+const ImpactItemIdInput = z.object({ impactItemId: z.string().min(1) }).strict()
+// R16: deliberately no trim/min so the service's empty-reason error surfaces.
+const ResolveImpactInput = z
+  .object({
+    impactItemId: z.string().min(1),
+    action: z.enum(['dismiss', 'exception']),
+    reason: z.string().max(1000)
+  })
+  .strict()
+// R16: deliberately no trim/min so the service's empty-reason error surfaces.
+const ReviewExceptionInput = z
+  .object({
+    issueId: z.string().min(1),
+    reason: z.string().max(1000),
+    scope: ConsistencyExceptionScopeSchema
+  })
+  .strict()
+const ExceptionIdInput = z.object({ exceptionId: z.string().min(1) }).strict()
 // R16: deliberately no trim/min so the service's empty-reason error surfaces.
 const DismissReviewInput = z
   .object({ issueId: z.string().min(1), reason: z.string().max(1000) })
@@ -194,6 +227,9 @@ const ChapterContextPreviewOutput: z.ZodType<ChapterContextPreview> =
 const NullableChapterAnalysisOutput: z.ZodType<ChapterAnalysisView | null> =
   ChapterAnalysisViewSchema.nullable()
 const ChapterReviewViewOutput: z.ZodType<ChapterReviewView> = ChapterReviewViewSchema
+const ChapterFactsViewOutput: z.ZodType<ChapterFactsView> = ChapterFactsViewSchema
+const ImpactPreviewOutput: z.ZodType<ImpactPreview> = ImpactPreviewSchema
+const ConsistencyOverviewOutput: z.ZodType<ConsistencyOverview> = ConsistencyOverviewSchema
 const NullableJobSchema: z.ZodType<JobRecord | null> = JobRecordSchema.nullable()
 const VoidOutput = z.void()
 
@@ -265,12 +301,17 @@ interface ProjectRuntime {
   projectId: string
   repo: BlueprintRepository
   consistency: ConsistencyRepository
+  impact: ImpactRepository
+  factOverrides: FactOverrideRepository
   jobs: JobRunner
   blueprintJobs: BlueprintJobService
   chapterService: ChapterService
   chapterJobs: ChapterJobService
   analysis: ChapterAnalysisService
   analysisJobs: ChapterAnalysisJobService
+  chapterFacts: ChapterFactsService
+  impactService: ImpactService
+  impactJobs: ImpactRepairJobService
   review: ChapterReviewService
   reviewJobs: ChapterReviewJobService
 }
@@ -300,7 +341,11 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     const repo = new BlueprintRepository(active.db)
     const chapters = new ChapterRepository(active.db)
     const consistency = new ConsistencyRepository(active.db)
+    const impact = new ImpactRepository(active.db)
     const factOverrides = new FactOverrideRepository(active.db)
+    // Backfill rule-derived dependency edges for existing projects before any
+    // service reads them; revision commits and fact corrections keep them fresh.
+    impact.rebuildRuleDependencies()
     // R17: a runtime is only built when no live job exists in this process, so
     // a persisted `running` analysis belongs to a previous process. Fail it
     // instead of leaving Canon commit permanently blocked.
@@ -312,10 +357,11 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       usage: deps.usage,
       resolveAi: () => deps.aiSettings.resolve()
     })
+    const chapterContext = new ChapterContextService({ blueprint: repo, chapters, consistency })
     const chapterService = new ChapterService({
       chapters,
       consistency,
-      context: new ChapterContextService({ blueprint: repo, chapters, consistency })
+      context: chapterContext
     })
     const analysis = new ChapterAnalysisService({
       chapters,
@@ -340,6 +386,18 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       usage: deps.usage,
       resolveAi: () => deps.aiSettings.resolve()
     })
+    const chapterFacts = new ChapterFactsService({ chapters, overrides: factOverrides })
+    const impactService = new ImpactService({ chapters, impact })
+    const impactJobs = new ImpactRepairJobService({
+      projectId: active.summary.id,
+      impact,
+      chapters,
+      context: chapterContext,
+      analysis,
+      jobs,
+      usage: deps.usage,
+      resolveAi: () => deps.aiSettings.resolve()
+    })
     const review = new ChapterReviewService({
       projectId: active.summary.id,
       chapters,
@@ -359,12 +417,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       projectId: active.summary.id,
       repo,
       consistency,
+      impact,
+      factOverrides,
       jobs,
       blueprintJobs,
       chapterService,
       chapterJobs,
       analysis,
       analysisJobs,
+      chapterFacts,
+      impactService,
+      impactJobs,
       review,
       reviewJobs
     }
@@ -566,10 +629,63 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => getRuntime().reviewJobs.startReview(input)
     ),
 
+    [IpcChannels.chaptersStartRevision]: handle(
+      ChapterIdInput,
+      ChapterViewOutput,
+      (input) => getRuntime().chapterService.startRevision(input.chapterId)
+    ),
+
+    [IpcChannels.chaptersPreviewImpact]: handle(
+      ChapterPreviewImpactInput,
+      ImpactPreviewOutput,
+      (input) => getRuntime().impactService.previewImpact(input.chapterId, input.revisionId)
+    ),
+
+    [IpcChannels.chaptersFacts]: handle(
+      ChapterReviewInput,
+      ChapterFactsViewOutput,
+      (input) => getRuntime().chapterFacts.getFacts(input.chapterId)
+    ),
+
+    [IpcChannels.factsCorrect]: handle(
+      FactCorrectionRequestSchema,
+      ChapterFactsViewOutput,
+      (input) => getRuntime().chapterFacts.correct(input)
+    ),
+
+    [IpcChannels.consistencyOverview]: handle(VoidInput, ConsistencyOverviewOutput, () =>
+      getRuntime().impactService.getOverview()
+    ),
+
+    [IpcChannels.impactsGenerateRepair]: handle(
+      ImpactItemIdInput,
+      JobRecordSchema,
+      (input) => getRuntime().impactJobs.startRepair(input.impactItemId)
+    ),
+
+    [IpcChannels.impactsResolve]: handle(
+      ResolveImpactInput,
+      ConsistencyOverviewOutput,
+      (input) =>
+        getRuntime().impactService.resolveImpact(input.impactItemId, input.action, input.reason)
+    ),
+
     [IpcChannels.reviewsDismiss]: handle(
       DismissReviewInput,
       ChapterReviewViewOutput,
       (input) => getRuntime().review.dismissIssue(input.issueId, input.reason)
+    ),
+
+    [IpcChannels.reviewsException]: handle(
+      ReviewExceptionInput,
+      ChapterReviewViewOutput,
+      (input) => getRuntime().review.addException(input.issueId, input.reason, input.scope)
+    ),
+
+    [IpcChannels.reviewsRevokeException]: handle(
+      ExceptionIdInput,
+      ChapterReviewViewOutput,
+      (input) => getRuntime().review.revokeException(input.exceptionId)
     ),
 
     [IpcChannels.candidatesAccept]: handle(

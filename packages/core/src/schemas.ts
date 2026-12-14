@@ -909,7 +909,8 @@ export const ImpactPreviewSchema: z.ZodType<ImpactPreview> = z
 export const ChapterFactViewSchema: z.ZodType<ChapterFactView> = z
   .object({
     id: ExtractionIdSchema,
-    subjectId: ExtractionIdSchema,
+    // Empty means a world-level fact (subject_id NULL in storage).
+    subjectId: z.string(),
     subjectName: z.string().min(1),
     predicate: FactPredicateSchema,
     objectId: ExtractionIdSchema.nullable(),

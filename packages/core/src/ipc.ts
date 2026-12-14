@@ -6,7 +6,7 @@
  * runtime channel map and the contract type from drifting apart.
  */
 
-import type { AnchorHardness } from './enums'
+import type { AnchorHardness, ConsistencyExceptionScope } from './enums'
 import type {
   AiConnectionTestResult,
   AiSettingsInput,
@@ -17,9 +17,13 @@ import type {
   BlueprintView,
   ChapterAnalysisView,
   ChapterContextPreview,
+  ChapterFactsView,
   ChapterListItem,
   ChapterReviewView,
   ChapterView,
+  ConsistencyOverview,
+  FactCorrectionRequest,
+  ImpactPreview,
   JobRecord,
   ProjectCreateInput,
   ProjectSummary
@@ -65,7 +69,16 @@ export const IpcChannels = {
   chaptersAnalyze: 'chapters:analyze',
   chaptersReview: 'chapters:review',
   chaptersRunReview: 'chapters:runReview',
+  chaptersStartRevision: 'chapters:startRevision',
+  chaptersPreviewImpact: 'chapters:previewImpact',
+  chaptersFacts: 'chapters:facts',
+  factsCorrect: 'facts:correct',
+  consistencyOverview: 'consistency:overview',
+  impactsGenerateRepair: 'impacts:generateRepair',
+  impactsResolve: 'impacts:resolve',
   reviewsDismiss: 'reviews:dismiss',
+  reviewsException: 'reviews:exception',
+  reviewsRevokeException: 'reviews:revokeException',
   candidatesAccept: 'candidates:accept',
   candidatesReject: 'candidates:reject',
   jobsGet: 'jobs:get',
@@ -130,7 +143,25 @@ export type IpcContract = {
     { chapterId: string; revisionId?: string },
     JobRecord
   >
+  [IpcChannels.chaptersStartRevision]: IpcMethod<{ chapterId: string }, ChapterView>
+  [IpcChannels.chaptersPreviewImpact]: IpcMethod<
+    { chapterId: string; revisionId: string },
+    ImpactPreview
+  >
+  [IpcChannels.chaptersFacts]: IpcMethod<{ chapterId: string }, ChapterFactsView>
+  [IpcChannels.factsCorrect]: IpcMethod<FactCorrectionRequest, ChapterFactsView>
+  [IpcChannels.consistencyOverview]: IpcMethod<void, ConsistencyOverview>
+  [IpcChannels.impactsGenerateRepair]: IpcMethod<{ impactItemId: string }, JobRecord>
+  [IpcChannels.impactsResolve]: IpcMethod<
+    { impactItemId: string; action: 'dismiss' | 'exception'; reason: string },
+    ConsistencyOverview
+  >
   [IpcChannels.reviewsDismiss]: IpcMethod<{ issueId: string; reason: string }, ChapterReviewView>
+  [IpcChannels.reviewsException]: IpcMethod<
+    { issueId: string; reason: string; scope: ConsistencyExceptionScope },
+    ChapterReviewView
+  >
+  [IpcChannels.reviewsRevokeException]: IpcMethod<{ exceptionId: string }, ChapterReviewView>
   [IpcChannels.candidatesAccept]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.candidatesReject]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>

@@ -74,9 +74,32 @@ export interface UiApi {
     analyze(input: IpcInput<'chapters:analyze'>): Promise<IpcOutput<'chapters:analyze'>>
     review(input: IpcInput<'chapters:review'>): Promise<IpcOutput<'chapters:review'>>
     runReview(input: IpcInput<'chapters:runReview'>): Promise<IpcOutput<'chapters:runReview'>>
+    startRevision(
+      input: IpcInput<'chapters:startRevision'>
+    ): Promise<IpcOutput<'chapters:startRevision'>>
+    previewImpact(
+      input: IpcInput<'chapters:previewImpact'>
+    ): Promise<IpcOutput<'chapters:previewImpact'>>
+    facts(input: IpcInput<'chapters:facts'>): Promise<IpcOutput<'chapters:facts'>>
+  }
+  facts: {
+    correct(input: IpcInput<'facts:correct'>): Promise<IpcOutput<'facts:correct'>>
+  }
+  consistency: {
+    overview(): Promise<IpcOutput<'consistency:overview'>>
+  }
+  impacts: {
+    generateRepair(
+      input: IpcInput<'impacts:generateRepair'>
+    ): Promise<IpcOutput<'impacts:generateRepair'>>
+    resolve(input: IpcInput<'impacts:resolve'>): Promise<IpcOutput<'impacts:resolve'>>
   }
   reviews: {
     dismiss(input: IpcInput<'reviews:dismiss'>): Promise<IpcOutput<'reviews:dismiss'>>
+    exception(input: IpcInput<'reviews:exception'>): Promise<IpcOutput<'reviews:exception'>>
+    revokeException(
+      input: IpcInput<'reviews:revokeException'>
+    ): Promise<IpcOutput<'reviews:revokeException'>>
   }
   candidates: {
     accept(input: IpcInput<'candidates:accept'>): Promise<IpcOutput<'candidates:accept'>>
@@ -143,10 +166,25 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       analysis: (input) => call('chapters:analysis', input),
       analyze: (input) => call('chapters:analyze', input),
       review: (input) => call('chapters:review', input),
-      runReview: (input) => call('chapters:runReview', input)
+      runReview: (input) => call('chapters:runReview', input),
+      startRevision: (input) => call('chapters:startRevision', input),
+      previewImpact: (input) => call('chapters:previewImpact', input),
+      facts: (input) => call('chapters:facts', input)
+    },
+    facts: {
+      correct: (input) => call('facts:correct', input)
+    },
+    consistency: {
+      overview: () => call('consistency:overview', undefined)
+    },
+    impacts: {
+      generateRepair: (input) => call('impacts:generateRepair', input),
+      resolve: (input) => call('impacts:resolve', input)
     },
     reviews: {
-      dismiss: (input) => call('reviews:dismiss', input)
+      dismiss: (input) => call('reviews:dismiss', input),
+      exception: (input) => call('reviews:exception', input),
+      revokeException: (input) => call('reviews:revokeException', input)
     },
     candidates: {
       accept: (input) => call('candidates:accept', input),

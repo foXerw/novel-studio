@@ -1224,6 +1224,15 @@ describe('ChapterFactViewSchema', () => {
     expect(ChapterFactViewSchema.parse(validChapterFactView)).toEqual(validChapterFactView)
   })
 
+  it('accepts a world fact with an empty subjectId', () => {
+    const worldFact = {
+      ...validChapterFactView,
+      subjectId: '',
+      subjectName: '世界'
+    }
+    expect(ChapterFactViewSchema.parse(worldFact)).toEqual(worldFact)
+  })
+
   it('rejects invalid predicate, truth, narrative mode, precision, and unknown fields', () => {
     expect(
       ChapterFactViewSchema.safeParse({ ...validChapterFactView, predicate: 'teleports' }).success

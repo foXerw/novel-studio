@@ -11,7 +11,17 @@ import {
   type AiSettingsView,
   type BlueprintDraft,
   type ChapterContextPreview,
+  type ChapterFactsView,
   type ChapterReviewView,
+  type ChapterTime,
+  type ChapterView,
+  type ConsistencyOverview,
+  type ExtractedFact,
+  type ExtractionCandidate,
+  type FactPredicate,
+  type ImpactItemView,
+  type ImpactPreview,
+  type IpcChannel,
   type JobRecord,
   type L1IssuePayload,
   type ProjectCreateInput,
@@ -33,6 +43,8 @@ import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { JobRepository } from '../jobs/jobRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
+import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { ImpactRepository } from '../repositories/impactRepository'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
 import {
   createIpcHandlers,
@@ -611,6 +623,229 @@ async function waitForJob(
   throw new Error(`等待任务状态超时：${status}`)
 }
 
+const TEST_CHAPTER_TIME: ChapterTime = { label: '雨夜', startTick: 10, endTick: 12 }
+
+function insertTestEntity(
+  sqlite: SqliteDatabase,
+  seed: { id: string; name: string; type?: string }
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<[string, string, string, string, string]>(
+      `INSERT INTO entities (id, type, name, aliases_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, '[]', 'active', ?, ?)`
+    )
+    .run(seed.id, seed.type ?? 'character', seed.name, now, now)
+}
+
+function makeFactCandidate(
+  subjectId: string,
+  predicate: FactPredicate,
+  overrides: Partial<Omit<ExtractedFact, 'subjectId' | 'predicate'>> = {}
+): ExtractionCandidate {
+  return {
+    kind: 'fact',
+    data: {
+      subjectId,
+      predicate,
+      objectId: null,
+      value: null,
+      validFromTick: null,
+      validToTick: null,
+      timePrecision: 'unknown',
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '雨落在城墙上',
+      confidence: 0.92,
+      ...overrides
+    }
+  }
+}
+
+/** Marks a draft revision analysis-ready with real extracted candidates. */
+function markRevisionReady(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string,
+  candidates: readonly ExtractionCandidate[] = [],
+  chapterTime: ChapterTime = TEST_CHAPTER_TIME
+): void {
+  const consistency = new ConsistencyRepository(sqlite)
+  const revision = sqlite
+    .prepare<[string], { content_text: string }>(
+      'SELECT content_text FROM chapter_revisions WHERE id = ?'
+    )
+    .get(revisionId)
+  if (revision === undefined) {
+    throw new Error('测试版本不存在')
+  }
+  consistency.setAnalysisStatus(chapterId, revisionId, 'running')
+  const runId = consistency.startExtractionRun({
+    chapterId,
+    revisionId,
+    model: 'analysis-model',
+    promptVersionId: 'chapter.extract.v1'
+  })
+  consistency.completeAnalysis({
+    runId,
+    chapterId,
+    revisionId,
+    expectedContent: revision.content_text,
+    candidates: [...candidates],
+    issues: [],
+    stats: {
+      chapterTime,
+      total: candidates.length,
+      pending: candidates.length,
+      accepted: 0,
+      rejected: 0
+    }
+  })
+}
+
+/** Creates a draft, marks it ready, and commits it to Canon. */
+function commitChapterWithFacts(
+  fixture: HandlerFixture,
+  chapterId: string,
+  candidates: readonly ExtractionCandidate[] = [],
+  content: string = '雨落在城墙上，钟声的结尾。'
+): string {
+  const chapters = new ChapterRepository(fixture.activeDb)
+  const draft = chapters.createDraft(
+    chapterId,
+    { content, summary: `摘要-${chapterId}` },
+    DRAFT_META
+  )
+  const revisionId = draft.revision!.id
+  markRevisionReady(fixture.activeDb, chapterId, revisionId, candidates)
+  chapters.commit(chapterId, revisionId)
+  return revisionId
+}
+
+interface FactRowSeed {
+  id: string
+  subjectId?: string | null
+  predicate: FactPredicate
+  objectId?: string | null
+  value?: string | null
+  assertedInChapterId: string
+  sourceRevisionId?: string | null
+  sourceQuote?: string | null
+  status?: 'active' | 'superseded' | 'retconned'
+}
+
+/** Inserts one fact row directly (used for world facts with subject_id NULL). */
+function insertFactRow(sqlite: SqliteDatabase, seed: FactRowSeed): void {
+  const now = nowIso()
+  const valueJson =
+    seed.value === undefined || seed.value === null ? null : JSON.stringify(seed.value)
+  sqlite
+    .prepare<
+      [
+        string,
+        string | null,
+        string,
+        string | null,
+        string | null,
+        string,
+        string,
+        string | null,
+        string | null,
+        string,
+        string,
+        string
+      ]
+    >(
+      `INSERT INTO facts (
+         id, subject_id, predicate, object_id, value_json, valid_from_tick,
+         valid_to_tick, time_precision, revealed_in_chapter_id, revealed_in_order,
+         asserted_in_chapter_id, source_revision_id, source_quote, narrative_mode,
+         truth_status, confidence, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'unknown', ?, 1, ?, ?, ?, 'reality', 'true', 1, ?, ?, ?)`
+    )
+    .run(
+      seed.id,
+      seed.subjectId ?? null,
+      seed.predicate,
+      seed.objectId ?? null,
+      valueJson,
+      seed.assertedInChapterId,
+      seed.assertedInChapterId,
+      seed.sourceRevisionId ?? null,
+      seed.sourceQuote ?? null,
+      seed.status ?? 'active',
+      now,
+      now
+    )
+}
+
+/**
+ * Seeds two (or more) canon chapters where chapter one owns `has_ability 灵视`
+ * and every later chapter uses it, producing rule dependency edges.
+ */
+function seedDependencyChapters(
+  fixture: HandlerFixture,
+  chapterIds: readonly string[] = ['ch1', 'ch2']
+): { heroId: string; chapters: ChapterRepository; revisionIds: string[] } {
+  for (const chapterId of chapterIds) {
+    fixture.seedChapter(chapterId)
+  }
+  const heroId = 'entity-hero'
+  insertTestEntity(fixture.activeDb, { id: heroId, name: '林昼' })
+  const chapters = new ChapterRepository(fixture.activeDb)
+  const revisionIds = chapterIds.map((chapterId, index) => {
+    const candidate =
+      index === 0
+        ? makeFactCandidate(heroId, 'has_ability', {
+            value: '灵视',
+            quote: '雨落在城墙上'
+          })
+        : makeFactCandidate(heroId, 'uses_ability', {
+            value: '灵视',
+            quote: '钟声的结尾'
+          })
+    return commitChapterWithFacts(fixture, chapterId, [candidate], `第${index + 1}章正文。`)
+  })
+  return { heroId, chapters, revisionIds }
+}
+
+/** Revises chapter one to drop the ability and returns pending downstream items. */
+function createPendingImpactItems(fixture: HandlerFixture): {
+  heroId: string
+  chapters: ChapterRepository
+  revisionId: string
+  items: ImpactItemView[]
+} {
+  const { heroId, chapters } = seedDependencyChapters(fixture, ['ch1', 'ch2', 'ch3'])
+  const started = chapters.startRevision('ch1')
+  const revisionId = started.revision!.id
+  markRevisionReady(fixture.activeDb, 'ch1', revisionId, [])
+  chapters.commit('ch1', revisionId)
+  const items = new ImpactRepository(fixture.activeDb)
+    .getOverview()
+    .impactItems.filter((item) => item.status === 'pending')
+  if (items.length < 2) {
+    throw new Error('测试夹具缺少待处理影响项')
+  }
+  return { heroId, chapters, revisionId, items }
+}
+
+/** Dumps every application table for no-write assertions. */
+function snapshotDatabase(sqlite: SqliteDatabase): Record<string, unknown[]> {
+  const tables = sqlite
+    .prepare<[], { name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    )
+    .all()
+  const result: Record<string, unknown[]> = {}
+  for (const table of tables) {
+    result[table.name] = sqlite
+      .prepare<[], Record<string, unknown>>(`SELECT * FROM "${table.name}"`)
+      .all()
+  }
+  return result
+}
+
 describe('createIpcHandlers', () => {
   let fixture: HandlerFixture
 
@@ -627,9 +862,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 35 contracted channels', () => {
+  it('registers exactly the 44 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(35)
+    expect(channels).toHaveLength(44)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1789,5 +2024,675 @@ describe('createIpcHandlers', () => {
         .prepare<[string], { status: string }>('SELECT status FROM fact_candidates WHERE id = ?')
         .get(candidateId)
     ).toEqual({ status: 'pending' })
+  })
+
+  it('validates M5 revision, impact, facts, and exception inputs', async () => {
+    const expectInvalid = async (
+      channel: IpcChannel,
+      payloads: readonly unknown[]
+    ): Promise<void> => {
+      for (const payload of payloads) {
+        expect(await fixture.handlers[channel](payload)).toEqual(INVALID_INPUT)
+      }
+    }
+
+    await expectInvalid(IpcChannels.chaptersStartRevision, [
+      {},
+      null,
+      { chapterId: '' },
+      { chapterId: 'c1', extra: true }
+    ])
+    await expectInvalid(IpcChannels.chaptersPreviewImpact, [
+      { chapterId: 'c1' },
+      { chapterId: 'c1', revisionId: '' },
+      { chapterId: '', revisionId: 'r1' },
+      { chapterId: 'c1', revisionId: 'r1', extra: true }
+    ])
+    await expectInvalid(IpcChannels.chaptersFacts, [
+      {},
+      { chapterId: '' },
+      { chapterId: 'c1', extra: true }
+    ])
+    await expectInvalid(IpcChannels.factsCorrect, [
+      {},
+      { chapterId: 'c1', action: 'suppress', factId: 'f1', reason: 'x'.repeat(1001) },
+      { chapterId: 'c1', action: 'suppress', factId: 'f1', patch: { value: 'x' }, reason: 'ok' },
+      { chapterId: 'c1', action: 'suppress', reason: 'ok' },
+      {
+        chapterId: 'c1',
+        action: 'assert',
+        assertion: { subjectId: 'e1', predicate: 'status' },
+        factId: 'f1',
+        reason: 'ok'
+      },
+      { chapterId: 'c1', action: 'delete', reason: 'ok' },
+      { chapterId: 'c1', action: 'suppress', factId: 'f1', reason: 'ok', extra: true },
+      { chapterId: '', action: 'suppress', factId: 'f1', reason: 'ok' }
+    ])
+    await expectInvalid(IpcChannels.consistencyOverview, [{}, { extra: true }, null, 'overview'])
+    await expectInvalid(IpcChannels.impactsGenerateRepair, [
+      {},
+      { impactItemId: '' },
+      { impactItemId: 'i1', extra: true }
+    ])
+    await expectInvalid(IpcChannels.impactsResolve, [
+      {},
+      { impactItemId: '', action: 'dismiss', reason: 'ok' },
+      { impactItemId: 'i1', action: 'apply', reason: 'ok' },
+      { impactItemId: 'i1', action: 'dismiss', reason: 'x'.repeat(1001) },
+      { impactItemId: 'i1', action: 'dismiss' },
+      { impactItemId: 'i1', action: 'dismiss', reason: 'ok', extra: true }
+    ])
+    await expectInvalid(IpcChannels.reviewsException, [
+      {},
+      { issueId: 'i1', reason: 'ok', scope: 'galaxy' },
+      { issueId: 'i1', reason: 'x'.repeat(1001), scope: 'chapter' },
+      { issueId: '', reason: 'ok', scope: 'chapter' },
+      { reason: 'ok', scope: 'chapter' },
+      { issueId: 'i1', scope: 'chapter' },
+      { issueId: 'i1', reason: 'ok', scope: 'chapter', extra: true }
+    ])
+    await expectInvalid(IpcChannels.reviewsRevokeException, [
+      {},
+      { exceptionId: '' },
+      { exceptionId: 'ex-1', extra: true }
+    ])
+  })
+
+  it('starts a revision from a canon chapter and rejects non-canon chapters', async () => {
+    fixture.seedChapter('c1')
+    fixture.seedChapter('c2')
+    const canonRevisionId = commitChapterWithFacts(fixture, 'c1', [], '定稿正文。')
+
+    const result = await fixture.handlers[IpcChannels.chaptersStartRevision]({
+      chapterId: 'c1'
+    })
+    if (!result.ok) {
+      throw new Error(`expected startRevision to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const view = result.data as ChapterView
+    expect(view.chapter).toMatchObject({
+      id: 'c1',
+      status: 'drafting',
+      canonRevisionId
+    })
+    expect(view.revision).toMatchObject({
+      status: 'draft',
+      content: '定稿正文。',
+      parentRevisionId: canonRevisionId,
+      rootRevisionId: canonRevisionId,
+      revisionNo: 2
+    })
+    expect(view.revision?.id).not.toBe(canonRevisionId)
+
+    expect(
+      await fixture.handlers[IpcChannels.chaptersStartRevision]({ chapterId: 'c2' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只有已定稿章节可以修订' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.chaptersStartRevision]({ chapterId: 'missing' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '章节不存在' }
+    })
+  })
+
+  it('backfills rule edges on runtime build and previews impact without writes', async () => {
+    const { chapters } = seedDependencyChapters(fixture, ['ch1', 'ch2'])
+    fixture.activeDb
+      .prepare("DELETE FROM fact_dependencies WHERE source = 'rule'")
+      .run()
+
+    const overview = await fixture.handlers[IpcChannels.consistencyOverview](undefined)
+    expect(overview.ok).toBe(true)
+    expect(
+      fixture.activeDb
+        .prepare<[], { count: number }>(
+          "SELECT COUNT(*) AS count FROM fact_dependencies WHERE source = 'rule'"
+        )
+        .get()?.count
+    ).toBe(1)
+
+    const started = chapters.startRevision('ch1')
+    const revisionId = started.revision!.id
+    markRevisionReady(fixture.activeDb, 'ch1', revisionId, [])
+    const before = snapshotDatabase(fixture.activeDb)
+
+    const result = await fixture.handlers[IpcChannels.chaptersPreviewImpact]({
+      chapterId: 'ch1',
+      revisionId
+    })
+    if (!result.ok) {
+      throw new Error(`expected preview to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const preview = result.data as ImpactPreview
+    expect(preview).toMatchObject({
+      chapterId: 'ch1',
+      revisionId,
+      summary: '第1章修订：移除 1 条、变更 0 条、新增 0 条事实，影响 1 个下游章节'
+    })
+    expect(preview.items).toEqual([
+      expect.objectContaining({
+        targetChapterId: 'ch2',
+        targetChapterTitle: '第2章 测试',
+        targetChapterOrder: 2,
+        severity: 'blocker'
+      })
+    ])
+    expect(snapshotDatabase(fixture.activeDb)).toEqual(before)
+  })
+
+  it('returns editable canon facts including world facts', async () => {
+    fixture.seedChapter('c1')
+    fixture.seedChapter('c2')
+    const heroId = 'entity-hero'
+    insertTestEntity(fixture.activeDb, { id: heroId, name: '林昼' })
+    const revisionId = commitChapterWithFacts(
+      fixture,
+      'c1',
+      [makeFactCandidate(heroId, 'has_ability', { value: '灵视', quote: '林昼觉醒灵视。' })],
+      '林昼觉醒灵视。'
+    )
+    insertFactRow(fixture.activeDb, {
+      id: 'fact-world',
+      subjectId: null,
+      predicate: 'status',
+      value: '大雾',
+      assertedInChapterId: 'c1',
+      sourceRevisionId: revisionId,
+      sourceQuote: '大雾笼罩城门。'
+    })
+
+    const result = await fixture.handlers[IpcChannels.chaptersFacts]({ chapterId: 'c1' })
+    if (!result.ok) {
+      throw new Error(`expected facts to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const view = result.data as ChapterFactsView
+    expect(view).toMatchObject({
+      chapterId: 'c1',
+      canonRevisionId: revisionId,
+      editable: true
+    })
+    expect(view.facts).toContainEqual(
+      expect.objectContaining({
+        id: 'fact-world',
+        subjectId: '',
+        subjectName: '世界',
+        predicate: 'status',
+        value: '大雾',
+        quote: '大雾笼罩城门。'
+      })
+    )
+    expect(view.facts).toContainEqual(
+      expect.objectContaining({
+        subjectId: heroId,
+        subjectName: '林昼',
+        predicate: 'has_ability',
+        value: '灵视'
+      })
+    )
+    expect(view.entities).toContainEqual({ id: heroId, name: '林昼', type: 'character' })
+
+    const draft = await fixture.handlers[IpcChannels.chaptersFacts]({ chapterId: 'c2' })
+    expect(draft).toMatchObject({
+      ok: true,
+      data: { chapterId: 'c2', canonRevisionId: null, editable: false }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.chaptersFacts]({ chapterId: 'missing' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '章节不存在' }
+    })
+  })
+
+  it('applies suppress, replace, and assert corrections through IPC', async () => {
+    fixture.seedChapter('c1')
+    const heroId = 'entity-hero'
+    insertTestEntity(fixture.activeDb, { id: heroId, name: '林昼' })
+    commitChapterWithFacts(
+      fixture,
+      'c1',
+      [makeFactCandidate(heroId, 'has_ability', { value: '灵视', quote: '林昼觉醒灵视。' })],
+      '林昼觉醒灵视。'
+    )
+    const factId = fixture.activeDb
+      .prepare<[], { id: string }>(
+        "SELECT id FROM facts WHERE asserted_in_chapter_id = 'c1' AND predicate = 'has_ability' AND status = 'active'"
+      )
+      .get()?.id
+    if (factId === undefined) {
+      throw new Error('测试夹具缺少事实')
+    }
+
+    const replaced = await fixture.handlers[IpcChannels.factsCorrect]({
+      chapterId: 'c1',
+      action: 'replace',
+      factId,
+      patch: { value: '预知' },
+      reason: '统一名称'
+    })
+    if (!replaced.ok) {
+      throw new Error(`expected replace to succeed: ${JSON.stringify(replaced.error)}`)
+    }
+    const replacedView = replaced.data as ChapterFactsView
+    const replacedFact = replacedView.facts.find((fact) => fact.predicate === 'has_ability')
+    expect(replacedFact).toMatchObject({ value: '预知' })
+    expect(replacedFact?.id).not.toBe(factId)
+    expect(replacedView.overrides[0]).toMatchObject({
+      action: 'replace',
+      reason: '统一名称',
+      targetFactId: factId,
+      payload: { value: '预知' },
+      status: 'active'
+    })
+
+    const suppressed = await fixture.handlers[IpcChannels.factsCorrect]({
+      chapterId: 'c1',
+      action: 'suppress',
+      factId: replacedFact!.id,
+      reason: '重复事实'
+    })
+    if (!suppressed.ok) {
+      throw new Error(`expected suppress to succeed: ${JSON.stringify(suppressed.error)}`)
+    }
+    const suppressedView = suppressed.data as ChapterFactsView
+    expect(suppressedView.facts.some((fact) => fact.predicate === 'has_ability')).toBe(false)
+    expect(suppressedView.overrides[0]).toMatchObject({
+      action: 'suppress',
+      reason: '重复事实',
+      targetFactId: replacedFact!.id,
+      payload: null
+    })
+
+    const asserted = await fixture.handlers[IpcChannels.factsCorrect]({
+      chapterId: 'c1',
+      action: 'assert',
+      assertion: { subjectId: heroId, predicate: 'status', value: '警觉' },
+      reason: '补充状态'
+    })
+    if (!asserted.ok) {
+      throw new Error(`expected assert to succeed: ${JSON.stringify(asserted.error)}`)
+    }
+    const assertedView = asserted.data as ChapterFactsView
+    expect(assertedView.facts).toContainEqual(
+      expect.objectContaining({
+        subjectId: heroId,
+        subjectName: '林昼',
+        predicate: 'status',
+        value: '警觉'
+      })
+    )
+    expect(assertedView.overrides[0]).toMatchObject({
+      action: 'assert',
+      reason: '补充状态',
+      status: 'active'
+    })
+  })
+
+  it('surfaces fact correction domain errors through IPC', async () => {
+    fixture.seedChapter('c1')
+    fixture.seedChapter('c2')
+    commitChapterWithFacts(fixture, 'c1', [], '定稿正文。')
+
+    expect(
+      await fixture.handlers[IpcChannels.factsCorrect]({
+        chapterId: 'c1',
+        action: 'suppress',
+        factId: 'missing',
+        reason: '   '
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '修正理由不能为空' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.factsCorrect]({
+        chapterId: 'c2',
+        action: 'suppress',
+        factId: 'missing',
+        reason: '测试'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只有已定稿章节可以纠正事实' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.factsCorrect]({
+        chapterId: 'c1',
+        action: 'suppress',
+        factId: 'missing',
+        reason: '测试'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '事实不存在' }
+    })
+  })
+
+  it('returns an empty consistency overview for a fresh project', async () => {
+    expect(await fixture.handlers[IpcChannels.consistencyOverview](undefined)).toEqual({
+      ok: true,
+      data: { ledgerVersion: 0, staleChapters: [], changeSets: [], impactItems: [] }
+    })
+  })
+
+  it('resolves pending impact items as dismissed or exceptions and returns the overview', async () => {
+    const { items } = createPendingImpactItems(fixture)
+    const overviewResult = await fixture.handlers[IpcChannels.consistencyOverview](undefined)
+    if (!overviewResult.ok) {
+      throw new Error(`expected overview to succeed: ${JSON.stringify(overviewResult.error)}`)
+    }
+    const overview = overviewResult.data as ConsistencyOverview
+    expect(overview.ledgerVersion).toBeGreaterThan(0)
+    expect(overview.impactItems).toHaveLength(items.length)
+    expect(overview.changeSets).toContainEqual(
+      expect.objectContaining({ scope: 'chapter', targetId: 'ch1', status: 'ready' })
+    )
+    expect(overview.staleChapters.map((chapter) => chapter.chapterId).sort()).toEqual([
+      'ch2',
+      'ch3'
+    ])
+    expect(
+      overview.staleChapters.find((chapter) => chapter.chapterId === 'ch2')
+    ).toMatchObject({ pendingImpacts: 1, maxSeverity: 'blocker' })
+
+    const ch2Item = overview.impactItems.find((item) => item.targetChapterId === 'ch2')
+    const ch3Item = overview.impactItems.find((item) => item.targetChapterId === 'ch3')
+    if (ch2Item === undefined || ch3Item === undefined) {
+      throw new Error('测试夹具缺少下游影响项')
+    }
+
+    expect(
+      await fixture.handlers[IpcChannels.impactsResolve]({
+        impactItemId: ch2Item.id,
+        action: 'dismiss',
+        reason: '   '
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '处理理由不能为空' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.impactsResolve]({
+        impactItemId: 'missing',
+        action: 'dismiss',
+        reason: '误报'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '影响项不存在' }
+    })
+
+    const dismissed = await fixture.handlers[IpcChannels.impactsResolve]({
+      impactItemId: ch2Item.id,
+      action: 'dismiss',
+      reason: '  误报，可忽略  '
+    })
+    if (!dismissed.ok) {
+      throw new Error(`expected dismiss to succeed: ${JSON.stringify(dismissed.error)}`)
+    }
+    const dismissedOverview = dismissed.data as ConsistencyOverview
+    expect(dismissedOverview.impactItems.find((item) => item.id === ch2Item.id)).toMatchObject({
+      status: 'dismissed',
+      resolutionReason: '误报，可忽略'
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.impactsResolve]({
+        impactItemId: ch2Item.id,
+        action: 'exception',
+        reason: '再次处理'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能处理待处理的影响项' }
+    })
+
+    const excepted = await fixture.handlers[IpcChannels.impactsResolve]({
+      impactItemId: ch3Item.id,
+      action: 'exception',
+      reason: '作者例外'
+    })
+    if (!excepted.ok) {
+      throw new Error(`expected exception to succeed: ${JSON.stringify(excepted.error)}`)
+    }
+    const exceptedOverview = excepted.data as ConsistencyOverview
+    expect(exceptedOverview.impactItems.find((item) => item.id === ch3Item.id)).toMatchObject({
+      status: 'exception',
+      resolutionReason: '作者例外'
+    })
+  })
+
+  it('generates a repair job that branches a draft without resolving the item', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue(
+      { content: '修复正文。', summary: '修复摘要。' },
+      { inputTokens: 10, outputTokens: 5 }
+    )
+    provider.enqueue(
+      {
+        facts: [],
+        events: [],
+        knowledge: [],
+        foreshadows: [],
+        chapterTime: { label: null, startTick: null, endTick: null }
+      },
+      { inputTokens: 8, outputTokens: 4 }
+    )
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+
+    const { chapters } = seedDependencyChapters(fixture, ['ch1', 'ch2'])
+    const ch2CanonRevisionId = chapters.get('ch2').chapter.canonRevisionId
+    const startedRevision = chapters.startRevision('ch1')
+    const revisionId = startedRevision.revision!.id
+    markRevisionReady(fixture.activeDb, 'ch1', revisionId, [])
+    chapters.commit('ch1', revisionId)
+    const pendingItem = new ImpactRepository(fixture.activeDb)
+      .getOverview()
+      .impactItems.find((item) => item.targetChapterId === 'ch2' && item.status === 'pending')
+    if (pendingItem === undefined) {
+      throw new Error('测试夹具缺少待处理影响项')
+    }
+
+    const result = await fixture.handlers[IpcChannels.impactsGenerateRepair]({
+      impactItemId: pendingItem.id
+    })
+    if (!result.ok) {
+      throw new Error(`expected repair job to start: ${JSON.stringify(result.error)}`)
+    }
+    const job = result.data as JobRecord
+    expect(job).toMatchObject({ type: 'impact', status: 'queued' })
+    expect(rawJobTarget(fixture.activeDb, job.id)).toEqual({
+      target_type: 'chapter',
+      target_id: 'ch2'
+    })
+
+    const done = await waitForJob(fixture.jobRepo, job.id, 'done', 5000)
+    const output = JSON.parse(done.outputJson ?? 'null') as {
+      chapterId: string
+      revisionId: string
+      impactItemId: string
+    }
+    expect(output).toMatchObject({ chapterId: 'ch2', impactItemId: pendingItem.id })
+    expect(typeof output.revisionId).toBe('string')
+
+    const chapterResult = await fixture.handlers[IpcChannels.chaptersGet]({
+      chapterId: 'ch2'
+    })
+    if (!chapterResult.ok) {
+      throw new Error(`expected chapter to load: ${JSON.stringify(chapterResult.error)}`)
+    }
+    const chapterView = chapterResult.data as ChapterView
+    expect(chapterView.chapter).toMatchObject({
+      id: 'ch2',
+      status: 'drafting',
+      canonRevisionId: ch2CanonRevisionId
+    })
+    expect(chapterView.revision).toMatchObject({
+      id: output.revisionId,
+      status: 'draft',
+      analysisStatus: 'ready',
+      content: '修复正文。'
+    })
+    expect(
+      new ImpactRepository(fixture.activeDb)
+        .getOverview()
+        .impactItems.find((item) => item.id === pendingItem.id)?.status
+    ).toBe('pending')
+    expect(fixture.usage.list()).toContainEqual(
+      expect.objectContaining({
+        projectId: fixture.project.id,
+        feature: 'impact',
+        providerId: 'stub-provider',
+        inputTokens: 10
+      })
+    )
+    expect(fixture.usage.list()).toContainEqual(
+      expect.objectContaining({
+        projectId: fixture.project.id,
+        feature: 'extraction',
+        providerId: 'stub-provider',
+        inputTokens: 8
+      })
+    )
+
+    expect(
+      await fixture.handlers[IpcChannels.impactsGenerateRepair]({ impactItemId: 'missing' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '影响项不存在' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.impactsGenerateRepair]({
+        impactItemId: pendingItem.id
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '目标章节已有草稿，请直接处理该草稿' }
+    })
+  })
+
+  it('adds and revokes L0 exceptions and gates Canon commit on open blockers', async () => {
+    fixture.seedChapter('c1')
+    const chapters = new ChapterRepository(fixture.activeDb)
+    const draft = chapters.createDraft(
+      'c1',
+      { content: '待定稿正文。', summary: '待定稿摘要。' },
+      DRAFT_META
+    )
+    const revisionId = draft.revision!.id
+    markAnalysisReady(fixture.activeDb, 'c1', revisionId)
+    const { issueId } = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'c1',
+      revisionId,
+      layer: 'L0',
+      severity: 'blocker',
+      title: '硬冲突'
+    })
+    const l1 = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'c1',
+      revisionId,
+      layer: 'L1',
+      severity: 'medium',
+      title: '节奏偏慢'
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.chaptersCommit]({ chapterId: 'c1', revisionId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '本章存在未解决的硬冲突' }
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsException]({
+        issueId,
+        reason: '   ',
+        scope: 'chapter'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '例外理由不能为空' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.reviewsException]({
+        issueId: l1.issueId,
+        reason: '理由',
+        scope: 'chapter'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只有阻断定稿的 L0 硬冲突可以标为例外' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.reviewsException]({
+        issueId: 'missing',
+        reason: '理由',
+        scope: 'chapter'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '问题不存在' }
+    })
+
+    const added = await fixture.handlers[IpcChannels.reviewsException]({
+      issueId,
+      reason: '  作者确认冲突可接受  ',
+      scope: 'chapter'
+    })
+    if (!added.ok) {
+      throw new Error(`expected exception to succeed: ${JSON.stringify(added.error)}`)
+    }
+    const exceptionIssue = (added.data as ChapterReviewView).issues.find(
+      (issue) => issue.id === issueId
+    )
+    expect(exceptionIssue).toMatchObject({
+      status: 'exception',
+      resolutionReason: '作者确认冲突可接受',
+      exceptionScope: 'chapter'
+    })
+    const exceptionId = exceptionIssue?.exceptionId
+    if (typeof exceptionId !== 'string') {
+      throw new Error('预期返回例外 id')
+    }
+
+    const committed = await fixture.handlers[IpcChannels.chaptersCommit]({
+      chapterId: 'c1',
+      revisionId
+    })
+    expect(committed).toMatchObject({
+      ok: true,
+      data: { chapter: { status: 'canon' }, revision: { id: revisionId, status: 'canon' } }
+    })
+
+    const revoked = await fixture.handlers[IpcChannels.reviewsRevokeException]({
+      exceptionId
+    })
+    if (!revoked.ok) {
+      throw new Error(`expected revoke to succeed: ${JSON.stringify(revoked.error)}`)
+    }
+    expect(
+      (revoked.data as ChapterReviewView).issues.find((issue) => issue.id === issueId)
+    ).toMatchObject({
+      status: 'open',
+      resolutionReason: null,
+      exceptionId: null,
+      exceptionScope: null
+    })
+    expect(
+      await fixture.handlers[IpcChannels.reviewsRevokeException]({ exceptionId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '例外已撤销' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.reviewsRevokeException]({ exceptionId: 'missing' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '例外不存在' }
+    })
   })
 })
