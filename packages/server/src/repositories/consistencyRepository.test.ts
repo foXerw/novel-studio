@@ -667,7 +667,7 @@ describe('ConsistencyRepository.getAnalysis', () => {
     }
   })
 
-  it('prefers a newer revision draft over the canon revision and falls back to canon', () => {
+  it('reads the canon revision of a committed chapter instead of a newer draft', () => {
     const fixture = createFixture()
     try {
       insertChapter(fixture.sqlite, 'chapter-1', 1)
@@ -683,13 +683,70 @@ describe('ConsistencyRepository.getAnalysis', () => {
         .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'stale' WHERE id = ?")
         .run('revision-draft')
 
+      const analysis = fixture.repo.getAnalysis('chapter-1')
+      expect(analysis?.revisionId).toBe('revision-canon')
+      expect(analysis?.status).toBe('ready')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('follows a newer revision draft while the chapter is drafting', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-canon', 'chapter-1', 1, 'canon')
+      insertRevision(fixture.sqlite, 'revision-draft', 'chapter-1', 2, 'draft')
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE chapters SET status = 'drafting', canon_revision_id = ? WHERE id = 'chapter-1'"
+        )
+        .run('revision-canon')
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'ready' WHERE id = ?")
+        .run('revision-canon')
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'stale' WHERE id = ?")
+        .run('revision-draft')
+
       expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({
         revisionId: 'revision-draft',
         status: 'stale'
       })
+    } finally {
+      dispose(fixture)
+    }
+  })
 
-      // Without a revision draft, the committed canon revision stays current.
-      fixture.sqlite.prepare<[string]>('DELETE FROM chapter_revisions WHERE id = ?').run('revision-draft')
+  it('ignores leftover drafts at or below the canon revision while drafting', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-leftover', 'chapter-1', 1, 'draft')
+      insertRevision(fixture.sqlite, 'revision-canon', 'chapter-1', 2, 'canon')
+      insertRevision(fixture.sqlite, 'revision-active', 'chapter-1', 3, 'draft')
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE chapters SET status = 'drafting', canon_revision_id = ? WHERE id = 'chapter-1'"
+        )
+        .run('revision-canon')
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'ready' WHERE id = ?")
+        .run('revision-canon')
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'stale' WHERE id = ?")
+        .run('revision-active')
+
+      expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({
+        revisionId: 'revision-active',
+        status: 'stale'
+      })
+
+      // With no draft newer than canon, resolution falls back to the canon
+      // revision rather than picking the older leftover draft.
+      fixture.sqlite
+        .prepare<[string]>('DELETE FROM chapter_revisions WHERE id = ?')
+        .run('revision-active')
       expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({
         revisionId: 'revision-canon',
         status: 'ready'
@@ -1951,6 +2008,45 @@ describe('ConsistencyRepository candidate views and resolution', () => {
         promptVersionId: null
       })
       fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+      completeRun(fixture, runId)
+      const candidateId = fixture.sqlite
+        .prepare<[], { id: string }>('SELECT id FROM fact_candidates')
+        .get()!.id
+
+      const error = captureAppError(() => fixture.repo.acceptCandidate(candidateId))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('只能处理当前草稿版本的候选')
+      expect(
+        fixture.sqlite
+          .prepare<[], { status: string }>('SELECT status FROM fact_candidates')
+          .get()
+      ).toEqual({ status: 'pending' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects resolving candidates from leftover drafts at or below the canon revision', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-leftover', 'chapter-1', 1, 'draft')
+      insertRevision(fixture.sqlite, 'revision-canon', 'chapter-1', 2, 'canon')
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE chapters SET status = 'drafting', canon_revision_id = ? WHERE id = 'chapter-1'"
+        )
+        .run('revision-canon')
+      const runId = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-leftover',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-leftover', [
         factCandidate('entity-hero')
       ])
       completeRun(fixture, runId)

@@ -460,6 +460,42 @@ function createCanonFixture(): CanonFixture {
   }
 }
 
+interface CanonWithLeftoverFixture extends CanonFixture {
+  leftoverRevisionId: string
+}
+
+/**
+ * Canon fixture with a historical draft revision older than the canon revision
+ * (the state left by committing the newer of multiple drafts).
+ */
+function createCanonWithLeftoverDraftFixture(): CanonWithLeftoverFixture {
+  const fixture = createMaterializedFixture()
+  const chapterId = fixture.chapters.list()[0]!.id
+  const leftover = fixture.chapters.createDraft(
+    chapterId,
+    { content: '废弃旧草稿正文。', summary: '废弃旧草稿摘要。' },
+    draftMeta
+  )
+  const canonContent = '雨落在城墙上，钟声的结尾。'
+  const canonSummary = '第一章定稿摘要。'
+  const draft = fixture.chapters.createDraft(
+    chapterId,
+    { content: canonContent, summary: canonSummary },
+    draftMeta
+  )
+  makeAnalysisReady(fixture.sqlite, chapterId, draft.revision!.id)
+  const committed = fixture.chapters.commit(chapterId, draft.revision!.id)
+  return {
+    ...fixture,
+    chapterId,
+    canonRevisionId: committed.revision!.id,
+    summaryId: committed.chapter.summaryId!,
+    canonContent,
+    canonSummary,
+    leftoverRevisionId: leftover.revision!.id
+  }
+}
+
 function captureAppError(action: () => unknown): AppError {
   try {
     action()
@@ -1087,6 +1123,58 @@ describe('ChapterRepository.startRevision', () => {
     }
   })
 
+  it('starts a revision over an older leftover draft revision', () => {
+    const fixture = createCanonWithLeftoverDraftFixture()
+    try {
+      const view = fixture.chapters.startRevision(fixture.chapterId)
+      const newRevisionId = view.revision!.id
+      expect(view.revision).toMatchObject({
+        revisionNo: 3,
+        parentRevisionId: fixture.canonRevisionId,
+        rootRevisionId: fixture.leftoverRevisionId,
+        content: fixture.canonContent,
+        source: 'human',
+        status: 'draft'
+      })
+      expect(view.chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.canonRevisionId,
+        wordCount: countCharacters(fixture.canonContent)
+      })
+      expect(view.summary).toBe(fixture.canonSummary)
+
+      // The older leftover draft stays untouched and is ignored; the new draft
+      // newer than the canon revision is current.
+      const revisions = readChapterRevisionRows(fixture.sqlite, fixture.chapterId)
+      expect(revisions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: fixture.leftoverRevisionId,
+            status: 'draft',
+            revision_no: 1
+          }),
+          expect.objectContaining({
+            id: fixture.canonRevisionId,
+            status: 'canon',
+            revision_no: 2
+          }),
+          expect.objectContaining({
+            id: newRevisionId,
+            status: 'draft',
+            revision_no: 3
+          })
+        ])
+      )
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      expect(consistency.getAnalysis(fixture.chapterId)).toMatchObject({
+        revisionId: newRevisionId,
+        status: 'none'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('rejects a canon chapter without an active summary without writing', () => {
     const fixture = createCanonFixture()
     try {
@@ -1324,6 +1412,39 @@ describe('ChapterRepository.beginRevision', () => {
     }
   })
 
+  it('starts a revision with caller content over an older leftover draft revision', () => {
+    const fixture = createCanonWithLeftoverDraftFixture()
+    try {
+      const view = fixture.chapters.beginRevision(
+        fixture.chapterId,
+        { content: '修复后的正文。', summary: '修复后的摘要。' },
+        {
+          model: 'repair-model',
+          promptVersionId: 'chapter.repair.v1',
+          source: 'ai',
+          contextJson: null
+        }
+      )
+      expect(view.revision).toMatchObject({
+        revisionNo: 3,
+        parentRevisionId: fixture.canonRevisionId,
+        rootRevisionId: fixture.leftoverRevisionId,
+        content: '修复后的正文。',
+        source: 'ai',
+        model: 'repair-model',
+        promptVersionId: 'chapter.repair.v1',
+        status: 'draft'
+      })
+      expect(view.chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.canonRevisionId
+      })
+      expect(view.summary).toBe('修复后的摘要。')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('rejects when the active summary is missing', () => {
     const fixture = createCanonFixture()
     try {
@@ -1346,6 +1467,127 @@ describe('ChapterRepository.beginRevision', () => {
       expect(error.message).toBe('缺少本章摘要')
       expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(revisionsBefore)
       expect(countTableRows(fixture.sqlite, 'summaries')).toBe(summariesBefore)
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository current revision resolution', () => {
+  it('keeps the committed canon revision current after multiple drafts before commit', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapterId = fixture.chapters.list()[0]!.id
+      const context = new ChapterContextService({
+        blueprint: fixture.blueprint,
+        chapters: fixture.chapters,
+        consistency: new ConsistencyRepository(fixture.sqlite)
+      })
+      const firstPreview = context.preview(chapterId, '废弃草稿')
+      const first = fixture.chapters.createDraft(
+        chapterId,
+        { content: '废弃草稿正文。', summary: '废弃草稿摘要。' },
+        { ...draftMeta, contextJson: JSON.stringify(firstPreview) }
+      )
+      const canonPreview = context.preview(chapterId, '定稿版本')
+      const second = fixture.chapters.createDraft(
+        chapterId,
+        { content: '定稿正文。', summary: '定稿摘要。' },
+        { ...draftMeta, contextJson: JSON.stringify(canonPreview) }
+      )
+      makeAnalysisReady(fixture.sqlite, chapterId, second.revision!.id)
+      fixture.chapters.commit(chapterId, second.revision!.id)
+
+      // The older draft row survives at status='draft' but is ignored.
+      const revisions = readChapterRevisionRows(fixture.sqlite, chapterId)
+      expect(revisions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: first.revision!.id, status: 'draft', revision_no: 1 }),
+          expect.objectContaining({ id: second.revision!.id, status: 'canon', revision_no: 2 })
+        ])
+      )
+
+      const view = fixture.chapters.get(chapterId)
+      expect(view.revision).toMatchObject({
+        id: second.revision!.id,
+        status: 'canon',
+        content: '定稿正文。'
+      })
+      expect(view.summary).toBe('定稿摘要。')
+      expect(fixture.chapters.getContext(chapterId)).toEqual(canonPreview)
+      expect(fixture.chapters.getContext(chapterId, first.revision!.id)).toEqual(firstPreview)
+
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      expect(consistency.getAnalysis(chapterId)).toMatchObject({
+        revisionId: second.revision!.id,
+        status: 'ready'
+      })
+      const stale = captureAppError(() =>
+        consistency.listCandidates(chapterId, first.revision!.id)
+      )
+      expect(stale.code).toBe('INVALID_INPUT')
+      expect(stale.message).toBe('只能查看当前版本的候选')
+      expect(consistency.listCandidates(chapterId, second.revision!.id)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('resolves candidates on a started revision and commits with consistent pointers', () => {
+    const fixture = createCanonFixture()
+    try {
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      const revisionId = started.revision!.id
+      const ids = candidateEntityIds(fixture)
+      const candidate: ExtractionCandidate = {
+        kind: 'fact',
+        data: {
+          subjectId: ids.hero,
+          predicate: 'has_ability',
+          objectId: null,
+          value: '听见影子说话',
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '雨落在城墙上',
+          confidence: 0.5
+        }
+      }
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, revisionId, {
+        candidates: [candidate]
+      })
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      expect(consistency.getAnalysis(fixture.chapterId)).toMatchObject({
+        revisionId,
+        status: 'ready'
+      })
+      const [listed] = consistency.listCandidates(fixture.chapterId)
+      expect(listed).toBeDefined()
+      expect(listed).toMatchObject({ kind: 'fact', status: 'pending' })
+
+      const accepted = consistency.acceptCandidate(listed!.id)
+      expect(accepted.status).toBe('accepted')
+
+      const committed = fixture.chapters.commit(fixture.chapterId, revisionId)
+      expect(committed.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revisionId
+      })
+      expect(committed.revision).toMatchObject({
+        id: revisionId,
+        status: 'canon'
+      })
+      expect(committed.summary).toBe(fixture.canonSummary)
+      expect(fixture.chapters.get(fixture.chapterId).revision?.id).toBe(revisionId)
+      expect(consistency.getAnalysis(fixture.chapterId)).toMatchObject({
+        revisionId,
+        status: 'ready'
+      })
+      expect(consistency.listCandidates(fixture.chapterId).map((item) => item.id)).toEqual([
+        listed!.id
+      ])
     } finally {
       dispose(fixture)
     }
@@ -1670,7 +1912,7 @@ describe('ChapterRepository.getContext', () => {
     }
   })
 
-  it('prefers a newer revision draft over the canon revision and reads explicit revisions', () => {
+  it('defaults to the canon revision once committed, not a newer staged draft', () => {
     const fixture = createMaterializedFixture()
     try {
       const chapterId = fixture.chapters.list()[0]!.id
@@ -1693,8 +1935,8 @@ describe('ChapterRepository.getContext', () => {
         )
         .run(stagedRevisionId, chapterId, 8, JSON.stringify(stagedPreview), nowIso())
 
-      // The revision draft is current; explicit ids still read either row.
-      expect(fixture.chapters.getContext(chapterId)).toEqual(stagedPreview)
+      // Canon status wins over the newer draft; explicit ids still read either row.
+      expect(fixture.chapters.getContext(chapterId)).toEqual(canonPreview)
       expect(fixture.chapters.getContext(chapterId, draft.revision!.id)).toEqual(canonPreview)
       expect(fixture.chapters.getContext(chapterId, stagedRevisionId)).toEqual(stagedPreview)
     } finally {

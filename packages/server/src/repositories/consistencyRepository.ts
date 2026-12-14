@@ -8,6 +8,7 @@ import {
   type CandidateStatus,
   type CandidateView,
   type ChapterAnalysisView,
+  type ChapterStatus,
   type ChapterTime,
   type ExtractedEvent,
   type ExtractedFact,
@@ -22,7 +23,7 @@ import {
   type ReviewIssueView,
   type ReviewRunView
 } from '@novel-studio/core'
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { alias } from 'drizzle-orm/sqlite-core'
 import {
@@ -432,16 +433,17 @@ export class ConsistencyRepository {
   }
 
   /**
-   * Returns the analysis panel view for a chapter's current revision (the
-   * newest revision draft when one exists, otherwise the canon revision), or
-   * `null` before any revision exists. Candidate counts cover the latest
-   * completed extraction run for that revision (the current working set; older
-   * runs are history); issues are the open L0 findings; chapter time comes from
-   * the latest extraction run's stats.
+   * Returns the analysis panel view for a chapter's current revision (R14):
+   * canon for a canon chapter, otherwise the latest draft revision newer than
+   * the canon revision, falling back to the canon revision; `null` before any
+   * revision exists. Candidate counts cover the latest completed extraction run
+   * for that revision (the current working set; older runs are history); issues
+   * are the open L0 findings; chapter time comes from the latest extraction
+   * run's stats.
    */
   getAnalysis(chapterId: string): ChapterAnalysisView | null {
     const chapter = this.db
-      .select({ canonRevisionId: chapters.canonRevisionId })
+      .select({ status: chapters.status, canonRevisionId: chapters.canonRevisionId })
       .from(chapters)
       .where(eq(chapters.id, chapterId))
       .get()
@@ -449,7 +451,7 @@ export class ConsistencyRepository {
       return null
     }
 
-    const revision = this.currentRevision(chapterId, chapter.canonRevisionId)
+    const revision = this.currentRevision(chapterId, chapter.status, chapter.canonRevisionId)
     if (revision === undefined) {
       return null
     }
@@ -990,14 +992,15 @@ export class ConsistencyRepository {
   /**
    * Candidates of the latest completed extraction run for the chapter's current
    * revision, newest first. Older runs are decision history and are not listed;
-   * a revision without a completed run yields `[]`. The current revision is the
-   * newest revision draft when one exists, otherwise the canon revision; a
-   * supplied `revisionId` must match it. Resolution itself is draft-only and
-   * enforced by `acceptCandidate`/`rejectCandidate`.
+   * a revision without a completed run yields `[]`. The current revision is
+   * canon for a canon chapter, otherwise the latest draft revision newer than
+   * the canon revision (falling back to the canon revision); a supplied
+   * `revisionId` must match it. Resolution itself is draft-only and enforced by
+   * `acceptCandidate`/`rejectCandidate`.
    */
   listCandidates(chapterId: string, revisionId?: string): CandidateView[] {
     const chapter = this.db
-      .select({ canonRevisionId: chapters.canonRevisionId })
+      .select({ status: chapters.status, canonRevisionId: chapters.canonRevisionId })
       .from(chapters)
       .where(eq(chapters.id, chapterId))
       .get()
@@ -1005,7 +1008,7 @@ export class ConsistencyRepository {
       throw new AppError('NOT_FOUND', '章节不存在')
     }
 
-    const current = this.currentRevision(chapterId, chapter.canonRevisionId)
+    const current = this.currentRevision(chapterId, chapter.status, chapter.canonRevisionId)
     if (revisionId !== undefined && (current === undefined || current.id !== revisionId)) {
       const requested = this.db
         .select({ chapterId: chapterRevisions.chapterId })
@@ -1099,7 +1102,7 @@ export class ConsistencyRepository {
       }
 
       const chapter = tx
-        .select({ status: chapters.status })
+        .select({ status: chapters.status, canonRevisionId: chapters.canonRevisionId })
         .from(chapters)
         .where(eq(chapters.id, row.chapterId))
         .get()
@@ -1124,15 +1127,32 @@ export class ConsistencyRepository {
 
       // Re-analysis creates a new draft revision; candidates from an older
       // draft must not be resolved because commit only applies the current one.
+      // Under R14 a revision branch must be newer than the canon revision, so
+      // leftover drafts at or below the canon revision number are ignored.
+      const canonRevision =
+        chapter.canonRevisionId === null
+          ? undefined
+          : tx
+              .select({ revisionNo: chapterRevisions.revisionNo })
+              .from(chapterRevisions)
+              .where(
+                and(
+                  eq(chapterRevisions.id, chapter.canonRevisionId),
+                  eq(chapterRevisions.chapterId, row.chapterId)
+                )
+              )
+              .get()
+      const draftConditions = [
+        eq(chapterRevisions.chapterId, row.chapterId),
+        eq(chapterRevisions.status, 'draft')
+      ]
+      if (canonRevision !== undefined) {
+        draftConditions.push(gt(chapterRevisions.revisionNo, canonRevision.revisionNo))
+      }
       const currentDraft = tx
         .select({ id: chapterRevisions.id })
         .from(chapterRevisions)
-        .where(
-          and(
-            eq(chapterRevisions.chapterId, row.chapterId),
-            eq(chapterRevisions.status, 'draft')
-          )
-        )
+        .where(and(...draftConditions))
         .orderBy(desc(chapterRevisions.revisionNo))
         .limit(1)
         .get()
@@ -1501,37 +1521,53 @@ export class ConsistencyRepository {
   }
 
   /**
-   * Current revision: the newest revision draft when one exists (so a revising
-   * canon chapter exposes its draft), otherwise the canon revision by id.
+   * Current revision (R14): a canon chapter exposes its canon revision. A
+   * drafting/planned chapter exposes the latest draft revision newer than the
+   * canon revision, falling back to the canon revision; leftover drafts at or
+   * below the canon revision number are ignored. Without a canon revision the
+   * latest draft revision is current.
    */
   private currentRevision(
     chapterId: string,
+    chapterStatus: ChapterStatus,
     canonRevisionId: string | null
   ): { id: string; analysisStatus: AnalysisStatus } | undefined {
+    const canonRevision =
+      canonRevisionId === null
+        ? undefined
+        : this.db
+            .select({
+              id: chapterRevisions.id,
+              revisionNo: chapterRevisions.revisionNo,
+              analysisStatus: chapterRevisions.analysisStatus
+            })
+            .from(chapterRevisions)
+            .where(
+              and(
+                eq(chapterRevisions.id, canonRevisionId),
+                eq(chapterRevisions.chapterId, chapterId)
+              )
+            )
+            .get()
+
+    if (chapterStatus === 'canon' && canonRevisionId !== null) {
+      return canonRevision
+    }
+
+    const conditions = [
+      eq(chapterRevisions.chapterId, chapterId),
+      eq(chapterRevisions.status, 'draft')
+    ]
+    if (canonRevision !== undefined) {
+      conditions.push(gt(chapterRevisions.revisionNo, canonRevision.revisionNo))
+    }
     const draft = this.db
       .select({ id: chapterRevisions.id, analysisStatus: chapterRevisions.analysisStatus })
       .from(chapterRevisions)
-      .where(
-        and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'draft'))
-      )
+      .where(and(...conditions))
       .orderBy(desc(chapterRevisions.revisionNo))
       .limit(1)
       .get()
-    if (draft !== undefined) {
-      return draft
-    }
-    if (canonRevisionId !== null) {
-      return this.db
-        .select({ id: chapterRevisions.id, analysisStatus: chapterRevisions.analysisStatus })
-        .from(chapterRevisions)
-        .where(
-          and(
-            eq(chapterRevisions.id, canonRevisionId),
-            eq(chapterRevisions.chapterId, chapterId)
-          )
-        )
-        .get()
-    }
-    return undefined
+    return draft ?? canonRevision
   }
 }
