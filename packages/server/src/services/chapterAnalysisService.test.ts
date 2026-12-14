@@ -6,7 +6,9 @@ import {
   newId,
   nowIso,
   type BlueprintDraft,
-  type ChapterExtraction
+  type ChapterExtraction,
+  type FactOverrideAction,
+  type FactOverridePayload
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import { EXTRACTION_PROMPT_VERSION_ID } from '../ai/prompts'
@@ -17,8 +19,10 @@ import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { FactOverrideRepository } from '../repositories/factOverrideRepository'
 import { ChapterAnalysisService } from './chapterAnalysisService'
 import { ExtractionService } from './extractionService'
+import { factSemanticKey } from './impactAnalysis'
 
 const CHAPTER_CONTENT = '雨夜，林昼在钟楼下听见影说话。他握紧青铜钥匙。'
 
@@ -239,6 +243,7 @@ interface AnalysisFixture {
   ids: EntityIds
   chapters: ChapterRepository
   consistency: ConsistencyRepository
+  factOverrides: FactOverrideRepository
   analysis: ChapterAnalysisService
 }
 
@@ -288,11 +293,13 @@ function createFixture(): AnalysisFixture {
     draftMeta
   )
   const consistency = new ConsistencyRepository(sqlite)
+  const factOverrides = new FactOverrideRepository(sqlite)
   const analysis = new ChapterAnalysisService({
     chapters,
     consistency,
     extraction: new ExtractionService({ blueprints }),
-    blueprints
+    blueprints,
+    factOverrides
   })
 
   return {
@@ -304,6 +311,7 @@ function createFixture(): AnalysisFixture {
     ids,
     chapters,
     consistency,
+    factOverrides,
     analysis
   }
 }
@@ -338,6 +346,35 @@ function insertionOrderedRunIds(fixture: AnalysisFixture): string[] {
     .prepare<[], { id: string }>('SELECT id FROM extraction_runs ORDER BY rowid')
     .all()
     .map((row) => row.id)
+}
+
+interface OverrideSeed {
+  chapterId?: string
+  action: FactOverrideAction
+  matchKey: string
+  payload: FactOverridePayload | null
+  reason: string
+}
+
+function insertFactOverride(fixture: AnalysisFixture, seed: OverrideSeed): void {
+  const now = nowIso()
+  fixture.sqlite
+    .prepare<[string, string, string, string, string | null, string, string, string]>(
+      `INSERT INTO fact_overrides
+         (id, chapter_id, revision_id, target_fact_id, match_key, action, payload_json,
+          scope, reason, status, created_by, created_at, updated_at)
+       VALUES (?, ?, NULL, NULL, ?, ?, ?, 'chapter', ?, 'active', 'user', ?, ?)`
+    )
+    .run(
+      newId(),
+      seed.chapterId ?? fixture.chapterId,
+      seed.matchKey,
+      seed.action,
+      seed.payload === null ? null : (JSON.stringify(seed.payload) ?? null),
+      seed.reason,
+      now,
+      now
+    )
 }
 
 /**
@@ -824,6 +861,409 @@ describe('ChapterAnalysisService.analyze', () => {
           })
         ])
       )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('suppresses matching fact candidates before L0 and persistence', async () => {
+    const fixture = createFixture()
+    try {
+      const extraction = makeExtraction(fixture.ids)
+      extraction.facts = [
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: 10,
+          validToTick: 10,
+          timePrecision: 'exact',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '林昼在钟楼下听见影说话',
+          confidence: 0.92
+        }
+      ]
+      extraction.chapterTime = { label: '雨夜', startTick: 10, endTick: 10 }
+      insertFactOverride(fixture, {
+        action: 'suppress',
+        matchKey: factSemanticKey({
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视'
+        }),
+        payload: null,
+        reason: '正文未使用能力'
+      })
+      const provider = new FakeAiProvider()
+      provider.enqueue(extraction)
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      // Without the override this high-confidence use would raise an L0 blocker.
+      expect(result.issues).toEqual([])
+      expect(result.candidates).toEqual({ total: 3, pending: 3, accepted: 0, rejected: 0 })
+      expect(
+        fixture.sqlite
+          .prepare<[], { count: number }>(
+            "SELECT COUNT(*) AS count FROM fact_candidates WHERE kind = 'fact'"
+          )
+          .get()?.count
+      ).toBe(0)
+      expect(countRows(fixture, 'fact_candidates')).toBe(3)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('replaces matching fact candidates before L0 and persists confidence 1', async () => {
+    const fixture = createFixture()
+    try {
+      const extraction = makeExtraction(fixture.ids)
+      extraction.facts = [
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: 10,
+          validToTick: 10,
+          timePrecision: 'exact',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '林昼在钟楼下听见影说话',
+          confidence: 0.4
+        }
+      ]
+      extraction.chapterTime = { label: '雨夜', startTick: 10, endTick: 10 }
+      insertFactOverride(fixture, {
+        action: 'replace',
+        matchKey: factSemanticKey({
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视'
+        }),
+        payload: { value: '影之视力' },
+        reason: '修正能力名称'
+      })
+      const provider = new FakeAiProvider()
+      provider.enqueue(extraction)
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          severity: 'blocker',
+          title: '使用了未掌握的能力',
+          dedupKey: `l0:ability:${fixture.ids.hero}`
+        })
+      )
+      expect(result.candidates).toEqual({ total: 4, pending: 4, accepted: 0, rejected: 0 })
+      const factRows = fixture.sqlite
+        .prepare<
+          [],
+          { payload_json: string; confidence: number; source_quote: string | null }
+        >(
+          `SELECT payload_json, confidence, source_quote
+             FROM fact_candidates WHERE kind = 'fact' ORDER BY rowid`
+        )
+        .all()
+      expect(factRows).toHaveLength(1)
+      expect(factRows[0]?.confidence).toBe(1)
+      expect(factRows[0]?.source_quote).toBe('林昼在钟楼下听见影说话')
+      expect(JSON.parse(factRows[0]!.payload_json)).toMatchObject({
+        value: '影之视力',
+        quote: '林昼在钟楼下听见影说话',
+        confidence: 1
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('appends asserted facts before L0 and persists the author quote with confidence 1', async () => {
+    const fixture = createFixture()
+    try {
+      const extraction = makeExtraction(fixture.ids)
+      extraction.facts = []
+      extraction.chapterTime = { label: '雨夜', startTick: 10, endTick: 10 }
+      const payload: FactOverridePayload = {
+        subjectId: fixture.ids.hero,
+        predicate: 'uses_ability',
+        objectId: null,
+        value: '灵视',
+        validFromTick: 10,
+        validToTick: 10,
+        timePrecision: 'exact',
+        truthStatus: 'true',
+        narrativeMode: 'reality'
+      }
+      insertFactOverride(fixture, {
+        action: 'assert',
+        matchKey: factSemanticKey({
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视'
+        }),
+        payload,
+        reason: '补充使用能力'
+      })
+      const provider = new FakeAiProvider()
+      provider.enqueue(extraction)
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          severity: 'blocker',
+          title: '使用了未掌握的能力',
+          dedupKey: `l0:ability:${fixture.ids.hero}`
+        })
+      )
+      expect(result.candidates).toEqual({ total: 4, pending: 4, accepted: 0, rejected: 0 })
+      const factRows = fixture.sqlite
+        .prepare<
+          [],
+          { payload_json: string; confidence: number; source_quote: string | null }
+        >(
+          `SELECT payload_json, confidence, source_quote
+             FROM fact_candidates WHERE kind = 'fact' ORDER BY rowid`
+        )
+        .all()
+      expect(factRows).toHaveLength(1)
+      expect(factRows[0]?.confidence).toBe(1)
+      expect(factRows[0]?.source_quote).toBe('作者修正：补充使用能力')
+      expect(JSON.parse(factRows[0]!.payload_json)).toMatchObject({
+        subjectId: fixture.ids.hero,
+        predicate: 'uses_ability',
+        value: '灵视',
+        validFromTick: 10,
+        validToTick: 10,
+        timePrecision: 'exact',
+        quote: '作者修正：补充使用能力',
+        confidence: 1
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('re-applies persisted suppress, replace, and assert overrides on re-analysis', async () => {
+    const fixture = createFixture()
+    try {
+      const extraction = makeExtraction(fixture.ids)
+      extraction.facts = [
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: 10,
+          validToTick: 10,
+          timePrecision: 'exact',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '林昼在钟楼下听见影说话',
+          confidence: 0.92
+        },
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'has_ability',
+          objectId: null,
+          value: '旧能力',
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '他握紧青铜钥匙',
+          confidence: 0.9
+        }
+      ]
+      extraction.chapterTime = { label: '雨夜', startTick: 10, endTick: 10 }
+      insertFactOverride(fixture, {
+        action: 'suppress',
+        matchKey: factSemanticKey({
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视'
+        }),
+        payload: null,
+        reason: '删除使用能力'
+      })
+      insertFactOverride(fixture, {
+        action: 'replace',
+        matchKey: factSemanticKey({
+          subjectId: fixture.ids.hero,
+          predicate: 'has_ability',
+          objectId: null,
+          value: '旧能力'
+        }),
+        payload: { value: '新能力' },
+        reason: '改能力名'
+      })
+      insertFactOverride(fixture, {
+        action: 'assert',
+        matchKey: factSemanticKey({
+          subjectId: fixture.ids.hero,
+          predicate: 'owns',
+          objectId: fixture.ids.key,
+          value: null
+        }),
+        payload: {
+          subjectId: fixture.ids.hero,
+          predicate: 'owns',
+          objectId: fixture.ids.key,
+          value: null,
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown',
+          truthStatus: 'true',
+          narrativeMode: 'reality'
+        },
+        reason: '补持有'
+      })
+      const provider = new FakeAiProvider()
+      provider.enqueue(extraction)
+      provider.enqueue(extraction)
+
+      const first = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+      const second = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      for (const result of [first, second]) {
+        expect(result.status).toBe('ready')
+        expect(result.issues).toEqual([])
+        expect(result.candidates).toEqual({
+          total: 5,
+          pending: 5,
+          accepted: 0,
+          rejected: 0
+        })
+      }
+      const pendingFacts = fixture.sqlite
+        .prepare<[], { payload_json: string; confidence: number; source_quote: string }>(
+          `SELECT payload_json, confidence, source_quote
+             FROM fact_candidates
+            WHERE kind = 'fact' AND status = 'pending'
+            ORDER BY rowid`
+        )
+        .all()
+      expect(pendingFacts).toHaveLength(2)
+      expect(JSON.parse(pendingFacts[0]!.payload_json)).toMatchObject({
+        predicate: 'has_ability',
+        value: '新能力',
+        confidence: 1
+      })
+      expect(pendingFacts[0]?.source_quote).toBe('他握紧青铜钥匙')
+      expect(JSON.parse(pendingFacts[1]!.payload_json)).toMatchObject({
+        predicate: 'owns',
+        objectId: fixture.ids.key,
+        quote: '作者修正：补持有',
+        confidence: 1
+      })
+      expect(pendingFacts[1]?.source_quote).toBe('作者修正：补持有')
+      expect(insertionOrderedRunIds(fixture)).toHaveLength(2)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('applies an override created by an immediate correction to a later revision analysis', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = new FakeAiProvider()
+      provider.enqueue(makeExtraction(fixture.ids))
+      const analyzed = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'test-model'
+      })
+      expect(analyzed.status).toBe('ready')
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      const activeFact = fixture.sqlite
+        .prepare<
+          [string],
+          { id: string; value_json: string; predicate: string }
+        >(
+          `SELECT id, value_json, predicate FROM facts
+            WHERE asserted_in_chapter_id = ? AND status = 'active'`
+        )
+        .get(fixture.chapterId)!
+      expect(activeFact.predicate).toBe('has_ability')
+
+      fixture.factOverrides.applyCorrection({
+        chapterId: fixture.chapterId,
+        action: 'suppress',
+        factId: activeFact.id,
+        reason: '正文没有写该能力'
+      })
+
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      const revisionId = started.revision!.id
+      expect(revisionId).not.toBe(fixture.revisionId)
+      const revisionProvider = new FakeAiProvider()
+      revisionProvider.enqueue(makeExtraction(fixture.ids))
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId,
+        provider: revisionProvider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      expect(result.candidates).toEqual({ total: 3, pending: 3, accepted: 0, rejected: 0 })
+      expect(
+        fixture.sqlite
+          .prepare<[string], { count: number }>(
+            `SELECT COUNT(*) AS count FROM fact_candidates
+              WHERE revision_id = ? AND kind = 'fact'`
+          )
+          .get(revisionId)?.count
+      ).toBe(0)
+      expect(
+        fixture.sqlite
+          .prepare<[string], { count: number }>(
+            `SELECT COUNT(*) AS count FROM fact_overrides
+              WHERE chapter_id = ? AND status = 'active'`
+          )
+          .get(fixture.chapterId)?.count
+      ).toBe(1)
     } finally {
       dispose(fixture)
     }

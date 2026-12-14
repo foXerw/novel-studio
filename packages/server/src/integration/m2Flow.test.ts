@@ -12,6 +12,7 @@ import { ProjectRegistry } from '../projects/registry'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { FactOverrideRepository } from '../repositories/factOverrideRepository'
 import { ChapterAnalysisService } from '../services/chapterAnalysisService'
 import { ChapterContextService } from '../services/chapterContext'
 import { ChapterJobService } from '../services/chapterJobService'
@@ -181,7 +182,8 @@ function createM2Flow(): M2Flow {
       chapters,
       consistency,
       extraction: new ExtractionService({ blueprints: blueprint }),
-      blueprints: blueprint
+      blueprints: blueprint,
+      factOverrides: new FactOverrideRepository(db)
     })
     const runner = new JobRunner(db)
     const usage = new UsageRepository(library)

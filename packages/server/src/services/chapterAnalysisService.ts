@@ -4,7 +4,9 @@ import type { AiGenerationUsage, AiProvider } from '../ai/types'
 import type { BlueprintRepository } from '../repositories/blueprintRepository'
 import type { ChapterRepository } from '../repositories/chapterRepository'
 import type { ConsistencyRepository } from '../repositories/consistencyRepository'
+import type { FactOverrideRepository } from '../repositories/factOverrideRepository'
 import type { ExtractionService } from './extractionService'
+import { applyFactOverridesToCandidates } from './factOverrides'
 import { runL0 } from './l0'
 
 /** One AI analysis attempt against a chapter revision. */
@@ -27,6 +29,7 @@ export interface ChapterAnalysisServiceDeps {
   consistency: ConsistencyRepository
   extraction: ExtractionService
   blueprints: BlueprintRepository
+  factOverrides: FactOverrideRepository
 }
 
 function errorMessage(error: unknown): string {
@@ -50,12 +53,14 @@ export class ChapterAnalysisService {
   private readonly consistency: ConsistencyRepository
   private readonly extraction: ExtractionService
   private readonly blueprints: BlueprintRepository
+  private readonly factOverrides: FactOverrideRepository
 
   constructor(deps: ChapterAnalysisServiceDeps) {
     this.chapters = deps.chapters
     this.consistency = deps.consistency
     this.extraction = deps.extraction
     this.blueprints = deps.blueprints
+    this.factOverrides = deps.factOverrides
   }
 
   async analyze(input: ChapterAnalysisInput): Promise<ChapterAnalysisView> {
@@ -104,28 +109,34 @@ export class ChapterAnalysisService {
         onUsage: input.onUsage
       })
 
+      // Author overrides apply to the extraction batch before L0 and any
+      // persistence, so suppressed facts never reach review or the working set
+      // and replaced/asserted facts become authoritative.
+      const candidates = applyFactOverridesToCandidates(
+        extracted.candidates,
+        this.factOverrides.listActiveForChapter(chapterId)
+      )
+
       const issues = runL0({
         chapterId,
         chapterOrder: view.chapter.order,
         chapterTime: extracted.extraction.chapterTime,
         prior,
-        candidates: extracted.candidates
+        candidates
       })
 
-      // `total` is pre-validation; saved candidates are exactly `total - dropped`.
-      const candidateCount = extracted.stats.total - extracted.stats.dropped
       // One transaction: CAS, candidates, L0, run completion, and `ready`.
       this.consistency.completeAnalysis({
         runId,
         chapterId,
         revisionId,
         expectedContent,
-        candidates: extracted.candidates,
+        candidates,
         issues,
         stats: {
           chapterTime: extracted.extraction.chapterTime,
-          total: extracted.stats.total,
-          pending: candidateCount,
+          total: candidates.length,
+          pending: candidates.length,
           accepted: 0,
           rejected: 0
         }

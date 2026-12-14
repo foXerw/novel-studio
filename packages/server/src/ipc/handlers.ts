@@ -39,6 +39,7 @@ import { JobRunner } from '../jobs/jobRunner'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { FactOverrideRepository } from '../repositories/factOverrideRepository'
 import { BlueprintJobService } from '../services/blueprintJobService'
 import { ChapterAnalysisJobService } from '../services/chapterAnalysisJobService'
 import { ChapterAnalysisService } from '../services/chapterAnalysisService'
@@ -299,6 +300,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     const repo = new BlueprintRepository(active.db)
     const chapters = new ChapterRepository(active.db)
     const consistency = new ConsistencyRepository(active.db)
+    const factOverrides = new FactOverrideRepository(active.db)
     // R17: a runtime is only built when no live job exists in this process, so
     // a persisted `running` analysis belongs to a previous process. Fail it
     // instead of leaving Canon commit permanently blocked.
@@ -319,7 +321,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       chapters,
       consistency,
       extraction: new ExtractionService({ blueprints: repo }),
-      blueprints: repo
+      blueprints: repo,
+      factOverrides
     })
     const chapterJobs = new ChapterJobService({
       projectId: active.summary.id,

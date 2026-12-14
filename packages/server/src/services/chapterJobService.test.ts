@@ -20,6 +20,7 @@ import { JobRunner } from '../jobs/jobRunner'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { FactOverrideRepository } from '../repositories/factOverrideRepository'
 import { ChapterAnalysisService } from './chapterAnalysisService'
 import { ChapterContextService } from './chapterContext'
 import { ChapterJobService } from './chapterJobService'
@@ -258,7 +259,8 @@ function createJobFixture(options: JobFixtureOptions = {}): JobFixture {
     chapters,
     consistency,
     extraction: new ExtractionService({ blueprints: blueprint }),
-    blueprints: blueprint
+    blueprints: blueprint,
+    factOverrides: new FactOverrideRepository(projectSqlite)
   })
   const jobs = new ChapterJobService({
     projectId,
