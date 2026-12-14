@@ -10,6 +10,7 @@ import { AppShell } from '../components/AppShell'
 import { Badge, type BadgeTone } from '../components/Badge'
 import { Button } from '../components/Button'
 import { ChapterAnalysisPanel } from '../components/ChapterAnalysisPanel'
+import { ChapterReviewPanel } from '../components/ChapterReviewPanel'
 import { EmptyState } from '../components/EmptyState'
 import { GenerationProgress } from '../components/GenerationProgress'
 import { Statusbar } from '../components/Statusbar'
@@ -1182,6 +1183,13 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                   onReanalyze={() => {
                     void handleReanalyze()
                   }}
+                />
+
+                <ChapterReviewPanel
+                  api={api}
+                  chapterId={chapterId}
+                  revisionId={revision?.id ?? null}
+                  chapterStatus={chapter.status}
                 />
 
                 {analysisActionError !== null ? (

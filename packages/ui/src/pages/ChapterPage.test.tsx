@@ -11,9 +11,11 @@ import { UiError, type UiApi } from '../lib/api'
 import {
   makeChapterAnalysisView,
   makeChapterDetail,
+  makeChapterReviewView,
   makeChapterRevision,
   makeChapterView,
   makeJob,
+  makeReviewIssueView,
   mockApi
 } from '../test/mockApi'
 import { ChapterPage } from './ChapterPage'
@@ -133,6 +135,8 @@ interface RenderEditorOptions {
   commit?: UiApi['chapters']['commit']
   analysis?: UiApi['chapters']['analysis']
   analyze?: UiApi['chapters']['analyze']
+  review?: UiApi['chapters']['review']
+  runReview?: UiApi['chapters']['runReview']
   jobsGet?: UiApi['jobs']['get']
   jobsCancel?: UiApi['jobs']['cancel']
 }
@@ -156,7 +160,15 @@ function renderEditor(options: RenderEditorOptions = {}) {
       (async () => makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' }))
   )
   const api = mockApi({
-    chapters: { get, updateDraft, commit, analysis, analyze },
+    chapters: {
+      get,
+      updateDraft,
+      commit,
+      analysis,
+      analyze,
+      ...(options.review !== undefined ? { review: options.review } : {}),
+      ...(options.runReview !== undefined ? { runReview: options.runReview } : {})
+    },
     jobs: {
       ...(options.jobsGet !== undefined ? { get: options.jobsGet } : {}),
       ...(options.jobsCancel !== undefined ? { cancel: options.jobsCancel } : {})
@@ -961,5 +973,28 @@ describe('ChapterPage', () => {
     expect(screen.queryByText('分析中')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重新分析' })).toBeEnabled()
     expect(analyze).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders the chapter review inspector in the editor aside', async () => {
+    const review = vi.fn<UiApi['chapters']['review']>(async () =>
+      makeChapterReviewView({
+        issues: [
+          makeReviewIssueView({
+            title: '审阅发现的问题',
+            layer: 'L1',
+            severity: 'low'
+          })
+        ]
+      })
+    )
+
+    renderEditor({ review })
+
+    expect(await screen.findByText('本章审阅')).toBeInTheDocument()
+    expect(await screen.findByText('审阅发现的问题')).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: '本章审阅' }).closest('aside')
+    ).toHaveClass('editor-aside')
+    expect(review).toHaveBeenCalledWith({ chapterId: 'chapter-1' })
   })
 })

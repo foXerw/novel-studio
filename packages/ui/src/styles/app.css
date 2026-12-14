@@ -2305,3 +2305,317 @@
     max-width: none;
   }
 }
+
+/* ---------- chapter review inspector ---------- */
+
+.review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.review-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.review-panel-head .editor-section-title {
+  font-size: var(--text-lg);
+}
+
+.review-panel-spacer {
+  flex: 1;
+}
+
+.review-panel .alert {
+  align-items: flex-start;
+  padding: var(--space-2) var(--space-3);
+}
+
+.review-run-status {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.review-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.review-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.review-tab:hover {
+  color: var(--ink);
+}
+
+.review-tab[aria-selected='true'] {
+  background: var(--surface-raised);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+  box-shadow: 0 1px 2px var(--shadow);
+}
+
+.review-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--tone-neutral-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.review-item-blocker {
+  border-color: var(--tone-danger-border);
+  border-left-color: var(--tone-danger-ink);
+  background: var(--tone-danger-bg);
+}
+
+.review-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.review-item-category {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.review-item-title {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.review-item-description,
+.review-item-suggestion,
+.review-item-quote,
+.review-candidate-confidence {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.review-item-suggestion,
+.review-item-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+}
+
+.review-item-label {
+  color: var(--ink-faint);
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+}
+
+.review-item-quote blockquote {
+  margin: 0;
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--border);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.review-issue-note,
+.review-note {
+  color: var(--tone-warn-ink);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.review-resolution {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.review-item-actions,
+.review-dismiss {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+}
+
+.review-dismiss-label {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.review-dismiss-input {
+  flex: 1 1 150px;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.review-dismiss-input[aria-invalid='true'] {
+  border-color: var(--tone-danger-border);
+}
+
+.review-dismiss-hint {
+  color: var(--tone-danger-ink);
+  font-size: var(--text-xs);
+}
+
+.review-item-busy {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.review-candidate-summary {
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.review-context,
+.review-cost {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.review-context-totals,
+.review-cost-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.review-context-sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-context-section {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--text-sm);
+}
+
+.review-context-section.dropped {
+  opacity: 0.7;
+}
+
+.review-context-label {
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.review-context-tokens {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.review-context-flag {
+  color: var(--tone-warn-ink);
+  font-size: var(--text-xs);
+}
+
+.review-dropped {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.review-cost-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.review-subheading {
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.review-cost-row,
+.review-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--text-sm);
+}
+
+.review-cost-feature {
+  font-weight: var(--weight-medium);
+}
+
+.review-run-model,
+.review-run-time {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}

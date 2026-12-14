@@ -1,0 +1,509 @@
+import type { ChapterReviewView, ChapterStatus } from '@novel-studio/core'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { UiError, type UiApi } from '../lib/api'
+import {
+  makeCandidateView,
+  makeChapterContextPreview,
+  makeChapterReviewView,
+  makeJob,
+  makeReviewIssueView,
+  makeReviewRunView,
+  makeUsageSummary,
+  mockApi
+} from '../test/mockApi'
+import { ChapterReviewPanel } from './ChapterReviewPanel'
+
+const FACT_CANDIDATE = makeCandidateView({
+  id: 'candidate-1',
+  confidence: 0.72,
+  sourceQuote: '他听见影子低语。'
+})
+
+const EVENT_CANDIDATE = makeCandidateView({
+  id: 'candidate-2',
+  kind: 'event',
+  confidence: 0.65,
+  sourceQuote: '城门在雨中缓缓关闭。',
+  payload: {
+    kind: 'event',
+    data: {
+      title: '城门关闭',
+      description: '城门在雨夜关闭。',
+      participantIds: [],
+      locationId: null,
+      storyTick: 3,
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '城门在雨中缓缓关闭。',
+      confidence: 0.65
+    }
+  }
+})
+
+interface RenderPanelOptions {
+  view?: ChapterReviewView
+  chapterStatus?: ChapterStatus
+  revisionId?: string | null
+  review?: UiApi['chapters']['review']
+  runReview?: UiApi['chapters']['runReview']
+  jobsGet?: UiApi['jobs']['get']
+  dismiss?: UiApi['reviews']['dismiss']
+  accept?: UiApi['candidates']['accept']
+  reject?: UiApi['candidates']['reject']
+  previewContext?: UiApi['chapters']['previewContext']
+}
+
+async function renderPanel(options: RenderPanelOptions = {}) {
+  const view = options.view ?? makeChapterReviewView()
+  const review = vi.fn<UiApi['chapters']['review']>(options.review ?? (async () => view))
+  const runReview = vi.fn<UiApi['chapters']['runReview']>(
+    options.runReview ?? (async () => makeJob({ id: 'job-review', type: 'review' }))
+  )
+  const previewContext = vi.fn<UiApi['chapters']['previewContext']>(
+    options.previewContext ?? (async () => makeChapterContextPreview())
+  )
+  const api = mockApi({
+    chapters: { review, runReview, previewContext },
+    ...(options.dismiss !== undefined ? { reviews: { dismiss: options.dismiss } } : {}),
+    ...(options.accept !== undefined || options.reject !== undefined
+      ? {
+          candidates: {
+            ...(options.accept !== undefined ? { accept: options.accept } : {}),
+            ...(options.reject !== undefined ? { reject: options.reject } : {})
+          }
+        }
+      : {}),
+    ...(options.jobsGet !== undefined ? { jobs: { get: options.jobsGet } } : {})
+  })
+
+  render(
+    <ChapterReviewPanel
+      api={api}
+      chapterId="chapter-1"
+      revisionId={options.revisionId === undefined ? 'rev-1' : options.revisionId}
+      chapterStatus={options.chapterStatus ?? 'drafting'}
+    />
+  )
+
+  await screen.findByRole('tab', { name: '审阅' })
+
+  return { api, review, runReview, previewContext }
+}
+
+describe('ChapterReviewPanel', () => {
+  it('renders accessible issue, candidate, context, and cost tabs', async () => {
+    await renderPanel()
+
+    expect(screen.getByRole('tablist', { name: '本章审阅内容' })).toBeInTheDocument()
+    for (const name of ['审阅', '候选', '上下文', '成本']) {
+      expect(screen.getByRole('tab', { name })).toBeInTheDocument()
+    }
+    expect(screen.getByRole('tab', { name: '审阅' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.getByRole('tabpanel')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: '候选' }))
+
+    expect(screen.getByRole('tab', { name: '候选' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.getByText('没有待确认的候选。')).toBeInTheDocument()
+  })
+
+  it('lists issues with layer, severity, category, quote, status, and dismissal reason', async () => {
+    await renderPanel({
+      view: makeChapterReviewView({
+        issues: [
+          makeReviewIssueView({
+            layer: 'L1',
+            severity: 'high',
+            category: 'pacing',
+            title: '节奏拖沓',
+            description: '中段缺少推进。',
+            suggestion: '压缩过渡段落。',
+            anchorQuote: '雨一直下。',
+            status: 'open'
+          }),
+          makeReviewIssueView({
+            id: 'issue-2',
+            layer: 'L0',
+            severity: 'low',
+            category: 'foreshadow',
+            title: '伏笔提醒',
+            status: 'dismissed',
+            resolutionReason: '有意为之'
+          })
+        ]
+      })
+    })
+
+    expect(screen.getByText('待处理问题 1')).toBeInTheDocument()
+    expect(screen.getByText('L1')).toBeInTheDocument()
+    expect(screen.getByText('高')).toBeInTheDocument()
+    expect(screen.getByText('节奏')).toBeInTheDocument()
+    expect(screen.getByText('节奏拖沓')).toBeInTheDocument()
+    expect(screen.getByText('中段缺少推进。')).toBeInTheDocument()
+    expect(screen.getByText('压缩过渡段落。')).toBeInTheDocument()
+    expect(screen.getByText('雨一直下。')).toBeInTheDocument()
+    expect(screen.getByText('待处理')).toBeInTheDocument()
+    expect(screen.getByText('已驳回')).toBeInTheDocument()
+    expect(screen.getByText('驳回原因：有意为之')).toBeInTheDocument()
+  })
+
+  it('dismisses an open issue with a trimmed reason and adopts the returned view', async () => {
+    const issue = makeReviewIssueView({
+      title: '人物失声',
+      layer: 'L1',
+      severity: 'medium',
+      status: 'open'
+    })
+    const dismiss = vi.fn<UiApi['reviews']['dismiss']>(async ({ issueId, reason }) =>
+      makeChapterReviewView({
+        issues: [{ ...issue, id: issueId, status: 'dismissed', resolutionReason: reason }]
+      })
+    )
+
+    await renderPanel({ view: makeChapterReviewView({ issues: [issue] }), dismiss })
+
+    fireEvent.click(screen.getByRole('button', { name: '驳回' }))
+    fireEvent.change(screen.getByLabelText('驳回原因'), {
+      target: { value: ' 不符合角色设定 ' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认驳回' }))
+
+    await waitFor(() =>
+      expect(dismiss).toHaveBeenCalledWith({
+        issueId: 'issue-1',
+        reason: '不符合角色设定'
+      })
+    )
+    expect(await screen.findByText('已驳回')).toBeInTheDocument()
+    expect(await screen.findByText('驳回原因：不符合角色设定')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '确认驳回' })).not.toBeInTheDocument()
+    expect(screen.getByText('待处理问题 0')).toBeInTheDocument()
+  })
+
+  it('blocks a blank dismissal reason locally without calling the API', async () => {
+    const dismiss = vi.fn<UiApi['reviews']['dismiss']>(async () => makeChapterReviewView())
+
+    await renderPanel({
+      view: makeChapterReviewView({ issues: [makeReviewIssueView({ status: 'open' })] }),
+      dismiss
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '驳回' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认驳回' }))
+
+    expect(screen.getByText('请填写驳回原因。')).toBeInTheDocument()
+    expect(dismiss).not.toHaveBeenCalled()
+    expect(screen.getByText('测试问题')).toBeInTheDocument()
+  })
+
+  it('keeps the issue view usable when dismissal fails', async () => {
+    const dismiss = vi.fn<UiApi['reviews']['dismiss']>(async () => {
+      throw new UiError('INTERNAL', '数据库写入失败')
+    })
+
+    await renderPanel({
+      view: makeChapterReviewView({
+        issues: [
+          makeReviewIssueView({
+            title: '人物失声',
+            layer: 'L1',
+            severity: 'medium',
+            status: 'open'
+          })
+        ]
+      }),
+      dismiss
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '驳回' }))
+    fireEvent.change(screen.getByLabelText('驳回原因'), {
+      target: { value: '不符合角色设定' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认驳回' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('驳回失败')
+    expect(screen.getByText('数据库写入失败')).toBeInTheDocument()
+    expect(screen.getByText('人物失声')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '确认驳回' })).toBeInTheDocument()
+  })
+
+  it('shows the M5 note and no dismiss control for an L0 blocker', async () => {
+    await renderPanel({
+      view: makeChapterReviewView({
+        issues: [
+          makeReviewIssueView({
+            layer: 'L0',
+            severity: 'blocker',
+            title: '死亡后行动',
+            status: 'open'
+          })
+        ]
+      })
+    })
+
+    expect(screen.getByText('硬冲突')).toBeInTheDocument()
+    expect(
+      screen.getByText('阻断定稿；驳回与例外流程将在 M5 提供')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '驳回' })).not.toBeInTheDocument()
+  })
+
+  it('accepts and rejects pending candidates with their ids and adopts returned views', async () => {
+    const accept = vi.fn<UiApi['candidates']['accept']>(async () =>
+      makeChapterReviewView({
+        candidates: [{ ...FACT_CANDIDATE, status: 'accepted' }, EVENT_CANDIDATE]
+      })
+    )
+    const reject = vi.fn<UiApi['candidates']['reject']>(async () =>
+      makeChapterReviewView({
+        candidates: [{ ...FACT_CANDIDATE, status: 'accepted' }, { ...EVENT_CANDIDATE, status: 'rejected' }]
+      })
+    )
+
+    await renderPanel({
+      view: makeChapterReviewView({ candidates: [FACT_CANDIDATE, EVENT_CANDIDATE] }),
+      accept,
+      reject
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '候选' }))
+
+    expect(screen.getByText('事实')).toBeInTheDocument()
+    expect(screen.getByText('事件')).toBeInTheDocument()
+    expect(
+      screen.getByText('谓词 has_ability · 主体 entity-1 · 值 听见影子说话')
+    ).toBeInTheDocument()
+    expect(screen.getByText('城门关闭')).toBeInTheDocument()
+    expect(screen.getByText('他听见影子低语。')).toBeInTheDocument()
+    expect(screen.getByText('置信度 0.72')).toBeInTheDocument()
+    expect(screen.getAllByText('待确认')).toHaveLength(2)
+
+    fireEvent.click(screen.getAllByRole('button', { name: '接受' })[0]!)
+
+    await waitFor(() =>
+      expect(accept).toHaveBeenCalledWith({ candidateId: 'candidate-1' })
+    )
+    expect(await screen.findByText('已接受')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }))
+
+    await waitFor(() =>
+      expect(reject).toHaveBeenCalledWith({ candidateId: 'candidate-2' })
+    )
+    expect(await screen.findByText('已拒绝')).toBeInTheDocument()
+  })
+
+  it('shows the M5 note and no candidate actions on a canon chapter', async () => {
+    await renderPanel({
+      view: makeChapterReviewView({ candidates: [FACT_CANDIDATE] }),
+      chapterStatus: 'canon'
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '候选' }))
+
+    expect(
+      screen.getByText('已定稿章节的候选修正将在 M5 提供')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '接受' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '拒绝' })).not.toBeInTheDocument()
+  })
+
+  it('renders the stored context snapshot without calling previewContext', async () => {
+    const previewContext = vi.fn<UiApi['chapters']['previewContext']>(async () =>
+      makeChapterContextPreview()
+    )
+
+    await renderPanel({
+      view: makeChapterReviewView({
+        context: makeChapterContextPreview({
+          sections: [
+            {
+              id: 'section-plan',
+              label: '本章计划',
+              content: '',
+              estimatedTokens: 1200,
+              included: true
+            },
+            {
+              id: 'section-summary',
+              label: '前情摘要',
+              content: '',
+              estimatedTokens: 800,
+              included: false
+            }
+          ],
+          totalEstimatedTokens: 2000,
+          budgetTokens: 1600,
+          droppedFor: ['前情摘要']
+        })
+      }),
+      previewContext
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '上下文' }))
+
+    expect(screen.getByText('总估算 2,000 tokens')).toBeInTheDocument()
+    expect(screen.getByText('预算 1,600 tokens')).toBeInTheDocument()
+    expect(screen.getByText('本章计划')).toBeInTheDocument()
+    expect(screen.getByText('约 1,200 tokens')).toBeInTheDocument()
+    expect(screen.getByText('已纳入')).toBeInTheDocument()
+    expect(screen.getByText('约 800 tokens')).toBeInTheDocument()
+    expect(screen.getByText('已丢弃')).toBeInTheDocument()
+    expect(screen.getByText('丢弃原因：前情摘要')).toBeInTheDocument()
+    expect(previewContext).not.toHaveBeenCalled()
+  })
+
+  it('renders the empty context snapshot message', async () => {
+    await renderPanel({ view: makeChapterReviewView({ context: null }) })
+
+    fireEvent.click(screen.getByRole('tab', { name: '上下文' }))
+
+    expect(
+      screen.getByText('无生成上下文快照（旧版本或未记录）。')
+    ).toBeInTheDocument()
+  })
+
+  it('renders token usage, feature rows, and review runs without currency', async () => {
+    await renderPanel({
+      view: makeChapterReviewView({
+        usage: makeUsageSummary({
+          inputTokens: 12_345,
+          outputTokens: 6789,
+          cachedTokens: 456,
+          byFeature: [
+            { feature: 'generation', inputTokens: 1000, outputTokens: 500 },
+            { feature: 'review_l1', inputTokens: 200, outputTokens: 100 }
+          ]
+        }),
+        runs: [
+          makeReviewRunView({
+            id: 'run-1',
+            layer: 'L1',
+            status: 'done',
+            model: 'gpt-test',
+            inputTokens: 900,
+            outputTokens: 300
+          })
+        ]
+      })
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '成本' }))
+
+    expect(screen.getByText('输入 12,345 tokens')).toBeInTheDocument()
+    expect(screen.getByText('输出 6,789 tokens')).toBeInTheDocument()
+    expect(screen.getByText('缓存 456 tokens')).toBeInTheDocument()
+    expect(screen.getByText('生成')).toBeInTheDocument()
+    expect(screen.getByText('输入 1,000 · 输出 500 tokens')).toBeInTheDocument()
+    expect(screen.getByText('L1 审阅')).toBeInTheDocument()
+    expect(screen.getByText('gpt-test')).toBeInTheDocument()
+    expect(screen.getByText('已完成')).toBeInTheDocument()
+    expect(screen.getByText('输入 900 · 输出 300 tokens')).toBeInTheDocument()
+
+    const text = document.body.textContent ?? ''
+    expect(text).not.toContain('¥')
+    expect(text).not.toContain('$')
+  })
+
+  it('runs a chapter review, polls to done, and reloads the review view once', async () => {
+    const review = vi.fn<UiApi['chapters']['review']>(async () =>
+      makeChapterReviewView({
+        issues: [makeReviewIssueView({ id: 'issue-new', title: '新的审阅问题' })]
+      })
+    )
+    review.mockResolvedValueOnce(makeChapterReviewView())
+
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-review', type: 'review', status: 'done', progress: 1 })
+    )
+    jobsGet.mockResolvedValueOnce(
+      makeJob({ id: 'job-review', type: 'review', status: 'running', progress: 0.5 })
+    )
+
+    const runReview = vi.fn<UiApi['chapters']['runReview']>(async () =>
+      makeJob({ id: 'job-review', type: 'review', status: 'queued' })
+    )
+
+    await renderPanel({ review, runReview, jobsGet })
+
+    fireEvent.click(screen.getByRole('button', { name: '运行章级审阅' }))
+
+    expect(screen.getByRole('button', { name: '运行章级审阅' })).toBeDisabled()
+    await waitFor(() =>
+      expect(runReview).toHaveBeenCalledWith({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-1'
+      })
+    )
+    expect(
+      await screen.findByText('新的审阅问题', {}, { timeout: 2500 })
+    ).toBeInTheDocument()
+    expect(review).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: '运行章级审阅' })).toBeEnabled()
+  })
+
+  it('omits revisionId when the chapter has no revision', async () => {
+    const runReview = vi.fn<UiApi['chapters']['runReview']>(async () =>
+      makeJob({ id: 'job-review', type: 'review', status: 'done' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-review', type: 'review', status: 'done' })
+    )
+
+    await renderPanel({ revisionId: null, runReview, jobsGet })
+
+    fireEvent.click(screen.getByRole('button', { name: '运行章级审阅' }))
+
+    await waitFor(() =>
+      expect(runReview).toHaveBeenCalledWith({ chapterId: 'chapter-1' })
+    )
+  })
+
+  it('shows the job error message when a review run fails', async () => {
+    const runReview = vi.fn<UiApi['chapters']['runReview']>(async () =>
+      makeJob({ id: 'job-review', type: 'review', status: 'queued' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-review', type: 'review', status: 'error', error: 'AI 服务超时' })
+    )
+
+    await renderPanel({ runReview, jobsGet })
+
+    fireEvent.click(screen.getByRole('button', { name: '运行章级审阅' }))
+
+    expect(await screen.findByText('审阅失败：AI 服务超时')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '运行章级审阅' })).toBeEnabled()
+  })
+
+  it('shows a poll error alert and retries the same job', async () => {
+    const review = vi.fn<UiApi['chapters']['review']>(async () =>
+      makeChapterReviewView()
+    )
+    const runReview = vi.fn<UiApi['chapters']['runReview']>(async () =>
+      makeJob({ id: 'job-review', type: 'review', status: 'queued' })
+    )
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () => {
+      throw new UiError('INTERNAL', '读取任务失败')
+    })
+
+    await renderPanel({ review, runReview, jobsGet })
+
+    fireEvent.click(screen.getByRole('button', { name: '运行章级审阅' }))
+
+    expect(await screen.findByText('审阅状态读取失败')).toBeInTheDocument()
+    expect(screen.getByText('读取任务失败')).toBeInTheDocument()
+
+    jobsGet.mockResolvedValue(makeJob({ id: 'job-review', type: 'review', status: 'done' }))
+    fireEvent.click(screen.getByRole('button', { name: '重新查询状态' }))
+
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('button', { name: '运行章级审阅' })).toBeEnabled()
+  })
+})
