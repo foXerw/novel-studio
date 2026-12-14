@@ -559,6 +559,53 @@ describe('diffChapterFacts', () => {
     expect(diff.removed).toEqual([oldFact])
     expect(diff.added).toEqual([shiftedValue, shiftedSubject])
   })
+
+  it('pairs duplicate semantic-key facts by exact state when reordered', () => {
+    const oldTrue = fact({ id: 'old-true', truthStatus: 'true' })
+    const oldClaim = fact({ id: 'old-claim', truthStatus: 'claim' })
+    const newClaim = fact({ id: 'new-claim', truthStatus: 'claim' })
+    const newTrue = fact({ id: 'new-true', truthStatus: 'true' })
+
+    const diff = diffChapterFacts([oldTrue, oldClaim], [newClaim, newTrue])
+
+    expect(diff.unchanged).toEqual([oldTrue, oldClaim])
+    expect(diff.changed).toEqual([])
+    expect(diff.removed).toEqual([])
+    expect(diff.added).toEqual([])
+  })
+
+  it('pairs duplicate semantic-key facts by exact state when counts are unequal', () => {
+    const oldTrue = fact({ id: 'old-true', truthStatus: 'true' })
+    const oldClaim = fact({ id: 'old-claim', truthStatus: 'claim' })
+    const newClaim = fact({ id: 'new-claim', truthStatus: 'claim', sourceQuote: '新引文' })
+
+    const diff = diffChapterFacts([oldTrue, oldClaim], [newClaim])
+
+    expect(diff.unchanged).toEqual([oldClaim])
+    expect(diff.changed).toEqual([])
+    expect(diff.removed).toEqual([oldTrue])
+    expect(diff.added).toEqual([])
+  })
+
+  it('pairs leftover duplicate-key facts deterministically as changed and added', () => {
+    const oldTrueOne = fact({ id: 'old-true-1', truthStatus: 'true' })
+    const oldTrueTwo = fact({ id: 'old-true-2', truthStatus: 'true' })
+    const oldClaim = fact({ id: 'old-claim', truthStatus: 'claim' })
+    const newTrue = fact({ id: 'new-true', truthStatus: 'true' })
+    const newClaimOne = fact({ id: 'new-claim-1', truthStatus: 'claim' })
+    const newClaimTwo = fact({ id: 'new-claim-2', truthStatus: 'claim' })
+    const newClaimThree = fact({ id: 'new-claim-3', truthStatus: 'claim' })
+
+    const diff = diffChapterFacts(
+      [oldTrueOne, oldTrueTwo, oldClaim],
+      [newTrue, newClaimOne, newClaimTwo, newClaimThree]
+    )
+
+    expect(diff.unchanged).toEqual([oldTrueOne, oldClaim])
+    expect(diff.changed).toEqual([{ before: oldTrueTwo, after: newClaimTwo }])
+    expect(diff.removed).toEqual([])
+    expect(diff.added).toEqual([newClaimThree])
+  })
 })
 
 describe('analyzeChapterImpact', () => {

@@ -272,13 +272,28 @@ function sameFactState(left: FactSnapshot, right: FactSnapshot): boolean {
 }
 
 /**
- * Pairs old and new facts by `factSemanticKey`. Matched pairs differing in any
- * tracked field become `changed`; unmatched old/new facts are `removed`/`added`.
+ * Pairs old and new facts by `factSemanticKey`. Facts may share a semantic key
+ * while differing in tracked state (there is no uniqueness constraint on the
+ * key), so within each key bucket exact-state matches pair first as `unchanged`;
+ * remaining old/new pairs become `changed`, and leftovers become
+ * `removed`/`added`. Output order is deterministic: unchanged/removed/changed
+ * follow old order, added follows new order.
  */
 export function diffChapterFacts(
   oldFacts: readonly FactSnapshot[],
   newFacts: readonly FactSnapshot[]
 ): FactChangeDiff {
+  const oldBuckets = new Map<string, { fact: FactSnapshot; index: number }[]>()
+  oldFacts.forEach((oldFact, index) => {
+    const key = factSemanticKey(oldFact)
+    const bucket = oldBuckets.get(key)
+    if (bucket === undefined) {
+      oldBuckets.set(key, [{ fact: oldFact, index }])
+    } else {
+      bucket.push({ fact: oldFact, index })
+    }
+  })
+
   const newBuckets = new Map<string, { fact: FactSnapshot; index: number }[]>()
   newFacts.forEach((newFact, index) => {
     const key = factSemanticKey(newFact)
@@ -290,30 +305,74 @@ export function diffChapterFacts(
     }
   })
 
-  const offsets = new Map<string, number>()
+  const unchangedOld = new Set<number>()
+  const changedOld = new Map<number, FactSnapshot>()
   const matchedNew = new Set<number>()
+
+  for (const [key, oldBucket] of oldBuckets) {
+    const newBucket = newBuckets.get(key)
+    if (newBucket === undefined) {
+      continue
+    }
+
+    const oldMatched = new Array<boolean>(oldBucket.length).fill(false)
+    const newMatched = new Array<boolean>(newBucket.length).fill(false)
+
+    // Pair exact-state matches first so duplicate semantic keys never pair
+    // positionally across reordering or unequal counts.
+    for (let oldPosition = 0; oldPosition < oldBucket.length; oldPosition += 1) {
+      const oldEntry = oldBucket[oldPosition]
+      const matchPosition = newBucket.findIndex(
+        (newEntry, newPosition) =>
+          !newMatched[newPosition] && sameFactState(oldEntry.fact, newEntry.fact)
+      )
+      if (matchPosition === -1) {
+        continue
+      }
+      oldMatched[oldPosition] = true
+      newMatched[matchPosition] = true
+      matchedNew.add(newBucket[matchPosition].index)
+      unchangedOld.add(oldEntry.index)
+    }
+
+    // Pair remaining old/new facts in this bucket as changed, deterministically.
+    let newCursor = 0
+    for (let oldPosition = 0; oldPosition < oldBucket.length; oldPosition += 1) {
+      if (oldMatched[oldPosition]) {
+        continue
+      }
+      while (newCursor < newBucket.length && newMatched[newCursor]) {
+        newCursor += 1
+      }
+      if (newCursor >= newBucket.length) {
+        continue
+      }
+      const oldEntry = oldBucket[oldPosition]
+      oldMatched[oldPosition] = true
+      newMatched[newCursor] = true
+      matchedNew.add(newBucket[newCursor].index)
+      changedOld.set(oldEntry.index, newBucket[newCursor].fact)
+      newCursor += 1
+    }
+  }
+
   const unchanged: FactSnapshot[] = []
   const removed: FactSnapshot[] = []
   const added: FactSnapshot[] = []
   const changed: { before: FactSnapshot; after: FactSnapshot }[] = []
 
-  for (const oldFact of oldFacts) {
-    const key = factSemanticKey(oldFact)
-    const bucket = newBuckets.get(key)
-    const offset = offsets.get(key) ?? 0
-    if (bucket === undefined || offset >= bucket.length) {
-      removed.push(oldFact)
-      continue
-    }
-    const match = bucket[offset]
-    offsets.set(key, offset + 1)
-    matchedNew.add(match.index)
-    if (sameFactState(oldFact, match.fact)) {
+  oldFacts.forEach((oldFact, index) => {
+    if (unchangedOld.has(index)) {
       unchanged.push(oldFact)
-    } else {
-      changed.push({ before: oldFact, after: match.fact })
+      return
     }
-  }
+    const after = changedOld.get(index)
+    if (after !== undefined) {
+      changed.push({ before: oldFact, after })
+      return
+    }
+    removed.push(oldFact)
+  })
 
   newFacts.forEach((newFact, index) => {
     if (!matchedNew.has(index)) {
