@@ -15,6 +15,7 @@ import {
   type StyleProfileView
 } from '@novel-studio/core'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
+import type { LongReviewContext } from '../services/longReviewContext'
 import type { StateSlice } from '../services/stateSlice'
 
 /**
@@ -34,6 +35,12 @@ export const EXTRACTION_PROMPT_VERSION_ID = 'chapter.extract.v1'
 
 /** Prompt version recorded on every chapter-level (L1) review run. */
 export const L1_REVIEW_PROMPT_VERSION_ID = 'chapter.reviewL1.v1'
+
+/** Prompt version recorded on every volume-level (L2) review run. */
+export const L2_REVIEW_PROMPT_VERSION_ID = 'volume.reviewL2.v1'
+
+/** Prompt version recorded on every book-level (L3) review run. */
+export const L3_REVIEW_PROMPT_VERSION_ID = 'book.reviewL3.v1'
 
 const JSON_ONLY_RULE = '只输出 JSON，不要 Markdown 围栏，不要任何解释文字。'
 
@@ -665,6 +672,128 @@ ${JSON_ONLY_RULE}
 - severity 只能取 ${L1_SEVERITIES.join('、')}；category 只能取 ${L1_CATEGORIES.join('、')}。
 - anchorQuote 必须逐字出现在正文中（≤300 字）或为 null；confidence 为 0 到 1 之间的小数。
 - 只报告问题，不写赞美；所有建议都不阻断定稿。`
+}
+
+// ---------------------------------------------------------------------------
+// Long-form volume (L2) and book (L3) review
+// ---------------------------------------------------------------------------
+
+/**
+ * Shared strict JSON shape for L2/L3 review output, mirroring
+ * `LongReviewIssuePayloadSchema`: advisory severities only, no anchor quote.
+ */
+const LONG_REVIEW_JSON_SHAPE = `{
+  "issues": [
+    {
+      "severity": "${L1_SEVERITIES.join(' | ')}",
+      "category": "${L1_CATEGORIES.join(' | ')}",
+      "title": "问题标题（字符串，不能为空）",
+      "description": "问题说明（字符串）",
+      "suggestion": "修改建议（字符串）",
+      "chapterOrder": 整数或 null,
+      "confidence": 0.0
+    }
+  ]
+}`
+
+const LONG_REVIEW_OUTPUT_RULES = `- 只报告问题，不写赞美、通过评语或总结；没有问题时输出 {"issues": []}。
+- 审阅是建议性质，不阻断定稿、提交或导出：severity 只能取 ${L1_SEVERITIES.join('、')}；绝不使用阻断级别，也不要输出“必须修复”“不能定稿”之类的阻断指令。
+- category 只能取 ${L1_CATEGORIES.join('、')}。severity 与 category 必须使用上面列出的英文原值，不要翻译。
+- 每条问题都必须包含非空 title、description 与可执行的 suggestion，且只包含上面列出的字段，不要添加额外字段。
+- confidence 为 0 到 1 之间的小数；证据不足时降低 confidence，不要编造。
+- 只依据给定上下文判断；上下文缺失或存在待修复章节时，降低置信度并在说明中注明，不要臆测未提供的正文细节。
+- 语言要求：标题、说明与建议使用中文；severity 与 category 必须使用上面列出的英文原值，不要翻译。`
+
+/** System prompt for volume-level L2 review (`LongReviewIssuePayload`). */
+export const L2_REVIEW_SYSTEM = `你是资深中文小说编辑，负责卷级（L2）语义审阅。你会收到本卷规划、章节摘要、主要角色、未回收伏笔、卷末状态切片与一致性提示等上下文；不会收到任何章节正文，也不会读取草稿正文。
+
+${JSON_ONLY_RULE}
+
+JSON 必须严格符合以下结构：
+${LONG_REVIEW_JSON_SHAPE}
+
+要求：
+${LONG_REVIEW_OUTPUT_RULES}
+- chapterOrder 必须为 null，或为本卷范围内已定稿（canon）章节的章节序号（整数）；不得引用本卷之外或尚未定稿的章节。
+- 审阅重点（均只作为改进建议）：
+  - 节奏：本卷整体张弛、高潮分布与信息释放是否拖沓或仓促。
+  - 人物弧：主要角色在本卷是否有可信的成长、变化或关系推进。
+  - 支线：支线是否服务主线，是否失衡、喧宾夺主或被遗忘。
+  - 伏笔：伏笔的埋设与回收是否完整自然，是否存在遗忘或突兀回收。
+  - 卷规划与锚点：本卷是否覆盖卷规划与已批准锚点，是否偏离计划节拍。
+  - 跨章连续性：跨章的事实、时间线、角色认知与状态是否连续一致。`
+
+/** System prompt for book-level L3 review (`LongReviewIssuePayload`). */
+export const L3_REVIEW_SYSTEM = `你是资深中文小说编辑，负责全书（L3）语义审阅。你会收到全书概要、分卷规划、章节摘要、伏笔总览、事实账本概览与一致性提示等上下文；不会收到任何章节正文，也不会读取草稿正文。
+
+${JSON_ONLY_RULE}
+
+JSON 必须严格符合以下结构：
+${LONG_REVIEW_JSON_SHAPE}
+
+要求：
+${LONG_REVIEW_OUTPUT_RULES}
+- chapterOrder 必须为 null，或为全书范围内已定稿（canon）章节的章节序号（整数）；不得引用尚未定稿的章节。
+- 审阅重点（均只作为改进建议）：
+  - 全局逻辑：全书因果链、设定与规则是否自洽，是否存在逻辑漏洞。
+  - 主题：主题是否贯穿全书并得到展开，而非停留在口号。
+  - 长线弧：主角与主要角色的长期成长弧是否完整可信。
+  - 跨卷矛盾：不同卷之间的事实、时间线、设定与角色状态是否矛盾。
+  - 线索：伏笔、支线与设定线索是否被遗漏、重复或悬空。
+  - 结局走向：结局是否回应故事契约、主题与先前铺垫。
+  - 原创性：整体设定与桥段是否落入陈词滥调。`
+
+export interface L2ReviewPromptInput {
+  volumeTitle: string
+  volumeOrder: number
+  context: LongReviewContext
+}
+
+export interface L3ReviewPromptInput {
+  bookTitle: string
+  context: LongReviewContext
+}
+
+/**
+ * User prompt for volume-level L2 review: header plus every included context
+ * section rendered as `## <label>\n<content>`, followed by strict JSON rules.
+ * Dropped sections are omitted; no full chapter prose is ever accepted.
+ */
+export function buildL2ReviewPrompt(input: L2ReviewPromptInput): string {
+  const sections = buildChapterPrompt(input.context)
+  return `请对第 ${input.volumeOrder} 卷《${input.volumeTitle}》进行卷级（L2）语义审阅。
+
+${sections}
+
+## 输出要求
+${JSON_ONLY_RULE}
+- 只输出 {"issues": [...]}；没有问题时输出 {"issues": []}。
+- severity 只能取 ${L1_SEVERITIES.join('、')}；category 只能取 ${L1_CATEGORIES.join('、')}。
+- 每条问题必须包含 severity、category、title、description、suggestion、chapterOrder 与 confidence，不要输出其他字段。
+- chapterOrder 必须为 null 或本卷范围内已定稿章节的章节序号（整数）；无法对应具体章节时用 null。
+- confidence 为 0 到 1 之间的小数；证据不足时降低 confidence，不要编造。
+- 只报告问题，不写赞美；所有建议都不阻断定稿、提交或导出。`
+}
+
+/**
+ * User prompt for book-level L3 review: header plus every included context
+ * section rendered as `## <label>\n<content>`, followed by strict JSON rules.
+ * Dropped sections are omitted; no full chapter prose is ever accepted.
+ */
+export function buildL3ReviewPrompt(input: L3ReviewPromptInput): string {
+  const sections = buildChapterPrompt(input.context)
+  return `请对《${input.bookTitle}》进行全书（L3）语义审阅。
+
+${sections}
+
+## 输出要求
+${JSON_ONLY_RULE}
+- 只输出 {"issues": [...]}；没有问题时输出 {"issues": []}。
+- severity 只能取 ${L1_SEVERITIES.join('、')}；category 只能取 ${L1_CATEGORIES.join('、')}。
+- 每条问题必须包含 severity、category、title、description、suggestion、chapterOrder 与 confidence，不要输出其他字段。
+- chapterOrder 必须为 null 或全书范围内已定稿章节的章节序号（整数）；无法对应具体章节时用 null。
+- confidence 为 0 到 1 之间的小数；证据不足时降低 confidence，不要编造。
+- 只报告问题，不写赞美；所有建议都不阻断定稿、提交或导出。`
 }
 
 /**

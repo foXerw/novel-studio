@@ -9,15 +9,22 @@ import {
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
+import type { LongReviewContext } from '../services/longReviewContext'
 import type { StateSlice } from '../services/stateSlice'
 import {
   L1_REVIEW_PROMPT_VERSION_ID,
   L1_REVIEW_RUBRIC,
   L1_REVIEW_SYSTEM,
+  L2_REVIEW_PROMPT_VERSION_ID,
+  L2_REVIEW_SYSTEM,
+  L3_REVIEW_PROMPT_VERSION_ID,
+  L3_REVIEW_SYSTEM,
   REPAIR_PROMPT_VERSION_ID,
   REPAIR_SYSTEM,
   buildChapterPrompt,
-  buildL1ReviewPrompt
+  buildL1ReviewPrompt,
+  buildL2ReviewPrompt,
+  buildL3ReviewPrompt
 } from './prompts'
 
 const TIMESTAMP = '2026-01-01T00:00:00.000Z'
@@ -371,6 +378,220 @@ describe('L1_REVIEW_SYSTEM', () => {
       'AI 味'
     ]) {
       expect(L1_REVIEW_RUBRIC).toContain(dimension)
+    }
+  })
+})
+
+describe('L2/L3 review prompts', () => {
+  function makeLongReviewContext(): LongReviewContext {
+    return {
+      sections: [
+        {
+          id: 'volume-plan',
+          label: '本卷规划',
+          content: '第 2 卷《无光之城》\n卷摘要：进入被抹去的城市。',
+          estimatedTokens: 20,
+          included: true
+        },
+        {
+          id: 'summary:c1',
+          label: '章节摘要：第 4 章《钟楼》',
+          content: '林昼在钟楼发现青铜钥匙。',
+          estimatedTokens: 10,
+          included: true
+        },
+        {
+          id: 'state-facts',
+          label: '卷末状态切片',
+          content: '- 林昼 拥有能力：听见影子低语（真实·现实；有效期不限）',
+          estimatedTokens: 15,
+          included: true
+        },
+        {
+          id: 'characters',
+          label: '主要角色',
+          content: '林昼：守夜少年。',
+          estimatedTokens: 8,
+          included: false
+        }
+      ],
+      totalEstimatedTokens: 45,
+      budgetTokens: 12000,
+      droppedFor: ['主要角色']
+    }
+  }
+
+  it('defines L2/L3 prompt version IDs', () => {
+    expect(L2_REVIEW_PROMPT_VERSION_ID).toBe('volume.reviewL2.v1')
+    expect(L3_REVIEW_PROMPT_VERSION_ID).toBe('book.reviewL3.v1')
+  })
+
+  it('builds the L2 prompt with included sections and strict output rules', () => {
+    const prompt = buildL2ReviewPrompt({
+      volumeTitle: '无光之城',
+      volumeOrder: 2,
+      context: makeLongReviewContext()
+    })
+
+    expect(prompt).toContain('第 2 卷《无光之城》')
+    expect(prompt).toContain(
+      '## 本卷规划\n第 2 卷《无光之城》\n卷摘要：进入被抹去的城市。'
+    )
+    expect(prompt).toContain('## 章节摘要：第 4 章《钟楼》\n林昼在钟楼发现青铜钥匙。')
+    expect(prompt).toContain(
+      '## 卷末状态切片\n- 林昼 拥有能力：听见影子低语（真实·现实；有效期不限）'
+    )
+    // Dropped sections are omitted from the rendered prompt.
+    expect(prompt).not.toContain('## 主要角色')
+    expect(prompt).not.toContain('林昼：守夜少年。')
+
+    expect(prompt).toContain('## 输出要求')
+    expect(prompt).toContain('只输出 JSON')
+    expect(prompt).toContain('{"issues": []}')
+    expect(prompt).toContain('severity')
+    expect(prompt).toContain('category')
+    expect(prompt).toContain('title')
+    expect(prompt).toContain('description')
+    expect(prompt).toContain('suggestion')
+    expect(prompt).toContain('chapterOrder')
+    expect(prompt).toContain('null')
+    expect(prompt).toContain('整数')
+    expect(prompt).toContain('本卷')
+    expect(prompt).toContain('已定稿')
+    expect(prompt).toContain('confidence')
+    expect(prompt).toContain('0 到 1')
+    expect(prompt).toContain('只报告问题')
+    expect(prompt).toContain('不写赞美')
+    expect(prompt).toContain('不阻断')
+    expect(prompt).not.toContain('blocker')
+    for (const severity of L1_SEVERITIES) {
+      expect(prompt).toContain(severity)
+    }
+    for (const category of L1_CATEGORIES) {
+      expect(prompt).toContain(category)
+    }
+  })
+
+  it('builds the L3 prompt with included sections and strict output rules', () => {
+    const prompt = buildL3ReviewPrompt({
+      bookTitle: '光影纪事',
+      context: makeLongReviewContext()
+    })
+
+    expect(prompt).toContain('《光影纪事》')
+    expect(prompt).toContain(
+      '## 本卷规划\n第 2 卷《无光之城》\n卷摘要：进入被抹去的城市。'
+    )
+    expect(prompt).toContain('## 章节摘要：第 4 章《钟楼》\n林昼在钟楼发现青铜钥匙。')
+    expect(prompt).not.toContain('## 主要角色')
+    expect(prompt).not.toContain('林昼：守夜少年。')
+
+    expect(prompt).toContain('## 输出要求')
+    expect(prompt).toContain('只输出 JSON')
+    expect(prompt).toContain('{"issues": []}')
+    expect(prompt).toContain('chapterOrder')
+    expect(prompt).toContain('null')
+    expect(prompt).toContain('整数')
+    expect(prompt).toContain('全书')
+    expect(prompt).toContain('已定稿')
+    expect(prompt).toContain('confidence')
+    expect(prompt).toContain('0 到 1')
+    expect(prompt).toContain('只报告问题')
+    expect(prompt).toContain('不写赞美')
+    expect(prompt).toContain('不阻断')
+    expect(prompt).not.toContain('blocker')
+    for (const severity of L1_SEVERITIES) {
+      expect(prompt).toContain(severity)
+    }
+    for (const category of L1_CATEGORIES) {
+      expect(prompt).toContain(category)
+    }
+  })
+
+  it('L2_REVIEW_SYSTEM mirrors LongReviewIssuePayloadSchema and stays advisory', () => {
+    for (const severity of L1_SEVERITIES) {
+      expect(L2_REVIEW_SYSTEM).toContain(severity)
+    }
+    // L2 never uses the L0-only blocker severity.
+    expect(L2_REVIEW_SYSTEM).not.toContain('blocker')
+    for (const category of L1_CATEGORIES) {
+      expect(L2_REVIEW_SYSTEM).toContain(category)
+    }
+
+    expect(L2_REVIEW_SYSTEM).toContain('"issues"')
+    expect(L2_REVIEW_SYSTEM).toContain('title')
+    expect(L2_REVIEW_SYSTEM).toContain('description')
+    expect(L2_REVIEW_SYSTEM).toContain('suggestion')
+    expect(L2_REVIEW_SYSTEM).toContain('chapterOrder')
+    expect(L2_REVIEW_SYSTEM).not.toContain('anchorQuote')
+    expect(L2_REVIEW_SYSTEM).toContain('null')
+    expect(L2_REVIEW_SYSTEM).toContain('整数')
+    expect(L2_REVIEW_SYSTEM).toContain('已定稿')
+    expect(L2_REVIEW_SYSTEM).toContain('confidence')
+    expect(L2_REVIEW_SYSTEM).toContain('0 到 1')
+    expect(L2_REVIEW_SYSTEM).toContain('只报告问题')
+    expect(L2_REVIEW_SYSTEM).toContain('不写赞美')
+    expect(L2_REVIEW_SYSTEM).toContain('不阻断')
+    expect(L2_REVIEW_SYSTEM).toContain('只输出 JSON')
+    expect(L2_REVIEW_SYSTEM).toContain('中文')
+    expect(L2_REVIEW_SYSTEM).toContain('章节正文')
+  })
+
+  it('L2_REVIEW_SYSTEM documents the volume-level review focus', () => {
+    for (const term of [
+      '节奏',
+      '人物弧',
+      '支线',
+      '伏笔',
+      '卷规划',
+      '锚点',
+      '连续性'
+    ]) {
+      expect(L2_REVIEW_SYSTEM).toContain(term)
+    }
+  })
+
+  it('L3_REVIEW_SYSTEM mirrors LongReviewIssuePayloadSchema and stays advisory', () => {
+    for (const severity of L1_SEVERITIES) {
+      expect(L3_REVIEW_SYSTEM).toContain(severity)
+    }
+    expect(L3_REVIEW_SYSTEM).not.toContain('blocker')
+    for (const category of L1_CATEGORIES) {
+      expect(L3_REVIEW_SYSTEM).toContain(category)
+    }
+
+    expect(L3_REVIEW_SYSTEM).toContain('"issues"')
+    expect(L3_REVIEW_SYSTEM).toContain('title')
+    expect(L3_REVIEW_SYSTEM).toContain('description')
+    expect(L3_REVIEW_SYSTEM).toContain('suggestion')
+    expect(L3_REVIEW_SYSTEM).toContain('chapterOrder')
+    expect(L3_REVIEW_SYSTEM).not.toContain('anchorQuote')
+    expect(L3_REVIEW_SYSTEM).toContain('null')
+    expect(L3_REVIEW_SYSTEM).toContain('整数')
+    expect(L3_REVIEW_SYSTEM).toContain('已定稿')
+    expect(L3_REVIEW_SYSTEM).toContain('confidence')
+    expect(L3_REVIEW_SYSTEM).toContain('0 到 1')
+    expect(L3_REVIEW_SYSTEM).toContain('只报告问题')
+    expect(L3_REVIEW_SYSTEM).toContain('不写赞美')
+    expect(L3_REVIEW_SYSTEM).toContain('不阻断')
+    expect(L3_REVIEW_SYSTEM).toContain('只输出 JSON')
+    expect(L3_REVIEW_SYSTEM).toContain('中文')
+    expect(L3_REVIEW_SYSTEM).toContain('章节正文')
+  })
+
+  it('L3_REVIEW_SYSTEM documents the book-level review focus', () => {
+    for (const term of [
+      '全局逻辑',
+      '主题',
+      '长线弧',
+      '跨卷矛盾',
+      '线索',
+      '遗漏',
+      '重复',
+      '结局',
+      '原创性'
+    ]) {
+      expect(L3_REVIEW_SYSTEM).toContain(term)
     }
   })
 })
