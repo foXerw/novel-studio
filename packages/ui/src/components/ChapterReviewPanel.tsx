@@ -4,6 +4,7 @@ import type {
   CandidateView,
   ChapterReviewView,
   ChapterStatus,
+  ConsistencyExceptionScope,
   JobStatus,
   ReviewIssueCategory,
   ReviewIssueLayer,
@@ -18,6 +19,7 @@ import type { UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
 import { Badge, type BadgeTone } from './Badge'
 import { Button } from './Button'
+import { ChapterFactsPanel } from './ChapterFactsPanel'
 
 export interface ChapterReviewPanelProps {
   api: UiApi
@@ -39,7 +41,9 @@ type ReviewLoadState =
   | { status: 'error'; message: string }
   | { status: 'ready'; view: ChapterReviewView }
 
-type ReviewTab = 'issues' | 'candidates' | 'context' | 'cost'
+type ReviewTab = 'issues' | 'candidates' | 'facts' | 'context' | 'cost'
+
+type ExceptionScopeOption = 'chapter' | 'book'
 
 interface PanelError {
   title: string
@@ -54,8 +58,24 @@ interface ReviewTarget {
 const TABS: ReadonlyArray<{ id: ReviewTab; label: string }> = [
   { id: 'issues', label: '审阅' },
   { id: 'candidates', label: '候选' },
+  { id: 'facts', label: '事实' },
   { id: 'context', label: '上下文' },
   { id: 'cost', label: '成本' }
+]
+
+const EXCEPTION_SCOPE_LABELS: Record<ConsistencyExceptionScope, string> = {
+  chapter: '本章',
+  volume: '分卷',
+  arc: '故事弧',
+  book: '全书'
+}
+
+const EXCEPTION_SCOPE_OPTIONS: ReadonlyArray<{
+  value: ExceptionScopeOption
+  label: string
+}> = [
+  { value: 'chapter', label: '本章' },
+  { value: 'book', label: '全书' }
 ]
 
 const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(['done', 'error', 'cancelled'])
@@ -213,6 +233,12 @@ export function ChapterReviewPanel({
   const [dismissReason, setDismissReason] = useState('')
   const [dismissBlank, setDismissBlank] = useState(false)
   const [dismissing, setDismissing] = useState(false)
+  const [exceptionDrafts, setExceptionDrafts] = useState<
+    Record<string, { reason: string; scope: ExceptionScopeOption }>
+  >({})
+  const [exceptionBlankId, setExceptionBlankId] = useState<string | null>(null)
+  const [exceptionBusyId, setExceptionBusyId] = useState<string | null>(null)
+  const [revokingExceptionId, setRevokingExceptionId] = useState<string | null>(null)
   const [candidateBusyId, setCandidateBusyId] = useState<string | null>(null)
 
   const [startingReview, setStartingReview] = useState(false)
@@ -253,6 +279,8 @@ export function ChapterReviewPanel({
     setDismissingIssueId(null)
     setDismissReason('')
     setDismissBlank(false)
+    setExceptionDrafts({})
+    setExceptionBlankId(null)
 
     api.chapters
       .review({ chapterId })
@@ -387,6 +415,84 @@ export function ChapterReviewPanel({
     }
   }
 
+  function exceptionDraftFor(issueId: string): {
+    reason: string
+    scope: ExceptionScopeOption
+  } {
+    return exceptionDrafts[issueId] ?? { reason: '', scope: 'chapter' }
+  }
+
+  function setExceptionDraftReason(issueId: string, reason: string): void {
+    setExceptionDrafts((current) => {
+      const existing = current[issueId] ?? { reason: '', scope: 'chapter' as const }
+      return { ...current, [issueId]: { ...existing, reason } }
+    })
+    setExceptionBlankId((current) => (current === issueId ? null : current))
+  }
+
+  function setExceptionDraftScope(issueId: string, scope: ExceptionScopeOption): void {
+    setExceptionDrafts((current) => {
+      const existing = current[issueId] ?? { reason: '', scope: 'chapter' as const }
+      return { ...current, [issueId]: { ...existing, scope } }
+    })
+  }
+
+  async function handleException(issueId: string): Promise<void> {
+    if (exceptionBusyId !== null) return
+    const draft = exceptionDraftFor(issueId)
+    const reason = draft.reason.trim()
+    if (reason.length === 0) {
+      setExceptionBlankId(issueId)
+      return
+    }
+
+    const target = targetRef.current
+    setExceptionBusyId(issueId)
+    setExceptionBlankId(null)
+    setActionError(null)
+
+    try {
+      const view = await api.reviews.exception({
+        issueId,
+        reason,
+        scope: draft.scope
+      })
+      if (!isCurrentTarget(target)) return
+      setLoadState({ status: 'ready', view })
+      setExceptionDrafts((current) => {
+        const next = { ...current }
+        delete next[issueId]
+        return next
+      })
+      onChanged?.()
+    } catch (error) {
+      if (!isCurrentTarget(target)) return
+      setActionError({ title: '标为例外失败', message: errorMessage(error) })
+    } finally {
+      if (mountedRef.current) setExceptionBusyId(null)
+    }
+  }
+
+  async function handleRevokeException(exceptionId: string): Promise<void> {
+    if (revokingExceptionId !== null) return
+
+    const target = targetRef.current
+    setRevokingExceptionId(exceptionId)
+    setActionError(null)
+
+    try {
+      const view = await api.reviews.revokeException({ exceptionId })
+      if (!isCurrentTarget(target)) return
+      setLoadState({ status: 'ready', view })
+      onChanged?.()
+    } catch (error) {
+      if (!isCurrentTarget(target)) return
+      setActionError({ title: '撤销例外失败', message: errorMessage(error) })
+    } finally {
+      if (mountedRef.current) setRevokingExceptionId(null)
+    }
+  }
+
   async function handleCandidate(
     candidateId: string,
     action: 'accept' | 'reject'
@@ -449,9 +555,16 @@ export function ChapterReviewPanel({
       <ul className="review-list">
         {current.issues.map((issue) => {
           const blocker = isL0Blocker(issue.layer, issue.severity)
+          const openBlocker = blocker && issue.status === 'open'
           const canDismiss = issue.status === 'open' && !blocker
           const isDismissing = dismissingIssueId === issue.id
           const reasonId = `${idPrefix}-dismiss-${issue.id}`
+          const exceptionReasonId = `${idPrefix}-exception-reason-${issue.id}`
+          const exceptionScopeId = `${idPrefix}-exception-scope-${issue.id}`
+          const exceptionDraft = exceptionDraftFor(issue.id)
+          const exceptionBlank = exceptionBlankId === issue.id
+          const exceptionBusy = exceptionBusyId !== null
+          const exceptionId = issue.status === 'exception' ? issue.exceptionId : null
           const hasSuggestion = issue.suggestion.trim().length > 0
           const hasQuote = issue.anchorQuote !== null && issue.anchorQuote.trim().length > 0
 
@@ -500,10 +613,94 @@ export function ChapterReviewPanel({
                 <p className="review-resolution">驳回原因：{issue.resolutionReason}</p>
               ) : null}
 
-              {blocker ? (
-                <p className="review-issue-note">
-                  阻断定稿；驳回与例外流程将在 M5 提供
-                </p>
+              {issue.status === 'exception' ? (
+                <div className="review-exception">
+                  <p className="review-exception-meta">
+                    <span className="review-exception-flag">已标例外</span>
+                    {issue.exceptionScope !== null ? (
+                      <span>范围：{EXCEPTION_SCOPE_LABELS[issue.exceptionScope]}</span>
+                    ) : null}
+                  </p>
+                  {issue.resolutionReason !== null &&
+                  issue.resolutionReason.trim().length > 0 ? (
+                    <p className="review-resolution">
+                      例外理由：{issue.resolutionReason}
+                    </p>
+                  ) : null}
+                  {exceptionId !== null ? (
+                    <div className="review-item-actions">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={revokingExceptionId !== null}
+                        onClick={() => {
+                          void handleRevokeException(exceptionId)
+                        }}
+                      >
+                        撤销例外
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {openBlocker ? (
+                <>
+                  <div className="review-exception-form">
+                    <div className="review-exception-field">
+                      <label className="review-dismiss-label" htmlFor={exceptionReasonId}>
+                        例外理由
+                      </label>
+                      <input
+                        id={exceptionReasonId}
+                        className="review-dismiss-input"
+                        value={exceptionDraft.reason}
+                        aria-invalid={exceptionBlank}
+                        disabled={exceptionBusy}
+                        onChange={(event) =>
+                          setExceptionDraftReason(issue.id, event.target.value)
+                        }
+                      />
+                    </div>
+                    <div className="review-exception-field">
+                      <label className="review-dismiss-label" htmlFor={exceptionScopeId}>
+                        例外范围
+                      </label>
+                      <select
+                        id={exceptionScopeId}
+                        className="review-exception-select"
+                        value={exceptionDraft.scope}
+                        disabled={exceptionBusy}
+                        onChange={(event) =>
+                          setExceptionDraftScope(
+                            issue.id,
+                            event.target.value as ExceptionScopeOption
+                          )
+                        }
+                      >
+                        {EXCEPTION_SCOPE_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={exceptionBusy}
+                      onClick={() => {
+                        void handleException(issue.id)
+                      }}
+                    >
+                      标为例外
+                    </Button>
+                  </div>
+                  {exceptionBlank ? (
+                    <p className="review-dismiss-hint" role="status">
+                      请填写例外理由。
+                    </p>
+                  ) : null}
+                </>
               ) : null}
 
               {canDismiss ? (
@@ -875,6 +1072,14 @@ export function ChapterReviewPanel({
           >
             {activeTab === 'issues' ? renderIssues(view) : null}
             {activeTab === 'candidates' ? renderCandidates(view) : null}
+            {activeTab === 'facts' ? (
+              <ChapterFactsPanel
+                api={api}
+                chapterId={chapterId}
+                refreshToken={refreshToken}
+                onChanged={onChanged}
+              />
+            ) : null}
             {activeTab === 'context' ? renderContext(view) : null}
             {activeTab === 'cost' ? renderCost(view) : null}
           </div>

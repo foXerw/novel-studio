@@ -3,6 +3,7 @@ import {
   type AnalysisStatus,
   type ChapterAnalysisView,
   type ChapterView,
+  type ImpactPreview,
   type L0Issue
 } from '@novel-studio/core'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -14,6 +15,7 @@ import {
   makeChapterReviewView,
   makeChapterRevision,
   makeChapterView,
+  makeImpactPreview,
   makeJob,
   makeReviewIssueView,
   mockApi
@@ -101,6 +103,34 @@ function canonView(): ChapterView {
   })
 }
 
+function revisionDraftView(
+  content: string = '修订草稿正文。',
+  analysisStatus: AnalysisStatus = 'ready'
+): ChapterView {
+  return makeChapterView({
+    chapter: makeChapterDetail({
+      id: 'chapter-1',
+      title: '第一章 雨夜',
+      status: 'drafting',
+      canonRevisionId: 'rev-1',
+      wordCount: countCharacters(content)
+    }),
+    plan: PLAN,
+    revision: makeChapterRevision({
+      id: 'rev-2',
+      chapterId: 'chapter-1',
+      revisionNo: 2,
+      parentRevisionId: 'rev-1',
+      rootRevisionId: 'rev-1',
+      content,
+      status: 'draft',
+      wordCount: countCharacters(content),
+      analysisStatus
+    }),
+    summary: '林昼遇见旧友，铜铃示警。'
+  })
+}
+
 /**
  * Invokes the React onClick handler directly. Disabled buttons swallow real
  * clicks, so this is the only deterministic way to exercise the same-tick
@@ -137,6 +167,8 @@ interface RenderEditorOptions {
   analyze?: UiApi['chapters']['analyze']
   review?: UiApi['chapters']['review']
   runReview?: UiApi['chapters']['runReview']
+  startRevision?: UiApi['chapters']['startRevision']
+  previewImpact?: UiApi['chapters']['previewImpact']
   jobsGet?: UiApi['jobs']['get']
   jobsCancel?: UiApi['jobs']['cancel']
 }
@@ -159,6 +191,37 @@ function renderEditor(options: RenderEditorOptions = {}) {
     options.analyze ??
       (async () => makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' }))
   )
+  const startRevision = vi.fn<UiApi['chapters']['startRevision']>(
+    options.startRevision ??
+      (async (input) =>
+        makeChapterView({
+          chapter: makeChapterDetail({
+            id: input.chapterId,
+            title: '第一章 雨夜',
+            status: 'drafting',
+            canonRevisionId: 'rev-1',
+            wordCount: countCharacters(DRAFT_CONTENT)
+          }),
+          plan: PLAN,
+          revision: makeChapterRevision({
+            id: 'rev-2',
+            chapterId: input.chapterId,
+            revisionNo: 2,
+            parentRevisionId: 'rev-1',
+            rootRevisionId: 'rev-1',
+            content: DRAFT_CONTENT,
+            status: 'draft',
+            wordCount: countCharacters(DRAFT_CONTENT),
+            analysisStatus: 'none'
+          }),
+          summary: '林昼遇见旧友，铜铃示警。'
+        }))
+  )
+  const previewImpact = vi.fn<UiApi['chapters']['previewImpact']>(
+    options.previewImpact ??
+      (async (input) =>
+        makeImpactPreview({ chapterId: input.chapterId, revisionId: input.revisionId }))
+  )
   const api = mockApi({
     chapters: {
       get,
@@ -166,8 +229,10 @@ function renderEditor(options: RenderEditorOptions = {}) {
       commit,
       analysis,
       analyze,
-      ...(options.review !== undefined ? { review: options.review } : {}),
-      ...(options.runReview !== undefined ? { runReview: options.runReview } : {})
+      review: options.review,
+      runReview: options.runReview,
+      startRevision,
+      previewImpact
     },
     jobs: {
       ...(options.jobsGet !== undefined ? { get: options.jobsGet } : {}),
@@ -176,9 +241,20 @@ function renderEditor(options: RenderEditorOptions = {}) {
   })
   const onBack = vi.fn()
 
-  render(<ChapterPage api={api} chapterId="chapter-1" onBack={onBack} />)
+  const result = render(<ChapterPage api={api} chapterId="chapter-1" onBack={onBack} />)
 
-  return { api, get, updateDraft, commit, analysis, analyze, onBack }
+  return {
+    api,
+    get,
+    updateDraft,
+    commit,
+    analysis,
+    analyze,
+    startRevision,
+    previewImpact,
+    onBack,
+    unmount: result.unmount
+  }
 }
 
 describe('ChapterPage', () => {
@@ -1018,5 +1094,266 @@ describe('ChapterPage', () => {
       screen.getByRole('heading', { name: '本章审阅' }).closest('aside')
     ).toHaveClass('editor-aside')
     expect(review).toHaveBeenCalledWith({ chapterId: 'chapter-1' })
+  })
+
+  it('starts a revision from canon, adopts the drafting view, and refreshes analysis and review', async () => {
+    let resolveStart: ((view: ChapterView) => void) | undefined
+    const startedPending = new Promise<ChapterView>((resolve) => {
+      resolveStart = resolve
+    })
+    const nextView = revisionDraftView('修订草稿正文。', 'ready')
+    const startRevision = vi.fn<UiApi['chapters']['startRevision']>(
+      async () => startedPending
+    )
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ revisionId: 'rev-1' }))
+      .mockResolvedValueOnce(readyAnalysis({ revisionId: 'rev-2' }))
+    const review = vi.fn<UiApi['chapters']['review']>(async () =>
+      makeChapterReviewView()
+    )
+
+    renderEditor({ canon: true, startRevision, analysis, review })
+
+    const textarea = await screen.findByLabelText('正文')
+    expect(textarea).toHaveAttribute('readonly')
+    expect(textarea).toHaveValue(CANON_CONTENT)
+    expect(screen.queryByRole('button', { name: '定稿' })).not.toBeInTheDocument()
+
+    const startButton = screen.getByRole('button', { name: '修订本章' })
+    fireEvent.click(startButton)
+
+    await waitFor(() =>
+      expect(startRevision).toHaveBeenCalledWith({ chapterId: 'chapter-1' })
+    )
+    expect(startButton).toBeDisabled()
+
+    await act(async () => {
+      resolveStart?.(nextView)
+    })
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('正文')).toHaveValue('修订草稿正文。')
+    )
+    expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
+    expect(screen.getByText('草稿')).toBeInTheDocument()
+    expect(screen.getByText('已保存')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '修订本章' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeInTheDocument()
+    await waitFor(() => expect(analysis).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('就绪')).toBeInTheDocument()
+  })
+
+  it('shows a typed error when starting a revision fails and keeps canon read-only', async () => {
+    const startRevision = vi.fn<UiApi['chapters']['startRevision']>(async () => {
+      throw new UiError('INVALID_INPUT', '章节状态已变化')
+    })
+
+    renderEditor({ canon: true, startRevision })
+
+    const textarea = await screen.findByLabelText('正文')
+    expect(textarea).toHaveAttribute('readonly')
+
+    fireEvent.click(screen.getByRole('button', { name: '修订本章' }))
+
+    expect(await screen.findByText('无法开始修订')).toBeInTheDocument()
+    expect(screen.getByText('章节状态已变化')).toBeInTheDocument()
+    expect(screen.getByLabelText('正文')).toHaveAttribute('readonly')
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '修订本章' })).toBeEnabled()
+    )
+    expect(screen.queryByRole('button', { name: '定稿' })).not.toBeInTheDocument()
+  })
+
+  it('offers preview impact only for a draft revision based on canon', async () => {
+    const first = renderEditor()
+    await screen.findByLabelText('正文')
+    expect(screen.queryByRole('button', { name: '预览影响' })).not.toBeInTheDocument()
+    first.unmount()
+
+    const canon = renderEditor({ canon: true })
+    await screen.findByLabelText('正文')
+    expect(screen.queryByRole('button', { name: '预览影响' })).not.toBeInTheDocument()
+    canon.unmount()
+
+    renderEditor({ view: revisionDraftView() })
+    await screen.findByLabelText('正文')
+    expect(screen.getByRole('button', { name: '预览影响' })).toBeInTheDocument()
+  })
+
+  it('previews impact in the aside with summary and downstream items', async () => {
+    let resolvePreview: ((preview: ImpactPreview) => void) | undefined
+    const pending = new Promise<ImpactPreview>((resolve) => {
+      resolvePreview = resolve
+    })
+    const previewImpact = vi.fn<UiApi['chapters']['previewImpact']>(
+      async () => pending
+    )
+
+    renderEditor({ view: revisionDraftView(), previewImpact })
+
+    await screen.findByLabelText('正文')
+    const previewButton = screen.getByRole('button', { name: '预览影响' })
+    fireEvent.click(previewButton)
+
+    await waitFor(() =>
+      expect(previewImpact).toHaveBeenCalledWith({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-2'
+      })
+    )
+    expect(previewButton).toBeDisabled()
+    expect(screen.getByText('正在预览影响…')).toBeInTheDocument()
+
+    const preview = makeImpactPreview({
+      chapterId: 'chapter-1',
+      revisionId: 'rev-2',
+      summary: '本次修订影响 1 个下游章节。',
+      items: [
+        {
+          targetChapterId: 'chapter-2',
+          targetChapterTitle: '第二章 无光之城',
+          targetChapterOrder: 2,
+          severity: 'blocker',
+          reason: '上游移除了「灵视」能力。',
+          suggestedFix: '修订第 2 章以消除依赖。',
+          evidence: []
+        }
+      ]
+    })
+    await act(async () => {
+      resolvePreview?.(preview)
+    })
+
+    expect(await screen.findByText('本次修订影响 1 个下游章节。')).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: '影响预览' }).closest('aside')
+    ).toHaveClass('editor-aside')
+    expect(screen.getByText('第 2 章 · 第二章 无光之城')).toBeInTheDocument()
+    expect(screen.getByText('硬冲突')).toBeInTheDocument()
+    expect(screen.getByText('原因：上游移除了「灵视」能力。')).toBeInTheDocument()
+    expect(screen.getByText('建议：修订第 2 章以消除依赖。')).toBeInTheDocument()
+    expect(previewButton).toBeEnabled()
+    // Preview is advisory and never blocks committing.
+    expect(screen.getByRole('button', { name: '定稿' })).toBeEnabled()
+  })
+
+  it('shows the empty preview message when no downstream chapters are affected', async () => {
+    const previewImpact = vi.fn<UiApi['chapters']['previewImpact']>(async () =>
+      makeImpactPreview({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-2',
+        summary: '预览摘要：没有影响。',
+        items: []
+      })
+    )
+
+    renderEditor({ view: revisionDraftView(), previewImpact })
+
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '预览影响' }))
+
+    expect(await screen.findByText('预览摘要：没有影响。')).toBeInTheDocument()
+    expect(screen.getByText('未发现受影响的下游章节。')).toBeInTheDocument()
+  })
+
+  it('shows a typed preview error and keeps the editor usable', async () => {
+    const previewImpact = vi.fn<UiApi['chapters']['previewImpact']>(async () => {
+      throw new UiError('INTERNAL', '影响分析服务不可用')
+    })
+
+    renderEditor({ view: revisionDraftView(), previewImpact })
+
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '预览影响' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('影响预览失败')
+    expect(screen.getByText('影响分析服务不可用')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '预览影响' })).toBeEnabled()
+    expect(screen.getByLabelText('正文')).not.toHaveAttribute('readonly')
+    fireEvent.change(screen.getByLabelText('正文'), {
+      target: { value: '继续编辑。' }
+    })
+    expect(screen.getByLabelText('正文')).toHaveValue('继续编辑。')
+  })
+
+  it('clears the impact preview when the revision changes', async () => {
+    const staleView = revisionDraftView('旧修订正文。', 'stale')
+    const freshView = makeChapterView({
+      chapter: makeChapterDetail({
+        id: 'chapter-1',
+        title: '第一章 雨夜',
+        status: 'drafting',
+        canonRevisionId: 'rev-1',
+        wordCount: countCharacters('新修订正文。')
+      }),
+      plan: PLAN,
+      revision: makeChapterRevision({
+        id: 'rev-3',
+        chapterId: 'chapter-1',
+        revisionNo: 3,
+        parentRevisionId: 'rev-1',
+        rootRevisionId: 'rev-1',
+        content: '新修订正文。',
+        status: 'draft',
+        wordCount: countCharacters('新修订正文。'),
+        analysisStatus: 'ready'
+      }),
+      summary: '林昼遇见旧友，铜铃示警。'
+    })
+    const get = vi
+      .fn<UiApi['chapters']['get']>()
+      .mockResolvedValueOnce(staleView)
+      .mockResolvedValueOnce(freshView)
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ revisionId: 'rev-2', status: 'stale' }))
+      .mockResolvedValue(readyAnalysis({ revisionId: 'rev-3', status: 'ready' }))
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'done' })
+    )
+    const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
+      makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
+    )
+    const previewImpact = vi.fn<UiApi['chapters']['previewImpact']>(async () =>
+      makeImpactPreview({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-2',
+        summary: '预览摘要：待清理。',
+        items: []
+      })
+    )
+
+    renderEditor({
+      view: staleView,
+      get,
+      analysis,
+      analyze,
+      jobsGet,
+      previewImpact
+    })
+
+    expect(await screen.findByText('已过期')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '预览影响' }))
+    expect(await screen.findByText('预览摘要：待清理。')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
+
+    await waitFor(() =>
+      expect(analyze).toHaveBeenCalledWith({
+        chapterId: 'chapter-1',
+        revisionId: 'rev-2'
+      })
+    )
+    await waitFor(
+      () => expect(screen.getByLabelText('正文')).toHaveValue('新修订正文。'),
+      { timeout: 2500 }
+    )
+    await waitFor(() =>
+      expect(screen.queryByText('预览摘要：待清理。')).not.toBeInTheDocument()
+    )
+    expect(screen.queryByRole('heading', { name: '影响预览' })).not.toBeInTheDocument()
   })
 })

@@ -3,6 +3,8 @@ import {
   type ChapterAnalysisView,
   type ChapterStatus,
   type ChapterView,
+  type ImpactPreview,
+  type ImpactSeverity,
   type JobStatus
 } from '@novel-studio/core'
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react'
@@ -39,6 +41,13 @@ type AnalysisLoadState =
 
 type AnalysisTarget = { chapterId: string }
 
+/** Advisory impact projection for a canon-based revision draft; writes nothing. */
+type ImpactPreviewState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'ready'; preview: ImpactPreview }
+  | { status: 'error'; message: string }
+
 const LIVE_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
 
 /**
@@ -68,6 +77,20 @@ const STATUS_TONES: Record<ChapterStatus, BadgeTone> = {
   drafting: 'info',
   reviewing: 'warn',
   canon: 'ok'
+}
+
+const IMPACT_SEVERITY_LABELS: Record<ImpactSeverity, string> = {
+  blocker: '硬冲突',
+  high: '高',
+  medium: '中',
+  low: '低'
+}
+
+const IMPACT_SEVERITY_TONES: Record<ImpactSeverity, BadgeTone> = {
+  blocker: 'danger',
+  high: 'warn',
+  medium: 'neutral',
+  low: 'neutral'
 }
 
 /**
@@ -135,8 +158,12 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const [saveState, setSaveState] = useState<SaveState>('未修改')
   const [frozen, setFrozen] = useState(false)
   const [committing, setCommitting] = useState(false)
+  const [startingRevision, setStartingRevision] = useState(false)
   const [navigating, setNavigating] = useState(false)
   const [actionError, setActionError] = useState<EditorError | null>(null)
+  const [impactPreview, setImpactPreview] = useState<ImpactPreviewState>({
+    status: 'idle'
+  })
   const [analysisState, setAnalysisState] = useState<AnalysisLoadState>({
     status: 'loading'
   })
@@ -153,6 +180,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const contentId = useId()
   const planHeadingId = useId()
   const summaryHeadingId = useId()
+  const previewHeadingId = useId()
 
   const mountedRef = useRef(true)
   const activeChapterRef = useRef(chapterId)
@@ -161,6 +189,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const savingPromiseRef = useRef<Promise<void> | null>(null)
   const committedRef = useRef(false)
   const commitInFlightRef = useRef(false)
+  const startRevisionInFlightRef = useRef(false)
+  const previewRequestRef = useRef(0)
   const navigatingRef = useRef(false)
   const contentRef = useRef('')
   const lastSavedContentRef = useRef('')
@@ -252,6 +282,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     clearSaveTimer()
     setLoadState({ status: 'loading' })
     setCommitting(false)
+    setStartingRevision(false)
+    startRevisionInFlightRef.current = false
     setFrozen(false)
     setActionError(null)
     setSaveState('未修改')
@@ -282,6 +314,18 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       active = false
     }
   }, [api, chapterId, attempt])
+
+  // Impact preview describes one revision only; switching chapters or loading
+  // another revision drops it and invalidates any in-flight preview response.
+  const previewTargetRevision =
+    loadState.status === 'ready' ? loadState.view.revision : null
+  const previewTargetRevisionId = previewTargetRevision?.id ?? null
+  const previewTargetRevisionStatus = previewTargetRevision?.status ?? null
+
+  useEffect(() => {
+    previewRequestRef.current += 1
+    setImpactPreview({ status: 'idle' })
+  }, [chapterId, previewTargetRevisionId, previewTargetRevisionStatus])
 
   // The analysis panel loads alongside the chapter view. Its failure is
   // isolated: the manuscript stays editable and only commit gating waits.
@@ -438,6 +482,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const revision = readyView !== null ? readyView.revision : null
   const isCanon = chapter !== null && chapter.status === 'canon'
   const hasDraftRevision = revision !== null && revision.status === 'draft'
+  const showStartRevision = chapter !== null && chapter.status === 'canon'
+  const showPreviewImpact =
+    chapter !== null && chapter.canonRevisionId !== null && hasDraftRevision
   const readOnly = chapter !== null && (isCanon || frozen || !hasDraftRevision)
   const canEdit = chapter !== null && !readOnly
   const count = countCharacters(content)
@@ -802,6 +849,97 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     }
   }
 
+  /**
+   * Branches a canon chapter into a fresh editable draft revision. The server
+   * copies the canon body; adopting its view re-opens the editor, and the
+   * analysis/review inspectors reload for the new revision.
+   */
+  async function handleStartRevision(): Promise<void> {
+    if (startRevisionInFlightRef.current) return
+    const targetChapterId = chapterId
+    startRevisionInFlightRef.current = true
+    setStartingRevision(true)
+    setActionError(null)
+
+    try {
+      const next = await api.chapters.startRevision({ chapterId: targetChapterId })
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+
+      const nextContent = next.revision?.content ?? ''
+      clearSaveTimer()
+      viewRef.current = next
+      setLoadState({ status: 'ready', view: next })
+      contentRef.current = nextContent
+      setContent(nextContent)
+      lastSavedContentRef.current = nextContent
+      setLastSavedContent(nextContent)
+      savingRef.current = false
+      setSaveState('已保存')
+      setFrozen(false)
+      committedRef.current = false
+      commitInFlightRef.current = false
+      setCommitting(false)
+      setActionError(null)
+      setImpactPreview({ status: 'idle' })
+      setAnalysisAttempt((value) => value + 1)
+      setReviewRefreshToken((value) => value + 1)
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      setActionError({ title: '无法开始修订', message: errorMessage(error) })
+    } finally {
+      if (activeChapterRef.current === targetChapterId) {
+        startRevisionInFlightRef.current = false
+        if (mountedRef.current) setStartingRevision(false)
+      }
+    }
+  }
+
+  /**
+   * Read-only projection of the downstream impacts a revision would cause if
+   * committed. Writes nothing and never blocks 定稿; the preview is advisory.
+   */
+  async function handlePreviewImpact(): Promise<void> {
+    if (impactPreview.status === 'loading') return
+    const currentView = viewRef.current
+    const currentRevision = currentView !== null ? currentView.revision : null
+    if (
+      currentView === null ||
+      currentView.chapter.canonRevisionId === null ||
+      currentRevision === null ||
+      currentRevision.status !== 'draft'
+    ) {
+      return
+    }
+
+    const targetChapterId = chapterId
+    const targetRevisionId = currentRevision.id
+    const requestId = previewRequestRef.current + 1
+    previewRequestRef.current = requestId
+    setImpactPreview({ status: 'loading' })
+
+    try {
+      const preview = await api.chapters.previewImpact({
+        chapterId: targetChapterId,
+        revisionId: targetRevisionId
+      })
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      if (previewRequestRef.current !== requestId) return
+      const latestRevision = viewRef.current?.revision ?? null
+      if (
+        latestRevision === null ||
+        latestRevision.id !== targetRevisionId ||
+        latestRevision.status !== 'draft'
+      ) {
+        return
+      }
+      setImpactPreview({ status: 'ready', preview })
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      if (previewRequestRef.current !== requestId) return
+      setImpactPreview({ status: 'error', message: errorMessage(error) })
+    }
+  }
+
   async function handleCommit() {
     const current = viewRef.current
     const currentRevision = current !== null ? current.revision : null
@@ -1038,6 +1176,27 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
               >
                 返回工作室
               </Button>
+              {showStartRevision ? (
+                <Button
+                  variant="primary"
+                  disabled={startingRevision || navigating}
+                  onClick={() => {
+                    void handleStartRevision()
+                  }}
+                >
+                  修订本章
+                </Button>
+              ) : null}
+              {showPreviewImpact ? (
+                <Button
+                  disabled={impactPreview.status === 'loading'}
+                  onClick={() => {
+                    void handlePreviewImpact()
+                  }}
+                >
+                  预览影响
+                </Button>
+              ) : null}
               {showCommit ? (
                 <Button
                   variant="primary"
@@ -1194,6 +1353,68 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                     void handleReanalyze()
                   }}
                 />
+
+                {impactPreview.status !== 'idle' ? (
+                  <section className="impact-preview" aria-labelledby={previewHeadingId}>
+                    <h2 id={previewHeadingId} className="editor-section-title">
+                      影响预览
+                    </h2>
+
+                    {impactPreview.status === 'loading' ? (
+                      <p className="editor-hint" role="status">
+                        正在预览影响…
+                      </p>
+                    ) : null}
+
+                    {impactPreview.status === 'error' ? (
+                      <div className="alert alert-danger" role="alert">
+                        <div className="alert-body">
+                          <strong>影响预览失败</strong>
+                          <p>{impactPreview.message}</p>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {impactPreview.status === 'ready' ? (
+                      <>
+                        {impactPreview.preview.summary.trim().length > 0 ? (
+                          <p className="impact-preview-summary">
+                            {impactPreview.preview.summary}
+                          </p>
+                        ) : null}
+                        {impactPreview.preview.items.length === 0 ? (
+                          <p className="editor-hint">未发现受影响的下游章节。</p>
+                        ) : (
+                          <ul className="impact-preview-list">
+                            {impactPreview.preview.items.map((item, index) => (
+                              <li
+                                key={`${item.targetChapterId}-${index}`}
+                                className="impact-preview-item"
+                                data-severity={item.severity}
+                              >
+                                <div className="impact-preview-item-head">
+                                  <Badge tone={IMPACT_SEVERITY_TONES[item.severity]}>
+                                    {IMPACT_SEVERITY_LABELS[item.severity]}
+                                  </Badge>
+                                  <strong className="impact-preview-target">
+                                    第 {item.targetChapterOrder} 章 ·{' '}
+                                    {item.targetChapterTitle}
+                                  </strong>
+                                </div>
+                                <p className="impact-preview-reason">原因：{item.reason}</p>
+                                {item.suggestedFix.trim().length > 0 ? (
+                                  <p className="impact-preview-fix">
+                                    建议：{item.suggestedFix}
+                                  </p>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </>
+                    ) : null}
+                  </section>
+                ) : null}
 
                 <ChapterReviewPanel
                   api={api}

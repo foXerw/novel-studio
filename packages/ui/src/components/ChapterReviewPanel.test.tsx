@@ -1,10 +1,12 @@
 import type { ChapterReviewView, ChapterStatus } from '@novel-studio/core'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
   makeCandidateView,
   makeChapterContextPreview,
+  makeChapterFactView,
+  makeChapterFactsView,
   makeChapterReviewView,
   makeJob,
   makeReviewIssueView,
@@ -51,9 +53,12 @@ interface RenderPanelOptions {
   runReview?: UiApi['chapters']['runReview']
   jobsGet?: UiApi['jobs']['get']
   dismiss?: UiApi['reviews']['dismiss']
+  exception?: UiApi['reviews']['exception']
+  revokeException?: UiApi['reviews']['revokeException']
   accept?: UiApi['candidates']['accept']
   reject?: UiApi['candidates']['reject']
   previewContext?: UiApi['chapters']['previewContext']
+  facts?: UiApi['chapters']['facts']
 }
 
 async function renderPanel(options: RenderPanelOptions = {}) {
@@ -65,9 +70,18 @@ async function renderPanel(options: RenderPanelOptions = {}) {
   const previewContext = vi.fn<UiApi['chapters']['previewContext']>(
     options.previewContext ?? (async () => makeChapterContextPreview())
   )
+  const facts = vi.fn<UiApi['chapters']['facts']>(
+    options.facts ?? (async () => makeChapterFactsView())
+  )
   const api = mockApi({
-    chapters: { review, runReview, previewContext },
-    ...(options.dismiss !== undefined ? { reviews: { dismiss: options.dismiss } } : {}),
+    chapters: { review, runReview, previewContext, facts },
+    reviews: {
+      ...(options.dismiss !== undefined ? { dismiss: options.dismiss } : {}),
+      ...(options.exception !== undefined ? { exception: options.exception } : {}),
+      ...(options.revokeException !== undefined
+        ? { revokeException: options.revokeException }
+        : {})
+    },
     ...(options.accept !== undefined || options.reject !== undefined
       ? {
           candidates: {
@@ -92,15 +106,15 @@ async function renderPanel(options: RenderPanelOptions = {}) {
 
   await screen.findByRole('tab', { name: '审阅' })
 
-  return { api, review, runReview, previewContext }
+  return { api, review, runReview, previewContext, facts }
 }
 
 describe('ChapterReviewPanel', () => {
-  it('renders accessible issue, candidate, context, and cost tabs', async () => {
+  it('renders accessible issue, candidate, facts, context, and cost tabs', async () => {
     await renderPanel()
 
     expect(screen.getByRole('tablist', { name: '本章审阅内容' })).toBeInTheDocument()
-    for (const name of ['审阅', '候选', '上下文', '成本']) {
+    for (const name of ['审阅', '候选', '事实', '上下文', '成本']) {
       expect(screen.getByRole('tab', { name })).toBeInTheDocument()
     }
     expect(screen.getByRole('tab', { name: '审阅' })).toHaveAttribute(
@@ -238,7 +252,29 @@ describe('ChapterReviewPanel', () => {
     expect(screen.getByRole('button', { name: '确认驳回' })).toBeInTheDocument()
   })
 
-  it('shows the M5 note and no dismiss control for an L0 blocker', async () => {
+  it('renders the chapter facts panel in the facts tab', async () => {
+    const { facts } = await renderPanel({
+      facts: async () =>
+        makeChapterFactsView({
+          chapterId: 'chapter-1',
+          canonRevisionId: 'rev-1',
+          editable: true,
+          facts: [makeChapterFactView()]
+        })
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '事实' }))
+
+    expect(screen.getByRole('tab', { name: '事实' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(await screen.findByText('林昼 拥有能力 灵视')).toBeInTheDocument()
+    expect(screen.getByRole('tabpanel')).toHaveTextContent('林昼 拥有能力 灵视')
+    expect(facts).toHaveBeenCalledWith({ chapterId: 'chapter-1' })
+  })
+
+  it('shows an exception form and no dismiss control for an open L0 blocker', async () => {
     await renderPanel({
       view: makeChapterReviewView({
         issues: [
@@ -253,10 +289,214 @@ describe('ChapterReviewPanel', () => {
     })
 
     expect(screen.getByText('硬冲突')).toBeInTheDocument()
-    expect(
-      screen.getByText('阻断定稿；驳回与例外流程将在 M5 提供')
-    ).toBeInTheDocument()
+    expect(screen.getByLabelText('例外理由')).toBeInTheDocument()
+    const scopeSelect = screen.getByLabelText('例外范围')
+    expect(scopeSelect).toHaveValue('chapter')
+    expect(within(scopeSelect).getByRole('option', { name: '本章' })).toBeInTheDocument()
+    expect(within(scopeSelect).getByRole('option', { name: '全书' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '标为例外' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '驳回' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('阻断定稿；驳回与例外流程将在 M5 提供')
+    ).not.toBeInTheDocument()
+  })
+
+  it('blocks a blank exception reason locally without calling the API', async () => {
+    const exception = vi.fn<UiApi['reviews']['exception']>(async () =>
+      makeChapterReviewView()
+    )
+
+    await renderPanel({
+      view: makeChapterReviewView({
+        issues: [
+          makeReviewIssueView({
+            layer: 'L0',
+            severity: 'blocker',
+            title: '死亡后行动',
+            status: 'open'
+          })
+        ]
+      }),
+      exception
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '标为例外' }))
+
+    expect(screen.getByText('请填写例外理由。')).toBeInTheDocument()
+    expect(exception).not.toHaveBeenCalled()
+    expect(screen.getByText('死亡后行动')).toBeInTheDocument()
+  })
+
+  it('marks an open L0 blocker as an exception with scope and adopts the returned view', async () => {
+    const issue = makeReviewIssueView({
+      id: 'issue-1',
+      layer: 'L0',
+      severity: 'blocker',
+      title: '死亡后行动',
+      status: 'open'
+    })
+    const exception = vi.fn<UiApi['reviews']['exception']>(
+      async ({ issueId, reason, scope }) =>
+        makeChapterReviewView({
+          issues: [
+            {
+              ...issue,
+              id: issueId,
+              status: 'exception',
+              resolutionReason: reason,
+              exceptionId: 'exception-1',
+              exceptionScope: scope
+            }
+          ]
+        })
+    )
+    const onChanged = vi.fn()
+
+    await renderPanel({
+      view: makeChapterReviewView({ issues: [issue] }),
+      exception,
+      onChanged
+    })
+
+    fireEvent.change(screen.getByLabelText('例外理由'), {
+      target: { value: ' 时间线有意留白 ' }
+    })
+    fireEvent.change(screen.getByLabelText('例外范围'), {
+      target: { value: 'book' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '标为例外' }))
+
+    await waitFor(() =>
+      expect(exception).toHaveBeenCalledWith({
+        issueId: 'issue-1',
+        reason: '时间线有意留白',
+        scope: 'book'
+      })
+    )
+    expect(await screen.findByText('已标例外')).toBeInTheDocument()
+    expect(screen.getByText('例外理由：时间线有意留白')).toBeInTheDocument()
+    expect(screen.getByText('范围：全书')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '撤销例外' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '标为例外' })).not.toBeInTheDocument()
+    expect(screen.getByText('待处理问题 0')).toBeInTheDocument()
+    expect(onChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the blocker view usable when adding an exception fails', async () => {
+    const exception = vi.fn<UiApi['reviews']['exception']>(async () => {
+      throw new UiError('INTERNAL', '数据库写入失败')
+    })
+
+    await renderPanel({
+      view: makeChapterReviewView({
+        issues: [
+          makeReviewIssueView({
+            layer: 'L0',
+            severity: 'blocker',
+            title: '死亡后行动',
+            status: 'open'
+          })
+        ]
+      }),
+      exception
+    })
+
+    fireEvent.change(screen.getByLabelText('例外理由'), {
+      target: { value: '待确认' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '标为例外' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('标为例外失败')
+    expect(screen.getByText('数据库写入失败')).toBeInTheDocument()
+    expect(screen.getByText('死亡后行动')).toBeInTheDocument()
+    expect(screen.getByLabelText('例外理由')).toHaveValue('待确认')
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '标为例外' })).toBeEnabled()
+    )
+  })
+
+  it('revokes an exception and adopts the reopened issue', async () => {
+    const exceptionIssue = makeReviewIssueView({
+      id: 'issue-1',
+      layer: 'L0',
+      severity: 'blocker',
+      title: '死亡后行动',
+      status: 'exception',
+      resolutionReason: '已确认',
+      exceptionId: 'exception-1',
+      exceptionScope: 'chapter'
+    })
+    const revokeException = vi.fn<UiApi['reviews']['revokeException']>(
+      async () =>
+        makeChapterReviewView({
+          issues: [
+            {
+              ...exceptionIssue,
+              status: 'open',
+              resolutionReason: null,
+              exceptionId: null,
+              exceptionScope: null
+            }
+          ]
+        })
+    )
+    const onChanged = vi.fn()
+
+    await renderPanel({
+      view: makeChapterReviewView({ issues: [exceptionIssue] }),
+      revokeException,
+      onChanged
+    })
+
+    expect(screen.getByText('已标例外')).toBeInTheDocument()
+    expect(screen.getByText('例外理由：已确认')).toBeInTheDocument()
+    expect(screen.getByText('范围：本章')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '撤销例外' }))
+
+    await waitFor(() =>
+      expect(revokeException).toHaveBeenCalledWith({ exceptionId: 'exception-1' })
+    )
+    expect(await screen.findByRole('button', { name: '标为例外' })).toBeInTheDocument()
+    expect(screen.queryByText('已标例外')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '撤销例外' })).not.toBeInTheDocument()
+    expect(screen.getByText('待处理问题 1')).toBeInTheDocument()
+    expect(onChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the exception status and button when revoking fails', async () => {
+    const exceptionIssue = makeReviewIssueView({
+      id: 'issue-1',
+      layer: 'L0',
+      severity: 'blocker',
+      title: '死亡后行动',
+      status: 'exception',
+      resolutionReason: '已确认',
+      exceptionId: 'exception-1',
+      exceptionScope: 'book'
+    })
+    const revokeException = vi.fn<UiApi['reviews']['revokeException']>(
+      async () => {
+        throw new UiError('INTERNAL', '数据库写入失败')
+      }
+    )
+
+    await renderPanel({
+      view: makeChapterReviewView({ issues: [exceptionIssue] }),
+      revokeException
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '撤销例外' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('撤销例外失败')
+    expect(screen.getByText('数据库写入失败')).toBeInTheDocument()
+    expect(screen.getByText('已标例外')).toBeInTheDocument()
+    expect(screen.getByText('范围：全书')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '撤销例外' })).toBeEnabled()
+    )
   })
 
   it('accepts and rejects pending candidates with their ids and adopts returned views', async () => {
@@ -279,7 +519,7 @@ describe('ChapterReviewPanel', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: '候选' }))
 
-    expect(screen.getByText('事实')).toBeInTheDocument()
+    expect(within(screen.getByRole('tabpanel')).getByText('事实')).toBeInTheDocument()
     expect(screen.getByText('事件')).toBeInTheDocument()
     expect(
       screen.getByText('谓词 has_ability · 主体 entity-1 · 值 听见影子说话')
