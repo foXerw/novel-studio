@@ -1268,4 +1268,223 @@ describe('ChapterAnalysisService.analyze', () => {
       dispose(fixture)
     }
   })
+
+  it('does not resurrect an asserted-then-suppressed fact during revision re-analysis', async () => {
+    const fixture = createFixture()
+    try {
+      markAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId)
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      fixture.factOverrides.applyCorrection({
+        chapterId: fixture.chapterId,
+        action: 'assert',
+        assertion: {
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown',
+          truthStatus: 'true',
+          narrativeMode: 'reality'
+        },
+        reason: '补充使用能力'
+      })
+      const assertedFact = fixture.sqlite
+        .prepare<[string], { id: string }>(
+          `SELECT id FROM facts
+            WHERE asserted_in_chapter_id = ? AND status = 'active'`
+        )
+        .get(fixture.chapterId)!
+      fixture.factOverrides.applyCorrection({
+        chapterId: fixture.chapterId,
+        action: 'suppress',
+        factId: assertedFact.id,
+        reason: '其实没有使用能力'
+      })
+
+      const overrideRows = fixture.sqlite
+        .prepare<[string], { action: string; match_key: string }>(
+          `SELECT action, match_key FROM fact_overrides
+            WHERE chapter_id = ? ORDER BY rowid`
+        )
+        .all(fixture.chapterId)
+      expect(overrideRows.map((row) => row.action)).toEqual(['assert', 'suppress'])
+      expect(overrideRows[0]?.match_key).toBe(overrideRows[1]?.match_key)
+
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      const revisionId = started.revision!.id
+      const extraction = makeExtraction(fixture.ids)
+      extraction.facts = [
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '林昼在钟楼下听见影说话',
+          confidence: 0.92
+        }
+      ]
+      const provider = new FakeAiProvider()
+      provider.enqueue(extraction)
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      // An unknown-time use would raise an L0 medium issue if it survived.
+      expect(result.issues).toEqual([])
+      expect(result.candidates).toEqual({ total: 3, pending: 3, accepted: 0, rejected: 0 })
+      expect(
+        fixture.sqlite
+          .prepare<[string], { count: number }>(
+            `SELECT COUNT(*) AS count FROM fact_candidates
+              WHERE revision_id = ? AND kind = 'fact'`
+          )
+          .get(revisionId)?.count
+      ).toBe(0)
+      expect(
+        fixture.sqlite
+          .prepare<[string], { count: number }>(
+            `SELECT COUNT(*) AS count FROM facts
+              WHERE asserted_in_chapter_id = ? AND status = 'active'`
+          )
+          .get(fixture.chapterId)?.count
+      ).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('does not resurrect a replaced-then-suppressed fact during revision re-analysis', async () => {
+    const fixture = createFixture()
+    try {
+      const firstExtraction = makeExtraction(fixture.ids)
+      firstExtraction.facts = [
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '林昼在钟楼下听见影说话',
+          confidence: 0.92
+        }
+      ]
+      const firstProvider = new FakeAiProvider()
+      firstProvider.enqueue(firstExtraction)
+      const analyzed = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: firstProvider,
+        model: 'test-model'
+      })
+      expect(analyzed.status).toBe('ready')
+      expect(analyzed.issues).not.toContainEqual(
+        expect.objectContaining({ severity: 'blocker' })
+      )
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      const originalFact = fixture.sqlite
+        .prepare<[string], { id: string }>(
+          `SELECT id FROM facts
+            WHERE asserted_in_chapter_id = ? AND status = 'active'`
+        )
+        .get(fixture.chapterId)!
+      fixture.factOverrides.applyCorrection({
+        chapterId: fixture.chapterId,
+        action: 'replace',
+        factId: originalFact.id,
+        patch: { value: '预知' },
+        reason: '改为预知'
+      })
+      const replacedFact = fixture.sqlite
+        .prepare<[string], { id: string; value_json: string }>(
+          `SELECT id, value_json FROM facts
+            WHERE asserted_in_chapter_id = ? AND status = 'active'`
+        )
+        .get(fixture.chapterId)!
+      expect(replacedFact.id).not.toBe(originalFact.id)
+      expect(replacedFact.value_json).toBe(JSON.stringify('预知'))
+      fixture.factOverrides.applyCorrection({
+        chapterId: fixture.chapterId,
+        action: 'suppress',
+        factId: replacedFact.id,
+        reason: '删除预知'
+      })
+
+      const overrideRows = fixture.sqlite
+        .prepare<[string], { action: string; match_key: string }>(
+          `SELECT action, match_key FROM fact_overrides
+            WHERE chapter_id = ? ORDER BY rowid`
+        )
+        .all(fixture.chapterId)
+      expect(overrideRows.map((row) => row.action)).toEqual(['replace', 'suppress'])
+      expect(overrideRows[0]?.match_key).not.toBe(overrideRows[1]?.match_key)
+
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      const revisionId = started.revision!.id
+      const revisionExtraction = makeExtraction(fixture.ids)
+      revisionExtraction.facts = [
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'uses_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: null,
+          validToTick: null,
+          timePrecision: 'unknown',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '林昼在钟楼下听见影说话',
+          confidence: 0.92
+        }
+      ]
+      const provider = new FakeAiProvider()
+      provider.enqueue(revisionExtraction)
+
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId,
+        provider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      expect(result.issues).toEqual([])
+      expect(result.candidates).toEqual({ total: 3, pending: 3, accepted: 0, rejected: 0 })
+      expect(
+        fixture.sqlite
+          .prepare<[string], { count: number }>(
+            `SELECT COUNT(*) AS count FROM fact_candidates
+              WHERE revision_id = ? AND kind = 'fact'`
+          )
+          .get(revisionId)?.count
+      ).toBe(0)
+      expect(
+        fixture.sqlite
+          .prepare<[string], { count: number }>(
+            `SELECT COUNT(*) AS count FROM facts
+              WHERE asserted_in_chapter_id = ? AND status = 'active'`
+          )
+          .get(fixture.chapterId)?.count
+      ).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
 })

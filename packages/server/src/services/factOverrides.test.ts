@@ -109,7 +109,7 @@ describe('applyFactOverridesToCandidates', () => {
     expect(result).toEqual([event, factCandidate(otherFact), knowledge, foreshadow])
   })
 
-  it('replaces matching facts with the first matching override, sets confidence 1, and keeps the quote', () => {
+  it('replaces matching facts, overlays provided fields, sets confidence 1, and keeps the quote', () => {
     const fact = makeFact()
     const key = factSemanticKey(fact)
     const payload: FactOverridePayload = {
@@ -121,20 +121,11 @@ describe('applyFactOverridesToCandidates', () => {
       validFromTick: 4,
       validToTick: 9
     }
-    const first = makeOverride({
-      id: 'replace-1',
-      action: 'replace',
-      matchKey: key,
-      payload
-    })
-    const second = makeOverride({
-      id: 'replace-2',
-      action: 'replace',
-      matchKey: key,
-      payload: { value: '另一条能力' }
-    })
 
-    const result = applyFactOverridesToCandidates([factCandidate(fact)], [first, second])
+    const result = applyFactOverridesToCandidates(
+      [factCandidate(fact)],
+      [makeOverride({ id: 'replace-1', action: 'replace', matchKey: key, payload })]
+    )
 
     expect(result).toHaveLength(1)
     expect(result[0]).toEqual(
@@ -305,15 +296,9 @@ describe('applyFactOverridesToCandidates', () => {
     })
   })
 
-  it('suppresses a matching fact even when a replace override also exists, and lets an assert re-add the key without a remaining candidate', () => {
+  it('composes suppress then assert in order so the later assert wins', () => {
     const fact = makeFact()
     const key = factSemanticKey(fact)
-    const replace = makeOverride({
-      id: 'replace',
-      action: 'replace',
-      matchKey: key,
-      payload: { value: '被替换' }
-    })
     const suppress = makeOverride({
       id: 'suppress',
       action: 'suppress',
@@ -333,13 +318,139 @@ describe('applyFactOverridesToCandidates', () => {
       reason: '重新补充'
     })
 
-    expect(applyFactOverridesToCandidates([factCandidate(fact)], [replace, suppress])).toEqual([])
     expect(
       applyFactOverridesToCandidates([factCandidate(fact)], [suppress, assert])
     ).toEqual([
       factCandidate({
         ...fact,
         quote: '作者修正：重新补充',
+        confidence: 1
+      })
+    ])
+  })
+
+  it('removes an asserted fact when a later suppress matches its key', () => {
+    const key = factSemanticKey(makeFact())
+    const assert = makeOverride({
+      id: 'assert',
+      action: 'assert',
+      matchKey: key,
+      payload: {
+        subjectId: 'hero',
+        predicate: 'has_ability',
+        objectId: null,
+        value: '灵视'
+      },
+      reason: '先补充'
+    })
+    const suppress = makeOverride({
+      id: 'suppress',
+      action: 'suppress',
+      matchKey: key,
+      payload: null
+    })
+
+    // With no candidate the assert appends, then the later suppress removes it.
+    expect(applyFactOverridesToCandidates([], [assert, suppress])).toEqual([])
+    // With the extracted candidate present the assert is a no-op, then suppress drops it.
+    expect(
+      applyFactOverridesToCandidates([factCandidate(makeFact())], [assert, suppress])
+    ).toEqual([])
+  })
+
+  it('transforms replace chains in order and applies each replace to every matching candidate', () => {
+    const fact = makeFact()
+    const firstKey = factSemanticKey(fact)
+    const secondKey = factSemanticKey({ ...fact, value: '预知' })
+    const replaceOne = makeOverride({
+      id: 'replace-1',
+      action: 'replace',
+      matchKey: firstKey,
+      payload: { value: '预知' }
+    })
+    const replaceTwo = makeOverride({
+      id: 'replace-2',
+      action: 'replace',
+      matchKey: secondKey,
+      payload: { value: '幻视' }
+    })
+
+    const result = applyFactOverridesToCandidates(
+      [factCandidate(fact), factCandidate(fact)],
+      [replaceOne, replaceTwo]
+    )
+
+    expect(result).toEqual([
+      factCandidate({ ...fact, value: '幻视', confidence: 1 }),
+      factCandidate({ ...fact, value: '幻视', confidence: 1 })
+    ])
+  })
+
+  it('drops the replaced key when a later suppress targets the new key', () => {
+    const fact = makeFact()
+    const factKey = factSemanticKey(fact)
+    const replacedKey = factSemanticKey({ ...fact, value: '预知' })
+    const event: ExtractionCandidate = {
+      kind: 'event',
+      data: {
+        title: '雨夜低语',
+        description: '低语。',
+        participantIds: ['hero'],
+        locationId: null,
+        storyTick: 1,
+        narrativeMode: 'reality',
+        truthStatus: 'true',
+        quote: '雨夜低语',
+        confidence: 0.9
+      }
+    }
+    const replace = makeOverride({
+      id: 'replace',
+      action: 'replace',
+      matchKey: factKey,
+      payload: { value: '预知' }
+    })
+    const suppress = makeOverride({
+      id: 'suppress',
+      action: 'suppress',
+      matchKey: replacedKey,
+      payload: null
+    })
+
+    expect(
+      applyFactOverridesToCandidates([factCandidate(fact), event], [replace, suppress])
+    ).toEqual([event])
+  })
+
+  it('transforms an asserted fact through a later replace without leaving the original key behind', () => {
+    const fact = makeFact()
+    const factKey = factSemanticKey(fact)
+    const assert = makeOverride({
+      id: 'assert',
+      action: 'assert',
+      matchKey: factKey,
+      payload: {
+        subjectId: 'hero',
+        predicate: 'has_ability',
+        objectId: null,
+        value: '灵视'
+      },
+      reason: '先补充'
+    })
+    const replace = makeOverride({
+      id: 'replace',
+      action: 'replace',
+      matchKey: factKey,
+      payload: { value: '预知' }
+    })
+
+    const result = applyFactOverridesToCandidates([], [assert, replace])
+
+    expect(result).toEqual([
+      factCandidate({
+        ...fact,
+        value: '预知',
+        quote: '作者修正：先补充',
         confidence: 1
       })
     ])
