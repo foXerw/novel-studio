@@ -101,6 +101,7 @@ export interface BookReviewContextInput {
   volumes: LongReviewVolumeInfo[]
   facts: LongReviewFactInfo[]
   foreshadows: LongReviewForeshadowInfo[]
+  entities: LongReviewEntityInfo[]
   budgetTokens?: number
 }
 
@@ -471,8 +472,8 @@ export function buildVolumeReviewContext(input: VolumeReviewContextInput): LongR
  * summaries in narrative order, all foreshadows, and the fact ledger overview.
  * Never includes full chapter prose. Drop order: oldest summaries first, then
  * foreshadows, facts, and volumes last; `book-meta` and `stale-note` are
- * mandatory. Book input carries no entity roster, so fact ids fall back to raw
- * ids.
+ * mandatory. Facts resolve entity ids to names via `entities`, falling back to
+ * raw ids for unknown entities and `世界` for a null subject.
  */
 export function buildBookReviewContext(input: BookReviewContextInput): LongReviewContext {
   const budgetTokens = input.budgetTokens ?? L3_CONTEXT_BUDGET_TOKENS
@@ -503,7 +504,8 @@ export function buildBookReviewContext(input: BookReviewContextInput): LongRevie
     sections.push(makeSection('foreshadows', '伏笔总览', foreshadows))
   }
 
-  const facts = factLines(input.facts, new Map())
+  const entityNames = new Map(input.entities.map((entity) => [entity.id, entity.name]))
+  const facts = factLines(input.facts, entityNames)
   if (facts !== '') {
     sections.push(makeSection('facts', '事实账本概览', facts))
   }

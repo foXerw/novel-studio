@@ -555,6 +555,16 @@ describe('buildBookReviewContext', () => {
           narrativeMode: 'unreliable',
           validFromTick: 3,
           validToTick: 9
+        }),
+        makeFact({
+          subjectId: 'ghost-id',
+          predicate: 'member_of',
+          objectId: 'unknown-org',
+          value: null,
+          truthStatus: 'unknown',
+          narrativeMode: 'flashback',
+          validFromTick: null,
+          validToTick: null
         })
       ],
       foreshadows: [
@@ -566,6 +576,15 @@ describe('buildBookReviewContext', () => {
           plantedInOrder: 2,
           dueByOrder: 4,
           importance: 'medium'
+        })
+      ],
+      entities: [
+        makeEntity(),
+        makeEntity({
+          id: 'city-id',
+          name: '无光之城',
+          type: 'location',
+          summary: '被抹去的城市。'
         })
       ]
     }
@@ -647,15 +666,29 @@ describe('buildBookReviewContext', () => {
     expect(foreshadows).toContain('埋设：第2章')
     expect(foreshadows).toContain('应于：第4章')
 
-    // Book input has no entity roster, so fact ids fall back to raw ids.
+    // Facts resolve known entity ids to names, fall back to raw ids, and map null subject to 世界.
     expect(sections.get('facts')!.content).toBe(
       [
-        '- 世界 位于：city-id（真实·现实；有效期不限）',
-        '- hero-id 目标：找到真相（声称·不可靠叙述；故事时间 3–9（含起点，不含终点））'
+        '- 世界 位于：无光之城（真实·现实；有效期不限）',
+        '- 林昼 目标：找到真相（声称·不可靠叙述；故事时间 3–9（含起点，不含终点））',
+        '- ghost-id 隶属于：unknown-org（未知·回忆；有效期不限）'
       ].join('\n')
     )
     // Book context has no characters section.
     expect(context.sections.some((section) => section.id === 'characters')).toBe(false)
+  })
+
+  it('falls back to raw fact ids when book entities are empty', () => {
+    const input = bookInput()
+    const context = buildBookReviewContext({ ...input, entities: [] })
+    const facts = context.sections.find((section) => section.id === 'facts')?.content ?? ''
+    expect(facts).toBe(
+      [
+        '- 世界 位于：city-id（真实·现实；有效期不限）',
+        '- hero-id 目标：找到真相（声称·不可靠叙述；故事时间 3–9（含起点，不含终点））',
+        '- ghost-id 隶属于：unknown-org（未知·回忆；有效期不限）'
+      ].join('\n')
+    )
   })
 
   it('omits the stale note when no canon chapter is stale', () => {
@@ -675,7 +708,8 @@ describe('buildBookReviewContext', () => {
       storyContract: null,
       volumes: [],
       facts: [],
-      foreshadows: []
+      foreshadows: [],
+      entities: []
     })
     expect(context.sections.map((section) => section.id)).toEqual(['book-meta'])
     expect(context.sections[0]!.label).toBe('全书概要')
