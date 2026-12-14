@@ -812,7 +812,9 @@ L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以
 将问题置 `dismissed`，之后的审阅会按去重键
 （`l1:<chapterId>:<category>:<归一化 anchor_quote 或 title>`）跳过该作者已驳回的发现，不再
 重复创建。非空 `anchor_quote` 必须是当前正文的逐字引文，否则该问题不入库；`anchor_quote`
-为 NULL 的整体性建议允许保留。L0 blocker 在 M4 不可驳回（M5 例外流程）。
+为 NULL 的整体性建议允许保留。L0 blocker 不可驳回；自 M5 起可经 `consistency_exceptions`
+标为带理由和范围的例外（`scope` 为 `chapter`/`book`，可撤销），例外激活时解除定稿门禁并注入
+生成上下文的 `exceptions` 段，撤销后问题恢复 `open` 并重新阻断（见 §4.12）。
 
 #### `review_issue_links`
 
@@ -854,6 +856,8 @@ L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以
 | suggested_fix | TEXT | |
 | auto_fixable | INTEGER | 0/1 |
 | status | TEXT | `pending`/`applied`/`dismissed`/`exception` |
+| resolution_reason | TEXT | NULL；处理/应用/例外理由（v6） |
+| resolved_at | TEXT | NULL；解决时间（v6） |
 | created_at / updated_at | TEXT | |
 
 #### `impact_evidence`
@@ -919,7 +923,8 @@ L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以
 
 #### `fact_corrections`
 
-用户自然语言/UI 纠正事实的提案。
+用户自然语言/UI 纠正事实的提案。**M5 未使用**：M5 的事实纠正走下方 `fact_overrides` 的
+`chapter` 作用域即时修正；自然语言提案（故事医生）仍留待 M6+。
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -942,10 +947,10 @@ L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以
 | chapter_id | TEXT | NOT NULL |
 | revision_id | TEXT | NULL；`revision` 作用域用 |
 | target_fact_id | TEXT | NULL，FK facts；纠正既有事实时用 |
-| match_key | TEXT | 抽取匹配键：subject/predicate/object/quote 的归一化哈希 |
+| match_key | TEXT | 抽取匹配键：`factSemanticKey`（subject/predicate/object/归一化 value），M5 v6 实现 |
 | action | TEXT | `suppress`/`assert`/`replace` |
 | payload_json | TEXT | `assert`/`replace` 的新事实载荷 |
-| scope | TEXT | `revision`/`chapter`/`project` |
+| scope | TEXT | `revision`/`chapter`/`project`（M5 忽略 `revision`；即时修正写 `chapter`） |
 | reason | TEXT | 用户理由 |
 | status | TEXT | `active`/`revoked` |
 | created_by | TEXT | `user`/`ai` |
@@ -953,6 +958,7 @@ L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以
 
 应用顺序：抽取 → 应用 overrides → 校验 → 入账。`suppress` 让匹配的抽取结果不进入 Canon；`assert` 补一条事实；`replace` 替换对象/值/状态。
 若文本直接断言与 override 相反：账本以 override 为准，UI 标“文本与修正不一致”，让用户选择改正文、标 claim/不可靠叙述，或撤销 override。
+M5 的实现细节（顺序组合、即时修正、影响项与审计）见 §4.12。
 
 #### Bible/规划/锚点的依赖链接
 
@@ -995,7 +1001,8 @@ L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以
 
 索引：`anchor_id`、`(link_type, link_id)`。
 
-这三张表让“改设定/改规划/改锚点”的影响分析有确定入口。
+这三张表让“改设定/改规划/改锚点”的影响分析有确定入口。**M5 未创建/未使用**这些链接表
+（当前只有事实间的 `fact_dependencies`）；Bible/规划/锚点影响仍留待 M6+。
 
 ---
 
@@ -1091,7 +1098,7 @@ M2 只落地“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”的�
   Markdown 文本域 + 防抖自动保存，不写 `content_json`，不计算场景偏移。
 - **生成**：结构化非流式 `{ content, summary }`，一次一章；不做流式、行内改写或批量生成。
 - **推迟**：事实/认知/事件、L0/L1 审阅、影响分析与 Canon 修订均未在 M2 落地；
-  `facts` 等表与相关查询暂为设计占位。
+  `facts` 等表与相关查询在 M2 时为设计占位（M3–M5 已分别落地，见 §4.10–§4.12）。
 
 ### 4.10 M3 一致性引擎实现说明
 
@@ -1123,11 +1130,12 @@ M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态
   `true` + `reality`/`flashback` 进入世界状态桶，`claim`/`belief`/`unknown` 进入声称桶；
   认知要求 `learned_in_order <= N`、状态为 `knows`/`suspects`/`false_belief`，并受
   `learned_at_tick` 约束；伏笔要求 `status='open'` 且 `planted_in_order <= N`。M3 不做
-  §5.1 Step 1 的实体预过滤（数据规模小，按全表选择），实体进展线留待 M5+。
+  §5.1 Step 1 的实体预过滤（数据规模小，按全表选择），实体进展线留待 M6+。
 - **0.8 自动接受阈值**：`confidence >= 0.8`（含）为高置信度。高置信度候选参与 L0，并在
   Canon 定稿时应用；低置信度（`< 0.8`）保持 `pending`，不参与 L0 阻断、不进入状态切片、
   不进入上下文。M3 没有 `fact_overrides`/`fact_corrections`，作者不能在接受前修正候选；
-  M4 提供仅限当前草稿的候选接受/拒绝（见 §4.11），接受前修正候选仍留待 M5+。
+  M4 提供仅限当前草稿的候选接受/拒绝（见 §4.11）；M5 提供已定稿章节的事实纠正与持久
+  override（见 §4.12），故事医生自然语言提案（`fact_corrections`）留待 M6+。
 - **定稿应用**：单个 SQLite 事务内先完成既有 Canon 校验（`ready`、无 blocker、正文非空、
   摘要存在、规划已批准），再提升版本/摘要/章节、递增 `ledger_version`、写审计，并应用
   最新已完成 run 的高置信度候选：事实行 + 章节 order 上的初始 `fact_reveals`、事件行、
@@ -1135,10 +1143,10 @@ M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态
   同名 open 伏笔，缺少埋设会中止并整体回滚）。章节 `story_time_*` 来自 run 的
   `chapterTime`；低置信度候选保持 `pending`。任一应用步骤失败都回滚整个定稿，不留下
   canon/ledger/账本半状态。
-- **M3 未使用**：`fact_dependencies`、`fact_corrections`、`fact_overrides`、
-  `change_sets`、`impact_items`/`impact_evidence`、`consistency_exceptions` 仍为设计占位；
-  L1 已在 M4 落地（见 §4.11）；L2/L3、锚点检查、Canon 修订、影响分析、事实覆盖/纠正与
-  故事医生留待 M5+。
+- **M3 未使用（后续进展）**：`fact_dependencies`、`fact_overrides`、`change_sets`、
+  `impact_items`/`impact_evidence`、`consistency_exceptions` 在 M3 时为设计占位，已在 M5
+  落地（见 §4.12）；L1 已在 M4 落地（见 §4.11）；`fact_corrections`（故事医生自然语言提案）、
+  L2/L3、锚点检查与 Bible/规划/锚点影响留待 M6+。
 
 ### 4.11 M4 章级审阅与候选处理实现说明
 
@@ -1160,12 +1168,14 @@ M4 落地“可选章级审阅 + 候选人工裁决 + 生成上下文快照 + �
   上一轮仍 `open` 的 L1 问题置为 `dismissed` 并记录
   `resolution_reason='已被新一轮章级审阅替换'`；作者驳回必须提供非空理由，记录在
   `resolution_reason`。作者驳回的 L1 去重键在后续审阅中被跳过，不会重复创建（系统替换理由
-  不参与该抑制）。L0 blocker 不可驳回（M5 例外流程），其余 L0/L1 问题可驳回。
+  不参与该抑制）。L0 blocker 不可驳回；M5 起可标为带理由和范围的例外，其余 L0/L1 问题
+  仍可驳回（见 §4.12）。
 - **候选处理（仅当前草稿）**：`ChapterRepository.commit` 应用候选的条件是
   `confidence >= 0.8` 或候选行 `status='accepted'`；`rejected` 永不应用，未处理的低置信度
   行保持 `pending`。`acceptCandidate`/`rejectCandidate` 只接受当前草稿 revision 的候选；
-  已定稿章节的候选返回 `INVALID_INPUT('已定稿章节的候选请在 M5 修正中处理')`，旧草稿候选
-  返回 `INVALID_INPUT('只能处理当前草稿版本的候选')`。候选解析只改
+  已定稿章节的候选返回 `INVALID_INPUT('已定稿章节的候选请在 M5 修正中处理')`（M5 中通过
+  “事实”页的 `fact_overrides` 即时修正处理，候选本身仍不可逐条裁决），旧草稿候选返回
+  `INVALID_INPUT('只能处理当前草稿版本的候选')`。候选解析只改
   `fact_candidates.status`/`resolved_at`，账本写入仍只发生在定稿事务内。重复接受/拒绝同一
   状态幂等，翻转已处理候选被拒绝。
 - **生成上下文快照**：`ChapterService.generateDraft` 在调用模型前计算预算化上下文，并把
@@ -1179,8 +1189,127 @@ M4 落地“可选章级审阅 + 候选人工裁决 + 生成上下文快照 + �
   `review_runs` 只保存输入/输出 token；缓存 token 只在账本中。`ChapterReviewView.usage`
   汇总当前项目的 generation/extraction/review_l1 等已发生 feature，token 之外没有货币估算
   或预算执行。
-- **M4 未使用**：L2/L3 运行、审阅例外、批量操作、项目级收件箱、影响分析、Canon 修订、
-  `fact_corrections`/`fact_overrides`、故事医生与货币预算仍为设计占位，留待 M5+。
+- **M4 未使用（后续进展）**：L2/L3 运行、审阅例外、批量操作、项目级收件箱、影响分析、
+  Canon 修订、`fact_corrections`/`fact_overrides`、故事医生与货币预算在 M4 时为设计占位；
+  其中审阅例外、影响分析、Canon 修订、`fact_overrides` 已在 M5 落地（见 §4.12），
+  `fact_corrections`/故事医生、L2/L3、批量操作、项目级收件箱与货币预算留待 M6+。
+
+### 4.12 M5 修订与影响实现说明
+
+M5 落地“修订章节 / 纠正事实 → 确定性影响 → 一致性债 → 修复草稿 → 例外”的闭环，以下为
+已实现约定（§4.4、§4.7、§5.2、§8.2 的落地子集）：
+
+- **Schema v6**：`project.db` 前向迁移新增六张表，无 ALTER，旧数据保留：
+  `fact_dependencies`（`from_fact_id`/`to_fact_id`/`relation`/`confidence`/`source`/`status`，
+  UNIQUE `(from,to,relation)`）、`change_sets`、`impact_items`（含 `resolution_reason`/
+  `resolved_at`、`auto_fixable` 0/1）、`impact_evidence`、`consistency_exceptions`、
+  `fact_overrides`。索引覆盖依赖两端、change set/状态/目标、证据归属、例外目标/撤销时间、
+  override 章节/状态/匹配键。schema 版本高于 6 仍以 `SCHEMA_TOO_NEW` 拒绝。
+- **修订生命周期**：`startRevision(chapterId)` / `beginRevision(chapterId, draft, meta)` 要求
+  章节为 `canon` 且有 canon revision，且不存在比 canon revision 更新的草稿 revision，否则以
+  `只有已定稿章节可以修订` / `章节已有未定稿的草稿` 拒绝。新 revision 的
+  `revision_no = max + 1`、`parent_revision_id = 旧 canon`、`root_revision_id = 旧根`，
+  复制 canon 正文（或采用修复草稿内容）并暂存一条引用新 revision 的 `draft` 摘要；
+  `startRevision` 记 `source='human'`/`model=NULL`/`prompt_version_id=NULL`/`context_json=NULL`，
+  `beginRevision` 记录调用方元数据与上下文快照。章节置 `drafting`，但
+  `canon_revision_id`、旧 canon revision 与 active 摘要保持不变；再次修订会因已有草稿被拒。
+  当前版本选择优先取比 canon 新的最高 `revision_no` 草稿，否则取 canon revision。
+- **修订分析与上下文**：修订草稿的抽取分析与生成/修复上下文都读取严格早于本章的状态切片
+  `stateSlice(order - 1, …)`，因此不会看到本章即将被替换的旧 canon 账本；章节分析使用
+  `storyTick=null`，上下文使用章节已记录的故事时间起点。L1 审阅同样使用
+  `stateSlice(order - 1, null)`，修订的旧 canon 行不会泄入建议审阅。定稿仍要求当前草稿
+  `analysisStatus='ready'`、存在已完成抽取运行、无 open L0 blocker、规划已批准、暂存摘要
+  引用该 revision。
+- **修订定稿的账本替换**：在同一个 SQLite 事务内，先完成 canon 校验并提升版本/摘要/章节、
+  递增 `ledger_version`；随后替换本章贡献：
+  1. 本章所有 active 事实置 `superseded`；应用新候选后将语义键（`factSemanticKey`）匹配的
+     新旧事实以 `superseded_by_id` 关联（未匹配者为 NULL）。
+  2. 删除本章 `events`（`chapter_id`）、`knowledge`（`learned_in_chapter_id`）、
+     `foreshadow_links`（`chapter_id`）旧行。
+  3. 将本章回收的 `foreshadows`（`resolved_chapter_id = 本章`）回退为 `open`、清空
+     `resolved_chapter_id`/`payoff_quote`；本章埋设但新候选未重植的 `open` 伏笔置
+     `abandoned`（已回收的保持 `resolved` 以便报告影响）。
+  4. 重植同名伏笔（归一化标题匹配、同 `planted_chapter_id`）复用既有行与 id，更新描述/
+     相关实体/到期章/埋设引文并保留/恢复状态（`abandoned` 可重新打开为 `open`），不插入重复行。
+  5. 应用候选后、重建依赖前，用**重建前**的依赖边与本章旧/新事实运行影响引擎，写入
+     `change_sets`（`scope='chapter'`、`base_revision_id=旧 canon`、`new_revision_id=新
+     revision`、有影响项时 `ready`、否则 `applied`）与影响项/证据；首次定稿不建 change set。
+  6. 应用针对本章的待处理影响项，重建规则依赖，最后将本章更新为 `consistency_status='ok'`、
+     `stale_since=NULL`、`verified_ledger_version=ledger_version`；旧 canon revision 与
+     active 摘要置 `superseded`，新 revision/摘要提升为 `canon`/`active`，写
+     `chapter`/`approve` 审计。任一步失败整体回滚。
+- **确定性依赖与影响**：`deriveFactDependencyEdges` 只为世界事实（`truthStatus='true'` 且
+  `narrativeMode` 为 `reality`/`flashback`）建 `requires` 边：`uses_ability → has_ability`、
+  `uses_item → owns`，要求同非空主体、相同非空 `objectId ?? value` 键、`[from,to)` 有效期
+  重叠，排除自环与重复，结果按事实 id 确定性排序。`rebuildRuleDependencies` 先删除
+  `source='rule'` 边，保留抽取/人工边并跳过已存在的 `(from,to,relation)` 键后重插规则边；
+  运行时打开项目、每次 canon 定稿（含首次）与每次事实修正都会重建；**预览不重建、不写库**。
+  影响引擎按事实语义键 + 真值/叙事模式/有效期/时间精度做 diff（`removed`/`changed.before`
+  为变更旧事实，`added` 为新事实）。对每个变更旧事实沿 active/uncertain 依赖边（忽略
+  `stale` 边）找直接下游：依赖事实缺失、同章或目标章 `order <= 改动章 order` 时跳过；
+  边为 uncertain 或 `confidence < 0.8` 时降级 `medium`，否则 `requires` 且依赖事实为
+  `uses_ability`/`uses_item` 时为 `blocker`，其余为 `high`。被移除埋设且下游仍有回收的伏笔
+  产生 `high` 影响。影响按目标章分组（每章一项、取最高严重度、原因以 `；` 连接、证据去重、
+  按严重度再按章序排序）。汇总格式为
+  `第N章修订：移除 X 条、变更 Y 条、新增 Z 条事实，影响 K 个下游章节`（0 项时为
+  `未影响下游章节`）。M5 只做直接依赖一跳，不做递归传递闭包；§5.2 的递归查询为后续设计。
+- **change set / 影响项 / stale 生命周期**：影响项初始 `pending`；作者可经 `ImpactService.resolveImpact`
+  带非空理由 `dismiss` 或置 `exception`，仅 pending 项可处理。重新定稿目标章节时，所有
+  `target_type='chapter'` 且 pending 的项置 `applied`、`resolution_reason='章节已重新定稿'`、
+  写 `resolved_at`。change set 的状态由项聚合刷新：仍有 pending 时保持 `ready`；无 pending 后
+  若存在 applied 项为 `applied`，否则为 `dismissed`；`applied_at` 在首次 applied 时补齐。
+  `insertChangeSetInTx` 对项的不同目标章节写 `consistency_status='stale'` 并用
+  `COALESCE(stale_since, now)` 保留首次 stale 时间；`verified_ledger_version` 保持旧值。
+  每次定稿或事实修正均递增 `project.ledger_version`；重新定稿章节恢复 `ok`、清空 `stale_since`
+  并把 `verified_ledger_version` 设为当前 ledger version。overview 按章序返回 stale 章节、
+  按创建时间倒序返回 change set、按 pending 优先/严重度/时间倒序返回影响项。
+- **事实 override 管线**：`listActiveForChapter` 只加载 `status='active'` 且
+  `scope='project'` 或（`scope='chapter'` 且 `chapter_id=本章`）的行，按 rowid 顺序；
+  `scope='revision'` 在 M5 忽略，损坏 payload 跳过而不崩溃。分析在抽取之后、L0 与候选
+  持久化之前按创建顺序应用 override：`suppress` 丢弃当前语义键匹配的 fact 候选；`replace`
+  覆盖 payload 提供的字段、保留原引文并把置信度置 1（后续 override 按新语义键匹配）；
+  `assert` 仅当无匹配键候选时追加合成 fact（默认 `truth:'true'`/`reality`/`unknown`/空时间，
+  引文 `作者修正：<reason>`、置信度 1）。非 fact 候选原样通过；输出顺序为存活候选后按
+  override 顺序追加 assert。立即修正要求章节为 canon 且有 canon revision、理由 trim 后非空，
+  在校验器与实体后于单事务内：写 active `fact_overrides`（`scope='chapter'`、
+  `created_by='user'`、`match_key=factSemanticKey`、`target_fact_id` 仅 suppress/replace、
+  payload 为 patch/规范化 assertion 或 NULL）；`suppress` 将旧事实置 `retconned`；
+  `replace` 插入新 active 事实（沿用主体/谓词/揭示与断言章/来源 revision/引文/置信度，
+  应用对象/值/真值/模式 patch）、写 `作者修正` reveal（章节 order）、旧事实置 `superseded`
+  并填 `superseded_by_id`；`assert` 插入置信度 1、`source_quote='作者修正：<reason>'` 的
+  active 事实与 `作者修正` reveal。suppress/replace 还会用引擎计算下游影响并前置/合并一条
+  指向本章的高严重度“正文与作者修正不一致”项（`targetType='chapter'`，理由
+  `正文与作者修正不一致：正文仍支持「…」，账本已按修正更新。`，证据旧事实 + 章节）；
+  assert 无影响项且 change set 直接 `applied`。修正统一写 `change_sets`（`scope='fact'`、
+  `target_id` 为被修正事实或新断言事实 id、base/new revision 为 NULL）、重建规则依赖、
+  递增 ledger version、写 `audit_log`（`entity_type='fact'`、`action='update'`、`actor='user'`、
+  `reason` 与包含 `overrideId/action/matchKey` 的 `after_json`）。任一步失败整体回滚。
+  事实页读取接口返回本章 active 事实（含主体/对象名称解码）、active override（最新在前）与
+  可按名选择的实体列表；仅 canon 章节 `editable=true`。
+- **L0 例外与上下文**：`addException(issueId, reason, scope)` 只接受 open 的
+  `L0`/`blocker`（理由 trim 非空，scope 为 `chapter`/`book`；schema 允许 `volume`/`arc` 但
+  M5 不映射到章节上下文），插入 `consistency_exceptions`（`target_type='issue'`）并在同一
+  事务把问题置 `status='exception'`、填 `exception_id` 与 `resolution_reason`；
+  `revokeException(exceptionId)` 写 `revoked_at` 并把关联问题恢复为 `open`、清空
+  `exception_id`/`resolution_reason`。定稿门禁仍只检查 open blocker，因此激活例外允许定稿；
+  撤销后旧问题重新打开，后续新草稿仍需新的例外或修复才能定稿。L0 blocker 仍不可用
+  `dismissIssue` 驳回。激活例外注入生成/修复上下文：`exceptions` 段位于 anchors 之后、不可
+  被预算裁剪，内容为每行 `- <reason>（范围：本章/全书）`；`chapter` 范围匹配问题所属
+  review run 的目标章节，`book` 范围对所有章节生效，撤销或孤立链接不注入。
+- **预览只读与修复任务**：`ImpactService.previewImpact(chapterId, revisionId)` 只接受当前草稿
+  revision；`canonRevisionId === null` 时直接返回 `首次定稿不会影响下游章节`（不要求分析）；
+  修订预览要求分析 `ready`，用当前账本快照与最新已完成抽取运行的可应用候选（非 rejected 且
+  accepted 或置信度 >= 0.8）运行同一影响引擎，只返回内存投影，不写 change set/影响项/stale/
+  依赖。`ImpactRepairJobService.startRepair` 只接受 pending 的章节影响项且目标章节为 canon
+  （已有草稿时提示直接处理草稿），创建持久化 `impact` 任务（target 为章节）：将影响项理由/
+  建议/证据拼成 ≤2000 字符的指令，`context.previewForRepair` 额外加入目标章当前 canon 正文的
+  `current-body` 段；以 `chapter.repair.v1` 提示词生成 `{content, summary}`，用
+  `beginRevision` 建父级为新 canon 的草稿 revision 并保存上下文快照，再自动运行抽取/L0 分析；
+  **不会自动定稿**，影响项保持 pending；用量按项目记为 `impact` 与 `extraction`；分析失败
+  保留已保存草稿并令任务失败；任务处理前会再次校验影响项/章节状态，取消后不持久化草稿。
+- **明确留待 M6+**：L2/L3 审阅、故事医生自然语言提案（`fact_corrections`）、Bible/规划/锚点
+  粗粒度影响（`bible_dependencies`/`plan_links`/`anchor_links` 未创建）、LLM 语义影响、回滚 UI、
+  导出/发布阻断、货币成本与预算/限额、批量操作、审阅收件箱、实体进展线与新实体抽取。
 
 ---
 
@@ -1266,6 +1395,9 @@ JOIN facts f ON f.id = imp.fact_id;
 - `UNION` 去重并防环；`depth < 20` 是安全上限。
 - 结果映射回 `revealed_in_order > 改动章 order` 的章节，生成影响项。
 - 对 Bible/规划/锚点改动：从 `bible_dependencies`/`plan_links`/`anchor_links` 找入口，再进入事实图。
+- **M5 实现说明**：当前影响引擎只遍历与变更旧事实直接相连的 active/uncertain 依赖边
+  （一跳，不做上面的递归传递闭包），依赖边只来自世界事实的确定性规则；Bible/规划/锚点
+  链接表与递归遍历留待 M6+。详见 §4.12。
 
 ### 5.3 实体进展线（Progressions）
 
@@ -1416,24 +1548,31 @@ SQLite 单库可轻松处理；主要成本是 AI，不是存储。
 5. 旧事实 `superseded`；新事实入账；
 6. 增量重审改动章 + 影响章。
 
+M5 已落地第 1–5 步的章节文本与事实纠正路径（`startRevision`/`previewImpact`/修订定稿/
+修复草稿/`fact_overrides`），Bible/规划/改动入口、自动增量重审与回滚 UI 留待 M6+；具体
+规则见 §4.12。
+
 ### 8.2.1 一致性债与 stale 标记
 
 - Canon 定稿是**按章原子提交**，不要求全书一次性一致。
-- 每次 canon 事实变化：`project.ledger_version + 1`。
+- 每次 canon 定稿或事实修正：`project.ledger_version + 1`。
 - 影响分析命中的下游章节：`chapters.consistency_status='stale'`、`stale_since=now`；其 `verified_ledger_version` 保持旧值。
 - 修复并重新校验后：`consistency_status='ok'`、`verified_ledger_version=当前 ledger_version`。
 - 有 stale 章节时：
   - 允许继续生成/写新章（新章用当前账本，不用 stale 章节的旧状态）；
-  - 导出/发布默认阻断，直到无 blocker 级影响项；
-  - L2/L3 可运行，但结果标注“基于部分未修复内容”。
-- 回滚：创建新 revision（不删除旧版）→ 重抽取 → 旧事实 `superseded` → 摘要按 revision 重新生成（旧摘要保留）→ 重新跑影响分析 → 下游重新标 stale。
+  - 导出/发布默认阻断，直到无 blocker 级影响项（**M5 未实现导出阻断，留待 M6+**）；
+  - L2/L3 可运行，但结果标注“基于部分未修复内容”（**M5 未实现 L2/L3，留待 M6+**）。
+- 回滚：创建新 revision（不删除旧版）→ 重抽取 → 旧事实 `superseded` → 摘要按 revision 重新生成（旧摘要保留）→ 重新跑影响分析 → 下游重新标 stale（M5 提供分支修订与重新定稿；专用回滚 UI 留待 M6+）。
 
 ### 8.2.2 人工覆盖与待确认
 
-- 抽取 → 应用 `fact_overrides` → 校验 → 入账/候选。
+- 抽取 → 应用 `fact_overrides` → 校验 → 入账/候选（M5 已实现持久 override 与已定稿章节的
+  即时事实修正，规则见 §4.12）。
 - `pending` 的 `fact_candidates` 不进入状态切片，也不参与 L0 硬校验；UI 显示“待确认 N 条”。章节可以在有 pending 候选时定稿，避免流程卡死。
-- 高严重度候选（如主要角色死亡、锚点相关）可按设置升级为“定稿前必须处理”。
-- override 与文本冲突时：账本以 override 为准，UI 标“文本与修正不一致”，让用户改正文/标 claim/撤销 override。
+- 高严重度候选（如主要角色死亡、锚点相关）可按设置升级为“定稿前必须处理”（M6+ 设置项）。
+- override 与文本冲突时：账本以 override 为准，M5 写本章高严重度“正文与作者修正不一致”影响项
+  并标 stale；UI 让用户改正文、标 claim/不可靠叙述，或进行新的修正（撤销 override 的专用入口
+  留待 M6+）。
 
 ### 8.3 删除/合并
 
