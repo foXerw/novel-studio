@@ -2015,7 +2015,7 @@ describe('createIpcHandlers', () => {
         ok: false,
         error: {
           code: 'INVALID_INPUT',
-          message: '已定稿章节的候选请在 M5 修正中处理'
+          message: '已定稿章节的候选暂不能处理，请在「事实」页纠正已入账事实'
         }
       })
     }

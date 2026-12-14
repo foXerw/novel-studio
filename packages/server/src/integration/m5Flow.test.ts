@@ -2050,6 +2050,104 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
     }
   })
 
+  it('truncates a long assert reason in the ledger and synthetic candidates without corrupting analysis', async () => {
+    const flow = createM5Flow()
+    try {
+      const ch1 = flow.chapterIds[0]!
+      await generateAndCommit(
+        flow,
+        ch1,
+        { content: CH1_CONTENT, summary: CH1_SUMMARY },
+        abilityOnlyExtraction(flow.ids)
+      )
+      const longReason = `${'修'.repeat(294)}😀${'正'.repeat(500)}`
+      const expectedQuote = `作者修正：${'修'.repeat(294)}`
+      expect(longReason.length).toBe(796)
+      expect(expectedQuote).toHaveLength(299)
+
+      const afterAssert = flow.chapterFacts.correct({
+        chapterId: ch1,
+        action: 'assert',
+        assertion: {
+          subjectId: flow.ids.hero,
+          predicate: 'owns',
+          objectId: flow.ids.key
+        },
+        reason: longReason
+      })
+      const ownsFact = afterAssert.facts.find((fact) => fact.predicate === 'owns')!
+      expect(ownsFact.quote).toBe(expectedQuote)
+      expect(ownsFact.quote!.length).toBeLessThanOrEqual(300)
+      expect(ownsFact.quote!.startsWith('作者修正：')).toBe(true)
+      expect(readFacts(flow.db).find((fact) => fact.id === ownsFact.id)).toMatchObject({
+        sourceQuote: expectedQuote,
+        status: 'active'
+      })
+      expect(afterAssert.overrides[0]).toMatchObject({
+        action: 'assert',
+        reason: longReason,
+        status: 'active'
+      })
+
+      const started = flow.chapterService.startRevision(ch1)
+      const revisionId = started.revision!.id
+      flow.provider.enqueue(ch1SuppressedReemitExtraction(flow.ids), {
+        inputTokens: 30,
+        outputTokens: 10
+      })
+      const analyzeJob = flow.analysisJobs.startAnalyze({ chapterId: ch1, revisionId })
+      const analyzeDone = await flow.waitForJob(analyzeJob.id)
+      expect(analyzeDone.status).toBe('done')
+      expect(analyzeDone.error).toBeUndefined()
+      expect(flow.consistency.getAnalysis(ch1)).toMatchObject({
+        chapterId: ch1,
+        revisionId,
+        status: 'ready',
+        issues: []
+      })
+
+      // Candidate list parsing, impact preview candidate parsing, and commit all accept the quote.
+      const candidates = flow.chapterService.listCandidates(ch1, revisionId)
+      const ownsCandidate = candidates.find(
+        (candidate) =>
+          candidate.kind === 'fact' &&
+          candidate.payload.kind === 'fact' &&
+          candidate.payload.data.predicate === 'owns'
+      )
+      expect(ownsCandidate).toBeDefined()
+      expect(ownsCandidate!.sourceQuote).toBe(expectedQuote)
+      if (ownsCandidate!.payload.kind === 'fact') {
+        expect(ownsCandidate!.payload.data.quote).toBe(expectedQuote)
+        expect(ownsCandidate!.payload.data.quote.length).toBeLessThanOrEqual(300)
+      }
+      const applied = flow.impact.listAppliedCandidatesForRevision(ch1, revisionId)
+      expect(
+        applied.find(
+          (candidate) => candidate.kind === 'fact' && candidate.data.predicate === 'owns'
+        )
+      ).toBeDefined()
+      const preview = flow.impactService.previewImpact(ch1, revisionId)
+      expect(preview.chapterId).toBe(ch1)
+      expect(preview.items).toEqual([])
+
+      const committed = flow.chapterService.commit({ chapterId: ch1, revisionId })
+      expect(committed.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revisionId
+      })
+      const activeOwns = readFacts(flow.db).find(
+        (fact) => fact.predicate === 'owns' && fact.status === 'active'
+      )!
+      expect(activeOwns.sourceQuote).toBe(expectedQuote)
+      expect(flow.factOverrides.listActiveForChapter(ch1).map((item) => item.reason)).toContain(
+        longReason
+      )
+      expect(flow.chapterFacts.getFacts(ch1).overrides[0]?.reason).toBe(longReason)
+    } finally {
+      flow.dispose()
+    }
+  })
+
   it('allows an L0 blocker only through a revocable scoped exception', async () => {
     const flow = createM5Flow()
     try {
@@ -2259,6 +2357,209 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
         status: 'drafting',
         canonRevisionId: revisionId
       })
+    } finally {
+      flow.dispose()
+    }
+  })
+
+  it('carries an active L0 exception across re-analysis and new revisions until revoked', async () => {
+    const flow = createM5Flow()
+    try {
+      const ch1 = flow.chapterIds[0]!
+      flow.provider.enqueue(
+        { content: BLOCKER_CONTENT, summary: BLOCKER_SUMMARY },
+        { inputTokens: 80, outputTokens: 40 }
+      )
+      flow.provider.enqueue(blockerExtraction(flow.ids), {
+        inputTokens: 50,
+        outputTokens: 20
+      })
+      const genJob = flow.chapterJobs.startGenerate({ chapterId: ch1 })
+      const genDone = await flow.waitForJob(genJob.id)
+      expect(genDone.status).toBe('done')
+      expect(genDone.error).toBeUndefined()
+      const revision1 = flow.chapterService.get(ch1).revision!.id
+      const firstBlocker = flow.reviewService
+        .getView(ch1)
+        .issues.find(
+          (issue) =>
+            issue.layer === 'L0' && issue.severity === 'blocker' && issue.status === 'open'
+        )!
+      expect(firstBlocker).toBeDefined()
+      const exceptionId = flow.reviewService.addException(
+        firstBlocker.id,
+        '梦境设定',
+        'chapter'
+      ).issues.find((issue) => issue.id === firstBlocker.id)!.exceptionId!
+      expect(exceptionId).toEqual(expect.any(String))
+
+      // Edit + re-analysis of the same revision carries the exception without duplicates.
+      flow.chapterService.updateDraft({
+        chapterId: ch1,
+        revisionId: revision1,
+        content: `${BLOCKER_CONTENT}\n\n${FILLER.repeat(4)}`
+      })
+      flow.provider.enqueue(blockerExtraction(flow.ids), {
+        inputTokens: 45,
+        outputTokens: 18
+      })
+      const reanalyzeJob = flow.analysisJobs.startAnalyze({
+        chapterId: ch1,
+        revisionId: revision1
+      })
+      const reanalyzeDone = await flow.waitForJob(reanalyzeJob.id)
+      expect(reanalyzeDone.status).toBe('done')
+      expect(reanalyzeDone.error).toBeUndefined()
+      expect(flow.consistency.getAnalysis(ch1)).toMatchObject({
+        revisionId: revision1,
+        status: 'ready',
+        issues: []
+      })
+      const afterReanalyze = flow.reviewService.getView(ch1)
+      expect(
+        afterReanalyze.issues.find(
+          (issue) =>
+            issue.layer === 'L0' && issue.severity === 'blocker' && issue.id !== firstBlocker.id
+        )
+      ).toMatchObject({
+        status: 'exception',
+        exceptionId,
+        exceptionScope: 'chapter',
+        resolutionReason: '梦境设定'
+      })
+      expect(
+        afterReanalyze.issues.some(
+          (issue) => issue.status === 'open' && issue.severity === 'blocker'
+        )
+      ).toBe(false)
+      const carriedContext = flow.chapterService
+        .previewContext(ch1)
+        .sections.find((section) => section.id === 'exceptions')!
+      expect(carriedContext.content).toBe('- 梦境设定（范围：本章）')
+      expect(carriedContext.content.split('\n')).toHaveLength(1)
+      expect(flow.consistency.listActiveExceptionsForChapter(ch1)).toEqual([
+        { id: exceptionId, reason: '梦境设定', scope: 'chapter' }
+      ])
+
+      const committed = flow.chapterService.commit({ chapterId: ch1, revisionId: revision1 })
+      expect(committed.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revision1,
+        consistencyStatus: 'ok',
+        verifiedLedgerVersion: 1
+      })
+      expect(flow.ledgerVersion()).toBe(1)
+
+      // A new revision of the same chapter also carries the active exception.
+      const startedRevision = flow.chapterService.startRevision(ch1)
+      const revision2 = startedRevision.revision!.id
+      flow.provider.enqueue(blockerExtraction(flow.ids), {
+        inputTokens: 45,
+        outputTokens: 18
+      })
+      const secondAnalyzeJob = flow.analysisJobs.startAnalyze({
+        chapterId: ch1,
+        revisionId: revision2
+      })
+      const secondAnalyzeDone = await flow.waitForJob(secondAnalyzeJob.id)
+      expect(secondAnalyzeDone.status).toBe('done')
+      expect(secondAnalyzeDone.error).toBeUndefined()
+      const secondView = flow.reviewService.getView(ch1)
+      const revision2Issues = secondView.issues.filter(
+        (issue) => issue.layer === 'L0' && issue.severity === 'blocker'
+      )
+      expect(revision2Issues).toHaveLength(1)
+      expect(revision2Issues[0]).toMatchObject({
+        status: 'exception',
+        exceptionId,
+        exceptionScope: 'chapter',
+        resolutionReason: '梦境设定'
+      })
+      expect(flow.consistency.listOpenBlockers(ch1, revision2)).toEqual([])
+      expect(
+        flow.chapterService
+          .previewContext(ch1)
+          .sections.filter((section) => section.id === 'exceptions')
+      ).toHaveLength(1)
+      expect(
+        flow.chapterService
+          .previewContext(ch1)
+          .sections.find((section) => section.id === 'exceptions')!.content
+      ).toBe('- 梦境设定（范围：本章）')
+
+      // Revoking reopens the current blocker and restores the commit gate.
+      const revoked = flow.reviewService.revokeException(exceptionId)
+      expect(
+        revoked.issues.find((issue) => issue.id === revision2Issues[0].id)
+      ).toMatchObject({
+        status: 'open',
+        exceptionId: null,
+        exceptionScope: null,
+        resolutionReason: null
+      })
+      const blocked = captureAppError(() =>
+        flow.chapterService.commit({ chapterId: ch1, revisionId: revision2 })
+      )
+      expect(blocked.code).toBe('INVALID_INPUT')
+      expect(blocked.message).toBe('本章存在未解决的硬冲突')
+
+      // Re-analysis after revocation does not carry a revoked exception.
+      flow.provider.enqueue(blockerExtraction(flow.ids), {
+        inputTokens: 45,
+        outputTokens: 18
+      })
+      const thirdAnalyzeJob = flow.analysisJobs.startAnalyze({
+        chapterId: ch1,
+        revisionId: revision2
+      })
+      const thirdAnalyzeDone = await flow.waitForJob(thirdAnalyzeJob.id)
+      expect(thirdAnalyzeDone.status).toBe('done')
+      expect(thirdAnalyzeDone.error).toBeUndefined()
+      const openBlocker = flow.reviewService
+        .getView(ch1)
+        .issues.find(
+          (issue) =>
+            issue.layer === 'L0' && issue.severity === 'blocker' && issue.status === 'open'
+        )!
+      expect(openBlocker).toMatchObject({
+        status: 'open',
+        exceptionId: null,
+        exceptionScope: null,
+        resolutionReason: null
+      })
+      expect(
+        flow.chapterService
+          .previewContext(ch1)
+          .sections.find((section) => section.id === 'exceptions')
+      ).toBeUndefined()
+      const stillBlocked = captureAppError(() =>
+        flow.chapterService.commit({ chapterId: ch1, revisionId: revision2 })
+      )
+      expect(stillBlocked.message).toBe('本章存在未解决的硬冲突')
+
+      // Re-excepting creates a new exception row, context note, and unblocks commit.
+      const reExcepted = flow.reviewService.addException(openBlocker.id, '新理由', 'book')
+      const newExceptionId = reExcepted.issues.find((issue) => issue.id === openBlocker.id)!
+        .exceptionId!
+      expect(newExceptionId).not.toBe(exceptionId)
+      expect(readExceptions(flow.db)).toHaveLength(2)
+      expect(readExceptions(flow.db).find((row) => row.id === exceptionId)?.revokedAt).not.toBeNull()
+      expect(flow.consistency.listActiveExceptionsForChapter(ch1)).toEqual([
+        { id: newExceptionId, reason: '新理由', scope: 'book' }
+      ])
+      const newContext = flow.chapterService
+        .previewContext(ch1)
+        .sections.find((section) => section.id === 'exceptions')!
+      expect(newContext.content).toBe('- 新理由（范围：全书）')
+      expect(newContext.content.split('\n')).toHaveLength(1)
+      const recommitted = flow.chapterService.commit({ chapterId: ch1, revisionId: revision2 })
+      expect(recommitted.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revision2,
+        consistencyStatus: 'ok',
+        verifiedLedgerVersion: 2
+      })
+      expect(flow.ledgerVersion()).toBe(2)
     } finally {
       flow.dispose()
     }

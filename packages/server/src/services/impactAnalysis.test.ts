@@ -449,6 +449,55 @@ describe('deriveFactDependencyEdges', () => {
       }
     ])
   })
+
+  it('derives thousands of facts quickly with deterministic output order', () => {
+    const pairCount = 3000
+    const facts: FactSnapshot[] = []
+    for (let index = 0; index < pairCount; index += 1) {
+      const suffix = String(index).padStart(5, '0')
+      const subjectId = `entity-${suffix}`
+      const value = `能力-${suffix}`
+      facts.push(
+        fact({
+          id: `has-${suffix}`,
+          subjectId,
+          predicate: 'has_ability',
+          objectId: null,
+          value
+        }),
+        fact({
+          id: `uses-${suffix}`,
+          subjectId,
+          predicate: 'uses_ability',
+          objectId: null,
+          value
+        })
+      )
+    }
+
+    const startedAt = performance.now()
+    const edges = deriveFactDependencyEdges(facts)
+    const elapsedMs = performance.now() - startedAt
+
+    expect(edges).toHaveLength(pairCount)
+    expect(edges[0]).toEqual({
+      fromFactId: 'uses-00000',
+      toFactId: 'has-00000',
+      relation: 'requires',
+      confidence: 1,
+      source: 'rule',
+      status: 'active'
+    })
+    expect(edges[pairCount - 1]).toEqual({
+      fromFactId: 'uses-02999',
+      toFactId: 'has-02999',
+      relation: 'requires',
+      confidence: 1,
+      source: 'rule',
+      status: 'active'
+    })
+    expect(elapsedMs).toBeLessThan(2000)
+  })
 })
 
 describe('diffChapterFacts', () => {

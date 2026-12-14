@@ -201,11 +201,48 @@ function compareIds(left: string, right: string): number {
  * - `uses_item` requires every matching `owns`;
  * matching needs the same non-null subject and the same non-empty
  * `objectId ?? value ?? ''` key, with overlapping `[from, to)` validity.
+ *
+ * Target facts are indexed once by `(predicate, subject, usage key)` so the
+ * derivation is linear in facts plus emitted edges rather than quadratic in
+ * `uses × facts`. Output order is deterministic: source fact id, then target
+ * fact id.
  */
 export function deriveFactDependencyEdges(
   facts: readonly FactSnapshot[]
 ): DerivedDependency[] {
   const worldFacts = facts.filter(isWorldFact)
+
+  // predicate -> subject id -> usage key -> matching target facts
+  const targetBuckets = new Map<string, Map<string, Map<string, FactSnapshot[]>>>()
+  const addTarget = (fact: FactSnapshot): void => {
+    if (fact.subjectId === null) {
+      return
+    }
+    let bySubject = targetBuckets.get(fact.predicate)
+    if (bySubject === undefined) {
+      bySubject = new Map()
+      targetBuckets.set(fact.predicate, bySubject)
+    }
+    let byKey = bySubject.get(fact.subjectId)
+    if (byKey === undefined) {
+      byKey = new Map()
+      bySubject.set(fact.subjectId, byKey)
+    }
+    const key = usageKey(fact)
+    const bucket = byKey.get(key)
+    if (bucket === undefined) {
+      byKey.set(key, [fact])
+    } else {
+      bucket.push(fact)
+    }
+  }
+
+  for (const target of worldFacts) {
+    if (target.predicate === 'has_ability' || target.predicate === 'owns') {
+      addTarget(target)
+    }
+  }
+
   const edges: DerivedDependency[] = []
   const seen = new Set<string>()
 
@@ -221,16 +258,14 @@ export function deriveFactDependencyEdges(
       continue
     }
     const targetPredicate = DERIVED_TARGET_PREDICATES[source.predicate]
-    for (const target of worldFacts) {
-      if (target.predicate !== targetPredicate) {
-        continue
-      }
-      if (target.subjectId !== source.subjectId) {
-        continue
-      }
-      if (usageKey(target) !== key) {
-        continue
-      }
+    const targets = targetBuckets
+      .get(targetPredicate)
+      ?.get(source.subjectId)
+      ?.get(key)
+    if (targets === undefined) {
+      continue
+    }
+    for (const target of targets) {
       if (source.id === target.id) {
         continue
       }

@@ -637,7 +637,7 @@ describe('ChapterReviewPanel', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3))
   })
 
-  it('shows the M5 note and no candidate actions on a canon chapter', async () => {
+  it('shows the facts-page note and no candidate actions on a canon chapter', async () => {
     await renderPanel({
       view: makeChapterReviewView({ candidates: [FACT_CANDIDATE] }),
       chapterStatus: 'canon'
@@ -646,7 +646,7 @@ describe('ChapterReviewPanel', () => {
     fireEvent.click(screen.getByRole('tab', { name: '候选' }))
 
     expect(
-      screen.getByText('已定稿章节的候选修正将在 M5 提供')
+      screen.getByText('已定稿章节请在「事实」页纠正已入账事实')
     ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '接受' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '拒绝' })).not.toBeInTheDocument()

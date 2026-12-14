@@ -161,6 +161,33 @@ function insertChapter(sqlite: SqliteDatabase, seed: ChapterSeed): void {
   )
 }
 
+interface RevisionSeed {
+  id: string
+  chapterId: string
+  revisionNo: number
+  status?: 'draft' | 'canon'
+  analysisStatus?: 'none' | 'running' | 'ready' | 'stale' | 'error'
+  analysisError?: string | null
+}
+
+function insertRevision(sqlite: SqliteDatabase, seed: RevisionSeed): void {
+  const now = nowIso()
+  run(
+    sqlite,
+    `INSERT INTO chapter_revisions
+       (id, chapter_id, revision_no, content_text, source, status, word_count,
+        analysis_status, analysis_error, created_at)
+     VALUES (?, ?, ?, '正文', 'ai', ?, 2, ?, ?, ?)`,
+    seed.id,
+    seed.chapterId,
+    seed.revisionNo,
+    seed.status ?? 'draft',
+    seed.analysisStatus ?? 'none',
+    seed.analysisError ?? null,
+    now
+  )
+}
+
 interface FactSeed {
   id: string
   subjectId?: string | null
@@ -561,6 +588,85 @@ describe('markChaptersStaleInTx', () => {
         `SELECT updated_at FROM chapters WHERE id = 'ch-other'`
       )
       expect(after?.updated_at).toBe(old)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('invalidates ready draft revisions of marked chapters without touching canon or other chapters', () => {
+    const fixture = createFixture()
+    try {
+      const now = '2026-01-03T00:00:00.000Z'
+      insertChapter(fixture.sqlite, { id: 'ch-marked', order: 1 })
+      insertChapter(fixture.sqlite, { id: 'ch-other', order: 2 })
+      insertRevision(fixture.sqlite, {
+        id: 'marked-canon',
+        chapterId: 'ch-marked',
+        revisionNo: 1,
+        status: 'canon',
+        analysisStatus: 'ready',
+        analysisError: 'canon旧错误'
+      })
+      insertRevision(fixture.sqlite, {
+        id: 'marked-draft-ready',
+        chapterId: 'ch-marked',
+        revisionNo: 2,
+        status: 'draft',
+        analysisStatus: 'ready',
+        analysisError: '旧错误'
+      })
+      insertRevision(fixture.sqlite, {
+        id: 'marked-draft-error',
+        chapterId: 'ch-marked',
+        revisionNo: 3,
+        status: 'draft',
+        analysisStatus: 'error',
+        analysisError: '保留错误'
+      })
+      insertRevision(fixture.sqlite, {
+        id: 'other-draft-ready',
+        chapterId: 'ch-other',
+        revisionNo: 1,
+        status: 'draft',
+        analysisStatus: 'ready',
+        analysisError: '其他章错误'
+      })
+
+      fixture.db.transaction((tx) => {
+        markChaptersStaleInTx(tx, ['ch-marked'], now)
+      })
+
+      const rows = queryRows<{
+        id: string
+        analysis_status: string
+        analysis_error: string | null
+      }>(
+        fixture.sqlite,
+        `SELECT id, analysis_status, analysis_error
+         FROM chapter_revisions ORDER BY id`
+      )
+      expect(rows).toEqual([
+        {
+          id: 'marked-canon',
+          analysis_status: 'ready',
+          analysis_error: 'canon旧错误'
+        },
+        {
+          id: 'marked-draft-error',
+          analysis_status: 'error',
+          analysis_error: '保留错误'
+        },
+        {
+          id: 'marked-draft-ready',
+          analysis_status: 'stale',
+          analysis_error: null
+        },
+        {
+          id: 'other-draft-ready',
+          analysis_status: 'ready',
+          analysis_error: '其他章错误'
+        }
+      ])
     } finally {
       dispose(fixture)
     }
@@ -1498,6 +1604,71 @@ describe('rebuildRuleDependenciesInTx', () => {
           created_at: '2026-01-03T00:00:00.000Z'
         }
       ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('inserts more than 4096 derived edges across chunked statements', () => {
+    const fixture = createFixture()
+    try {
+      const now = '2026-01-20T00:00:00.000Z'
+      insertEntity(fixture.sqlite, 'entity-lin', '林昼')
+      const abilityCount = 100
+      const useCount = 45
+      fixture.sqlite.transaction(() => {
+        for (let index = 0; index < abilityCount; index += 1) {
+          const suffix = String(index).padStart(3, '0')
+          insertFact(fixture.sqlite, {
+            id: `fact-have-${suffix}`,
+            subjectId: 'entity-lin',
+            predicate: 'has_ability',
+            value: '灵视'
+          })
+        }
+        for (let index = 0; index < useCount; index += 1) {
+          const suffix = String(index).padStart(3, '0')
+          insertFact(fixture.sqlite, {
+            id: `fact-use-${suffix}`,
+            subjectId: 'entity-lin',
+            predicate: 'uses_ability',
+            value: '灵视'
+          })
+        }
+      })()
+
+      let inserted = 0
+      fixture.db.transaction((tx) => {
+        inserted = rebuildRuleDependenciesInTx(tx, now)
+      })
+
+      const expected = abilityCount * useCount
+      expect(expected).toBe(4500)
+      expect(inserted).toBe(expected)
+      const count = queryRow<{ count: number }>(
+        fixture.sqlite,
+        "SELECT COUNT(*) AS count FROM fact_dependencies WHERE source = 'rule'"
+      )
+      expect(count?.count).toBe(expected)
+      const sample = queryRow<{
+        relation: string
+        confidence: number
+        source: string
+        status: string
+        created_at: string
+      }>(
+        fixture.sqlite,
+        `SELECT relation, confidence, source, status, created_at
+         FROM fact_dependencies
+         WHERE from_fact_id = 'fact-use-000' AND to_fact_id = 'fact-have-099'`
+      )
+      expect(sample).toEqual({
+        relation: 'requires',
+        confidence: 1,
+        source: 'rule',
+        status: 'active',
+        created_at: now
+      })
     } finally {
       dispose(fixture)
     }
@@ -2686,6 +2857,115 @@ describe('ImpactRepository.getOverview', () => {
       expect(single?.autoFixable).toBe(true)
       expect(single?.evidence).toHaveLength(1)
       expect(fixture.repo.getOverview().impactItems).toEqual([single])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('returns a full overview with more than 500 chapters, facts, change sets, items, and evidence rows', () => {
+    const fixture = createFixture()
+    try {
+      const count = 510
+      const timestamp = '2026-01-01T00:00:00.000Z'
+      insertProject(fixture.sqlite, 9)
+      fixture.sqlite.transaction(() => {
+        for (let index = 1; index <= count; index += 1) {
+          const suffix = String(index).padStart(3, '0')
+          const chapterId = `ch-${suffix}`
+          const factId = `fact-${suffix}`
+          const changeSetId = `cs-${suffix}`
+          insertChapter(fixture.sqlite, {
+            id: chapterId,
+            order: index,
+            title: `第${index}章`,
+            createdAt: timestamp,
+            updatedAt: timestamp
+          })
+          insertFact(fixture.sqlite, {
+            id: factId,
+            assertedInChapterId: chapterId,
+            createdAt: timestamp,
+            updatedAt: timestamp
+          })
+          insertChangeSet(fixture.sqlite, {
+            id: changeSetId,
+            scope: 'chapter',
+            targetId: chapterId,
+            status: 'ready',
+            createdAt: timestamp
+          })
+          insertImpactItem(fixture.sqlite, {
+            id: `item-ch-${suffix}`,
+            changeSetId,
+            targetType: 'chapter',
+            targetId: chapterId,
+            severity: 'high',
+            createdAt: timestamp
+          })
+          insertImpactItem(fixture.sqlite, {
+            id: `item-fact-${suffix}`,
+            changeSetId,
+            targetType: 'fact',
+            targetId: factId,
+            severity: 'high',
+            createdAt: timestamp
+          })
+          insertEvidence(fixture.sqlite, {
+            id: `ev-ch-${suffix}`,
+            impactItemId: `item-ch-${suffix}`,
+            evidenceType: 'chapter',
+            evidenceId: chapterId,
+            createdAt: timestamp
+          })
+          insertEvidence(fixture.sqlite, {
+            id: `ev-fact-${suffix}`,
+            impactItemId: `item-fact-${suffix}`,
+            evidenceType: 'fact',
+            evidenceId: factId,
+            createdAt: timestamp
+          })
+        }
+      })()
+
+      const overview = fixture.repo.getOverview()
+      expect(overview.changeSets).toHaveLength(count)
+      expect(overview.impactItems).toHaveLength(count * 2)
+      expect(overview.impactItems[0]).toMatchObject({
+        id: 'item-fact-510',
+        targetChapterId: 'ch-510',
+        targetChapterTitle: '第510章',
+        targetChapterStatus: 'canon',
+        evidence: [
+          {
+            id: 'ev-fact-510',
+            evidenceType: 'fact',
+            evidenceId: 'fact-510',
+            quote: null
+          }
+        ]
+      })
+      const factItem = overview.impactItems.find((item) => item.id === 'item-fact-001')!
+      expect(factItem).toMatchObject({
+        targetType: 'fact',
+        targetId: 'fact-001',
+        targetChapterId: 'ch-001',
+        targetChapterTitle: '第1章',
+        targetChapterStatus: 'canon'
+      })
+      expect(factItem.evidence).toEqual([
+        {
+          id: 'ev-fact-001',
+          evidenceType: 'fact',
+          evidenceId: 'fact-001',
+          quote: null
+        }
+      ])
+      expect(overview.changeSets[0]).toMatchObject({
+        id: 'cs-510',
+        targetTitle: '第510章',
+        counts: { total: 2, pending: 2, applied: 0, dismissed: 0, exception: 0 }
+      })
+      expect(() => ConsistencyOverviewSchema.parse(overview)).not.toThrow()
     } finally {
       dispose(fixture)
     }

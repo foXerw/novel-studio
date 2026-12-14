@@ -7,6 +7,29 @@ import type {
 } from '@novel-studio/core'
 import { factSemanticKey } from './impactAnalysis'
 
+/** Prefix used for synthetic author-correction quotes (5 UTF-16 code units). */
+const OVERRIDE_QUOTE_PREFIX = '作者修正：'
+
+/** Matches the core extraction quote cap (`ExtractionQuoteSchema` max 300). */
+const OVERRIDE_QUOTE_MAX_LENGTH = 300
+
+/**
+ * Builds the synthetic author quote for an immediate or re-applied `assert`
+ * override. The full reason is stored on the override, but quotes persisted
+ * into facts/candidates must satisfy the 300 UTF-16 code-unit extraction cap
+ * without splitting a surrogate pair (so validation never breaks later).
+ */
+export function overrideQuote(reason: string): string {
+  let quote = OVERRIDE_QUOTE_PREFIX
+  for (const codePoint of Array.from(reason)) {
+    if (quote.length + codePoint.length > OVERRIDE_QUOTE_MAX_LENGTH) {
+      break
+    }
+    quote += codePoint
+  }
+  return quote
+}
+
 /** Active override row in the shape needed to apply it to extraction candidates. */
 export interface ActiveFactOverride {
   id: string
@@ -72,7 +95,7 @@ function assertFactFromOverride(override: ActiveFactOverride): ExtractedFact | n
     timePrecision: payload.timePrecision ?? 'unknown',
     narrativeMode: payload.narrativeMode ?? 'reality',
     truthStatus: payload.truthStatus ?? 'true',
-    quote: `作者修正：${override.reason}`,
+    quote: overrideQuote(override.reason),
     confidence: 1
   }
 }

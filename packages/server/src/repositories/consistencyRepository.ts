@@ -24,7 +24,7 @@ import {
   type ReviewIssueView,
   type ReviewRunView
 } from '@novel-studio/core'
-import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { alias } from 'drizzle-orm/sqlite-core'
 import {
@@ -1303,7 +1303,10 @@ export class ConsistencyRepository {
         throw new AppError('NOT_FOUND', '章节不存在')
       }
       if (chapter.status === 'canon') {
-        throw new AppError('INVALID_INPUT', '已定稿章节的候选请在 M5 修正中处理')
+        throw new AppError(
+          'INVALID_INPUT',
+          '已定稿章节的候选暂不能处理，请在「事实」页纠正已入账事实'
+        )
       }
 
       const revision = tx
@@ -1315,7 +1318,10 @@ export class ConsistencyRepository {
         throw new AppError('NOT_FOUND', '版本不存在')
       }
       if (revision.status !== 'draft') {
-        throw new AppError('INVALID_INPUT', '已定稿章节的候选请在 M5 修正中处理')
+        throw new AppError(
+          'INVALID_INPUT',
+          '已定稿章节的候选暂不能处理，请在「事实」页纠正已入账事实'
+        )
       }
 
       // Re-analysis creates a new draft revision; candidates from an older
@@ -1628,24 +1634,70 @@ export class ConsistencyRepository {
       .run()
 
     if (issues.length > 0) {
+      // Active author exceptions are scoped to the chapter, not one run or
+      // revision: carry them forward onto matching new issues by dedup key so
+      // re-analysis neither loses the exception nor duplicates it. Ordered by
+      // rowid, a later active exception wins for duplicate dedup keys.
+      const priorActiveExceptions = tx
+        .select({
+          dedupKey: reviewIssues.dedupKey,
+          exceptionId: reviewIssues.exceptionId,
+          reason: consistencyExceptions.reason
+        })
+        .from(reviewIssues)
+        .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+        .innerJoin(
+          consistencyExceptions,
+          eq(consistencyExceptions.id, reviewIssues.exceptionId)
+        )
+        .where(
+          and(
+            eq(reviewRuns.layer, 'L0'),
+            eq(reviewRuns.targetId, chapterId),
+            eq(reviewIssues.status, 'exception'),
+            isNotNull(reviewIssues.exceptionId),
+            isNull(consistencyExceptions.revokedAt)
+          )
+        )
+        .orderBy(sql`review_issues.rowid asc`)
+        .all()
+      const carriedExceptions = new Map<
+        string,
+        { exceptionId: string; reason: string }
+      >()
+      for (const prior of priorActiveExceptions) {
+        if (prior.dedupKey === null || prior.exceptionId === null) {
+          continue
+        }
+        carriedExceptions.set(prior.dedupKey, {
+          exceptionId: prior.exceptionId,
+          reason: prior.reason
+        })
+      }
+
       tx.insert(reviewIssues)
         .values(
-          issues.map((issue) => ({
-            id: newId(),
-            runId,
-            severity: issue.severity,
-            category: issue.category,
-            title: issue.title,
-            description: issue.description,
-            suggestion: issue.suggestion,
-            anchorQuote: issue.anchorQuote,
-            status: 'open' as const,
-            dedupKey: issue.dedupKey,
-            targetType: issue.targetType,
-            targetId: issue.targetId,
-            createdAt: now,
-            updatedAt: now
-          }))
+          issues.map((issue) => {
+            const carried = carriedExceptions.get(issue.dedupKey)
+            return {
+              id: newId(),
+              runId,
+              severity: issue.severity,
+              category: issue.category,
+              title: issue.title,
+              description: issue.description,
+              suggestion: issue.suggestion,
+              anchorQuote: issue.anchorQuote,
+              status: carried === undefined ? ('open' as const) : ('exception' as const),
+              exceptionId: carried?.exceptionId ?? null,
+              resolutionReason: carried?.reason ?? null,
+              dedupKey: issue.dedupKey,
+              targetType: issue.targetType,
+              targetId: issue.targetId,
+              createdAt: now,
+              updatedAt: now
+            }
+          })
         )
         .run()
     }

@@ -4390,6 +4390,92 @@ describe('ChapterRepository revision commit', () => {
     }
   })
 
+  it('invalidates a downstream ready draft analysis on upstream revision commit until re-analysis', () => {
+    const fixture = createDependencyFixture()
+    try {
+      const hero = entityIdByName(fixture.sqlite, '林昼')
+      const started = fixture.chapters.startRevision(fixture.chapterTwoId)
+      const downstreamDraftId = started.revision!.id
+      makeAnalysisReady(fixture.sqlite, fixture.chapterTwoId, downstreamDraftId, {
+        candidates: [makeFactCandidate(hero, 'uses_ability', { value: '灵视' })]
+      })
+      const ledgerBeforeUpstream = fixture.projectLedgerVersion()
+
+      const upstreamRevisionId = startAnalyzedRevision(fixture, fixture.chapterOneId, [])
+      fixture.chapters.commit(fixture.chapterOneId, upstreamRevisionId)
+
+      // The downstream draft's old-ledger analysis is invalidated; canon revision is untouched.
+      const downstreamRevisions = readChapterRevisionRows(fixture.sqlite, fixture.chapterTwoId)
+      expect(
+        downstreamRevisions.find((row) => row.id === downstreamDraftId)
+      ).toMatchObject({
+        status: 'draft',
+        analysis_status: 'stale',
+        analysis_error: null
+      })
+      expect(
+        downstreamRevisions.find((row) => row.id === fixture.chapterTwoCanonRevisionId)
+      ).toMatchObject({
+        status: 'canon',
+        analysis_status: 'ready'
+      })
+
+      let chapters = readChapterConsistencyRows(fixture.sqlite)
+      const staleChapter = chapters.find((row) => row.id === fixture.chapterTwoId)!
+      expect(staleChapter.consistency_status).toBe('stale')
+      expect(staleChapter.stale_since).not.toBeNull()
+      const impactBefore = readImpactItemRows(fixture.sqlite)
+      expect(impactBefore).toHaveLength(1)
+      expect(impactBefore[0]).toMatchObject({
+        target_id: fixture.chapterTwoId,
+        status: 'pending'
+      })
+      expect(fixture.projectLedgerVersion()).toBe(ledgerBeforeUpstream + 1)
+
+      // Committing the stale-analysis draft is rejected and clears no debt.
+      const rejected = captureAppError(() =>
+        fixture.chapters.commit(fixture.chapterTwoId, downstreamDraftId)
+      )
+      expect(rejected.code).toBe('INVALID_INPUT')
+      expect(rejected.message).toBe('请先完成本章分析')
+      chapters = readChapterConsistencyRows(fixture.sqlite)
+      expect(chapters.find((row) => row.id === fixture.chapterTwoId)?.consistency_status).toBe(
+        'stale'
+      )
+      expect(readImpactItemRows(fixture.sqlite)[0]?.status).toBe('pending')
+      expect(fixture.projectLedgerVersion()).toBe(ledgerBeforeUpstream + 1)
+
+      // Re-analysis + commit of the downstream draft resolves the debt honestly.
+      makeAnalysisReady(fixture.sqlite, fixture.chapterTwoId, downstreamDraftId, {
+        candidates: [makeFactCandidate(hero, 'status', { value: '平静' })]
+      })
+      const ledgerBeforeRecommit = fixture.projectLedgerVersion()
+      const view = fixture.chapters.commit(fixture.chapterTwoId, downstreamDraftId)
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: downstreamDraftId,
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: ledgerBeforeRecommit + 1
+      })
+      expect(readImpactItemRows(fixture.sqlite)[0]).toMatchObject({
+        status: 'applied',
+        resolution_reason: '章节已重新定稿'
+      })
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets.find((row) => row.target_id === fixture.chapterOneId)?.status).toBe(
+        'applied'
+      )
+      expect(
+        readChapterRevisionRows(fixture.sqlite, fixture.chapterTwoId).find(
+          (row) => row.id === downstreamDraftId
+        )
+      ).toMatchObject({ status: 'canon', analysis_status: 'ready' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('rebuilds rule dependencies on a first commit without creating a change set', () => {
     const fixture = createDraftFixture({ analyze: false })
     try {

@@ -1457,7 +1457,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       ]) {
         const error = captureAppError(action)
         expect(error.code).toBe('INVALID_INPUT')
-        expect(error.message).toBe('已定稿章节的候选请在 M5 修正中处理')
+        expect(error.message).toBe('已定稿章节的候选暂不能处理，请在「事实」页纠正已入账事实')
       }
       expect(fixture.repo.listCandidates('chapter-1')[0]?.status).toBe('pending')
     } finally {
@@ -2305,6 +2305,136 @@ describe('ConsistencyRepository review exceptions', () => {
         { id: bookId, reason: '全书例外', scope: 'book' },
         { id: thirdId, reason: '第三章例外', scope: 'chapter' }
       ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('carries active L0 exceptions onto matching re-analysis issues across runs and revisions until revoked', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      fixture.repo.saveL0Run('chapter-1', 'revision-1', [blockerIssue()])
+      const firstIssue = fixture.repo.listReviewIssues('chapter-1', 'revision-1')[0]!
+      expect(firstIssue.status).toBe('open')
+      const exceptionId = fixture.repo.createExceptionForIssue({
+        issueId: firstIssue.id,
+        reason: '梦境设定',
+        scope: 'chapter'
+      })
+
+      // Same-revision re-analysis carries the exception; nothing is duplicated.
+      fixture.repo.saveL0Run('chapter-1', 'revision-1', [blockerIssue()])
+      const sameRevisionIssues = fixture.repo.listReviewIssues('chapter-1', 'revision-1')
+      expect(
+        sameRevisionIssues.find((issue) => issue.id !== firstIssue.id)
+      ).toMatchObject({
+        status: 'exception',
+        exceptionId,
+        exceptionScope: 'chapter',
+        resolutionReason: '梦境设定'
+      })
+      expect(fixture.repo.listOpenBlockers('chapter-1', 'revision-1')).toEqual([])
+      expect(countRows(fixture.sqlite, 'consistency_exceptions')).toBe(1)
+
+      // A new revision of the same chapter carries it too.
+      insertRevision(fixture.sqlite, 'revision-2', 'chapter-1', 2)
+      fixture.repo.saveL0Run('chapter-1', 'revision-2', [blockerIssue()])
+      const newRevisionIssues = fixture.repo.listReviewIssues('chapter-1', 'revision-2')
+      expect(newRevisionIssues).toHaveLength(1)
+      expect(newRevisionIssues[0]).toMatchObject({
+        status: 'exception',
+        exceptionId,
+        exceptionScope: 'chapter',
+        resolutionReason: '梦境设定'
+      })
+      expect(fixture.repo.listOpenBlockers('chapter-1', 'revision-2')).toEqual([])
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-1')).toEqual([
+        { id: exceptionId, reason: '梦境设定', scope: 'chapter' }
+      ])
+      expect(countRows(fixture.sqlite, 'consistency_exceptions')).toBe(1)
+
+      // Revoking reopens every linked issue, and later analysis does not carry it.
+      expect(fixture.repo.revokeException(exceptionId)).toEqual({ chapterId: 'chapter-1' })
+      const reopened = fixture.repo.listReviewIssues('chapter-1', 'revision-2')[0]!
+      expect(reopened).toMatchObject({
+        status: 'open',
+        exceptionId: null,
+        exceptionScope: null,
+        resolutionReason: null
+      })
+      expect(fixture.repo.listOpenBlockers('chapter-1', 'revision-2')).toHaveLength(1)
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-1')).toEqual([])
+
+      fixture.repo.saveL0Run('chapter-1', 'revision-2', [blockerIssue()])
+      const afterRevoke = fixture.repo.listReviewIssues('chapter-1', 'revision-2')
+      const openIssue = afterRevoke.find((issue) => issue.status === 'open')!
+      expect(openIssue).toMatchObject({
+        status: 'open',
+        exceptionId: null,
+        exceptionScope: null,
+        resolutionReason: null
+      })
+      expect(afterRevoke.some((issue) => issue.status === 'exception')).toBe(false)
+
+      // Re-excepting creates a new exception row and unblocks again.
+      const newExceptionId = fixture.repo.createExceptionForIssue({
+        issueId: openIssue.id,
+        reason: '新理由',
+        scope: 'book'
+      })
+      expect(newExceptionId).not.toBe(exceptionId)
+      expect(countRows(fixture.sqlite, 'consistency_exceptions')).toBe(2)
+      expect(fixture.repo.listOpenBlockers('chapter-1', 'revision-2')).toEqual([])
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-1')).toEqual([
+        { id: newExceptionId, reason: '新理由', scope: 'book' }
+      ])
+      expect(
+        fixture.repo
+          .listReviewIssues('chapter-1', 'revision-2')
+          .find((issue) => issue.id === openIssue.id)
+      ).toMatchObject({
+        status: 'exception',
+        exceptionId: newExceptionId,
+        exceptionScope: 'book',
+        resolutionReason: '新理由'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('carries the latest active exception when duplicate dedup keys exist', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      insertRevision(fixture.sqlite, 'revision-2', 'chapter-1', 2)
+      fixture.repo.saveL0Run('chapter-1', 'revision-1', [blockerIssue()])
+      fixture.repo.saveL0Run('chapter-1', 'revision-2', [blockerIssue()])
+      const firstIssue = fixture.repo.listReviewIssues('chapter-1', 'revision-1')[0]!
+      const secondIssue = fixture.repo.listReviewIssues('chapter-1', 'revision-2')[0]!
+      fixture.repo.createExceptionForIssue({
+        issueId: firstIssue.id,
+        reason: '旧例外',
+        scope: 'chapter'
+      })
+      const latestExceptionId = fixture.repo.createExceptionForIssue({
+        issueId: secondIssue.id,
+        reason: '新例外',
+        scope: 'book'
+      })
+
+      insertRevision(fixture.sqlite, 'revision-3', 'chapter-1', 3)
+      fixture.repo.saveL0Run('chapter-1', 'revision-3', [blockerIssue()])
+
+      expect(fixture.repo.listReviewIssues('chapter-1', 'revision-3')[0]).toMatchObject({
+        status: 'exception',
+        exceptionId: latestExceptionId,
+        exceptionScope: 'book',
+        resolutionReason: '新例外'
+      })
     } finally {
       dispose(fixture)
     }

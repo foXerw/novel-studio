@@ -755,7 +755,9 @@ describe('ChapterService candidate resolution', () => {
       } catch (error) {
         expect(error).toBeInstanceOf(AppError)
         expect((error as AppError).code).toBe('INVALID_INPUT')
-        expect((error as AppError).message).toBe('已定稿章节的候选请在 M5 修正中处理')
+        expect((error as AppError).message).toBe(
+          '已定稿章节的候选暂不能处理，请在「事实」页纠正已入账事实'
+        )
       }
     }
   })

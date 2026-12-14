@@ -118,6 +118,13 @@ export class ImpactRepairJobService {
           throw new AppError('AI_CANCELLED', 'AI 请求已取消')
         }
 
+        // The item may have been resolved or the target chapter revised while
+        // the provider call was in flight; re-check before branching a draft.
+        const latest = this.loadRepairableTarget(impactItemId)
+        if (latest.targetChapterId !== chapterId) {
+          throw new AppError('INVALID_INPUT', '只能为待处理的影响项生成修复草稿')
+        }
+
         const view = this.chapters.beginRevision(chapterId, draft, {
           model: resolved.model,
           promptVersionId: REPAIR_PROMPT_VERSION_ID,

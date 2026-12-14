@@ -768,7 +768,7 @@ export function ChapterReviewPanel({
     return (
       <>
         {canon ? (
-          <p className="review-note">已定稿章节的候选修正将在 M5 提供</p>
+          <p className="review-note">已定稿章节请在「事实」页纠正已入账事实</p>
         ) : null}
 
         {current.candidates.length === 0 ? (

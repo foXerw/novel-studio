@@ -22,7 +22,7 @@ import {
   project
 } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
-import type { ActiveFactOverride } from '../services/factOverrides'
+import { overrideQuote, type ActiveFactOverride } from '../services/factOverrides'
 import {
   analyzeChapterImpact,
   factSemanticKey,
@@ -673,7 +673,7 @@ export class FactOverrideRepository {
         overrideTargetFactId = null
 
         const newFactId = newId()
-        const sourceQuote = `作者修正：${reason}`
+        const sourceQuote = overrideQuote(reason)
         tx.insert(facts)
           .values({
             id: newFactId,

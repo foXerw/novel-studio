@@ -857,6 +857,49 @@ describe('ImpactRepairJobService.startRepair', () => {
     }
   })
 
+  it('re-checks the impact item after the provider resolves and saves no draft when it was resolved in flight', async () => {
+    const provider = new AbortResolvingProvider()
+    const fixture = createRepairFixture({ provider })
+    try {
+      const job = fixture.service.startRepair(fixture.impactItemId)
+      await provider.started
+      fixture.impact.resolveImpactItem(fixture.impactItemId, 'dismiss', '手动处理')
+      provider.releaseCall()
+      const failed = await waitForJob(fixture, job.id, 'error')
+      expect(failed.error).toBe('只能为待处理的影响项生成修复草稿')
+      expect(provider.calls).toBe(1)
+
+      const view = fixture.chapters.get(fixture.chapterTwoId)
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: fixture.chapterTwoCanonRevisionId
+      })
+      expect(view.revision?.id).toBe(fixture.chapterTwoCanonRevisionId)
+      const revisions = queryRows<{ id: string; status: string }>(
+        fixture.projectSqlite,
+        'SELECT id, status FROM chapter_revisions WHERE chapter_id = ? ORDER BY revision_no',
+        fixture.chapterTwoId
+      )
+      expect(revisions).toEqual([
+        { id: fixture.chapterTwoCanonRevisionId, status: 'canon' }
+      ])
+      const draftSummaries = queryRows<{ id: string }>(
+        fixture.projectSqlite,
+        `SELECT id FROM summaries
+         WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'draft'`,
+        fixture.chapterTwoId
+      )
+      expect(draftSummaries).toEqual([])
+      expect(fixture.impact.getImpactItem(fixture.impactItemId)).toMatchObject({
+        status: 'dismissed',
+        resolutionReason: '手动处理'
+      })
+      expect(fixture.usage.list(fixture.projectId).map((row) => row.feature)).toEqual(['impact'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('re-checks the target chapter state inside the handler before calling AI', async () => {
     const provider = new FakeAiProvider()
     const startedGate = createGate()

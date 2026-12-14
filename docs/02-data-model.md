@@ -1173,7 +1173,8 @@ M4 落地“可选章级审阅 + 候选人工裁决 + 生成上下文快照 + �
 - **候选处理（仅当前草稿）**：`ChapterRepository.commit` 应用候选的条件是
   `confidence >= 0.8` 或候选行 `status='accepted'`；`rejected` 永不应用，未处理的低置信度
   行保持 `pending`。`acceptCandidate`/`rejectCandidate` 只接受当前草稿 revision 的候选；
-  已定稿章节的候选返回 `INVALID_INPUT('已定稿章节的候选请在 M5 修正中处理')`（M5 中通过
+  已定稿章节的候选返回
+  `INVALID_INPUT('已定稿章节的候选暂不能处理，请在「事实」页纠正已入账事实')`（M5 中通过
   “事实”页的 `fact_overrides` 即时修正处理，候选本身仍不可逐条裁决），旧草稿候选返回
   `INVALID_INPUT('只能处理当前草稿版本的候选')`。候选解析只改
   `fact_candidates.status`/`resolved_at`，账本写入仍只发生在定稿事务内。重复接受/拒绝同一

@@ -18,6 +18,7 @@ import { and, asc, desc, eq, gt, inArray, ne, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
   chapters,
+  chapterRevisions,
   changeSets,
   entities,
   extractionRuns,
@@ -97,6 +98,27 @@ const SEVERITY_RANK: Record<ImpactSeverity, number> = {
   high: 1,
   medium: 2,
   low: 3
+}
+
+/** Keeps `IN (...)` parameter lists well below SQLite's variable limit. */
+const IN_CLAUSE_CHUNK_SIZE = 500
+
+/** Keeps multi-row `VALUES` inserts well below SQLite's variable limit. */
+const BULK_INSERT_CHUNK_SIZE = 400
+
+function chunkItems<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = []
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size))
+  }
+  return chunks
+}
+
+function compareText(left: string, right: string): number {
+  if (left === right) {
+    return 0
+  }
+  return left < right ? -1 : 1
 }
 
 /** Decodes a `value_json` payload; raw non-JSON text is kept verbatim. */
@@ -246,6 +268,9 @@ export function loadLostForeshadowPayoffs(
 /**
  * Marks chapters stale without resetting the original `stale_since` timestamp,
  * so consistency debt keeps its first occurrence across repeated revisions.
+ * Ready analyses of marked chapters' draft revisions are invalidated as well:
+ * a draft analyzed against the pre-change ledger may not clear debt on commit.
+ * Canon revisions and other chapters' drafts are untouched.
  */
 export function markChaptersStaleInTx(
   handle: ImpactDbHandle,
@@ -257,14 +282,26 @@ export function markChaptersStaleInTx(
     return
   }
   const tx = resolveExecutor(handle)
-  tx.update(chapters)
-    .set({
-      consistencyStatus: 'stale',
-      staleSince: sql`COALESCE(${chapters.staleSince}, ${now})`,
-      updatedAt: now
-    })
-    .where(inArray(chapters.id, ids))
-    .run()
+  for (const chunk of chunkItems(ids, IN_CLAUSE_CHUNK_SIZE)) {
+    tx.update(chapters)
+      .set({
+        consistencyStatus: 'stale',
+        staleSince: sql`COALESCE(${chapters.staleSince}, ${now})`,
+        updatedAt: now
+      })
+      .where(inArray(chapters.id, chunk))
+      .run()
+    tx.update(chapterRevisions)
+      .set({ analysisStatus: 'stale', analysisError: null })
+      .where(
+        and(
+          inArray(chapterRevisions.chapterId, chunk),
+          eq(chapterRevisions.status, 'draft'),
+          eq(chapterRevisions.analysisStatus, 'ready')
+        )
+      )
+      .run()
+  }
 }
 
 /**
@@ -296,25 +333,24 @@ export function insertChangeSetInTx(
 
   const itemRows = input.items.map((item) => ({ id: newId(), item }))
   if (itemRows.length > 0) {
-    tx.insert(impactItems)
-      .values(
-        itemRows.map(({ id, item }) => ({
-          id,
-          changeSetId,
-          targetType: item.targetType,
-          targetId: item.targetId,
-          severity: item.severity,
-          reason: item.reason,
-          suggestedFix: item.suggestedFix,
-          autoFixable: item.autoFixable,
-          status: 'pending' as const,
-          createdAt: now,
-          updatedAt: now,
-          resolutionReason: null,
-          resolvedAt: null
-        }))
-      )
-      .run()
+    const itemInsertRows = itemRows.map(({ id, item }) => ({
+      id,
+      changeSetId,
+      targetType: item.targetType,
+      targetId: item.targetId,
+      severity: item.severity,
+      reason: item.reason,
+      suggestedFix: item.suggestedFix,
+      autoFixable: item.autoFixable,
+      status: 'pending' as const,
+      createdAt: now,
+      updatedAt: now,
+      resolutionReason: null,
+      resolvedAt: null
+    }))
+    for (const chunk of chunkItems(itemInsertRows, BULK_INSERT_CHUNK_SIZE)) {
+      tx.insert(impactItems).values(chunk).run()
+    }
 
     const evidenceRows = itemRows.flatMap(({ id, item }) =>
       item.evidence.map((evidence) => ({
@@ -326,8 +362,8 @@ export function insertChangeSetInTx(
         createdAt: now
       }))
     )
-    if (evidenceRows.length > 0) {
-      tx.insert(impactEvidence).values(evidenceRows).run()
+    for (const chunk of chunkItems(evidenceRows, BULK_INSERT_CHUNK_SIZE)) {
+      tx.insert(impactEvidence).values(chunk).run()
     }
 
     const staleChapterIds = [
@@ -353,16 +389,18 @@ function countItemsByChangeSet(
   if (changeSetIds.length === 0) {
     return counts
   }
-  const grouped = tx
-    .select({
-      changeSetId: impactItems.changeSetId,
-      status: impactItems.status,
-      count: sql<number>`count(*)`
-    })
-    .from(impactItems)
-    .where(inArray(impactItems.changeSetId, [...changeSetIds]))
-    .groupBy(impactItems.changeSetId, impactItems.status)
-    .all()
+  const grouped = chunkItems([...changeSetIds], IN_CLAUSE_CHUNK_SIZE).flatMap((chunk) =>
+    tx
+      .select({
+        changeSetId: impactItems.changeSetId,
+        status: impactItems.status,
+        count: sql<number>`count(*)`
+      })
+      .from(impactItems)
+      .where(inArray(impactItems.changeSetId, chunk))
+      .groupBy(impactItems.changeSetId, impactItems.status)
+      .all()
+  )
   for (const row of grouped) {
     const entry = counts.get(row.changeSetId) ?? { total: 0, pending: 0, applied: 0 }
     entry.total += row.count
@@ -391,15 +429,17 @@ export function refreshChangeSetStatusesInTx(
   if (ids.length === 0) {
     return
   }
-  const rows = tx
-    .select({
-      id: changeSets.id,
-      status: changeSets.status,
-      appliedAt: changeSets.appliedAt
-    })
-    .from(changeSets)
-    .where(inArray(changeSets.id, ids))
-    .all()
+  const rows = chunkItems(ids, IN_CLAUSE_CHUNK_SIZE).flatMap((chunk) =>
+    tx
+      .select({
+        id: changeSets.id,
+        status: changeSets.status,
+        appliedAt: changeSets.appliedAt
+      })
+      .from(changeSets)
+      .where(inArray(changeSets.id, chunk))
+      .all()
+  )
   const counts = countItemsByChangeSet(tx, ids)
   for (const row of rows) {
     const entry = counts.get(row.id) ?? { total: 0, pending: 0, applied: 0 }
@@ -443,30 +483,29 @@ export function markChapterImpactsAppliedInTx(
   if (pendingRows.length === 0) {
     return 0
   }
-  const result = tx
-    .update(impactItems)
-    .set({
-      status: 'applied',
-      resolutionReason: CHAPTER_RECOMMITTED_RESOLUTION_REASON,
-      resolvedAt: now,
-      updatedAt: now
-    })
-    .where(
-      and(
-        inArray(
-          impactItems.id,
-          pendingRows.map((row) => row.id)
-        ),
-        eq(impactItems.status, 'pending')
-      )
-    )
-    .run()
+  let changed = 0
+  for (const chunk of chunkItems(
+    pendingRows.map((row) => row.id),
+    IN_CLAUSE_CHUNK_SIZE
+  )) {
+    const result = tx
+      .update(impactItems)
+      .set({
+        status: 'applied',
+        resolutionReason: CHAPTER_RECOMMITTED_RESOLUTION_REASON,
+        resolvedAt: now,
+        updatedAt: now
+      })
+      .where(and(inArray(impactItems.id, chunk), eq(impactItems.status, 'pending')))
+      .run()
+    changed += result.changes
+  }
   refreshChangeSetStatusesInTx(
     tx,
     [...new Set(pendingRows.map((row) => row.changeSetId))],
     now
   )
-  return result.changes
+  return changed
 }
 
 function dependencyKey(edge: {
@@ -505,20 +544,19 @@ export function rebuildRuleDependenciesInTx(
     return 0
   }
 
-  tx.insert(factDependencies)
-    .values(
-      toInsert.map((edge) => ({
-        id: newId(),
-        fromFactId: edge.fromFactId,
-        toFactId: edge.toFactId,
-        relation: edge.relation,
-        confidence: edge.confidence,
-        source: edge.source,
-        status: edge.status,
-        createdAt: now
-      }))
-    )
-    .run()
+  const insertRows = toInsert.map((edge) => ({
+    id: newId(),
+    fromFactId: edge.fromFactId,
+    toFactId: edge.toFactId,
+    relation: edge.relation,
+    confidence: edge.confidence,
+    source: edge.source,
+    status: edge.status,
+    createdAt: now
+  }))
+  for (const chunk of chunkItems(insertRows, BULK_INSERT_CHUNK_SIZE)) {
+    tx.insert(factDependencies).values(chunk).run()
+  }
   return toInsert.length
 }
 
@@ -538,11 +576,11 @@ function toImpactItemViews(
     )
   ]
   const factChapterIds = new Map<string, string | null>()
-  if (factIds.length > 0) {
+  for (const chunk of chunkItems(factIds, IN_CLAUSE_CHUNK_SIZE)) {
     const factRows = executor
       .select({ id: facts.id, assertedInChapterId: facts.assertedInChapterId })
       .from(facts)
-      .where(inArray(facts.id, factIds))
+      .where(inArray(facts.id, chunk))
       .all()
     for (const fact of factRows) {
       factChapterIds.set(fact.id, fact.assertedInChapterId)
@@ -561,11 +599,11 @@ function toImpactItemViews(
     }
   }
   const chapterById = new Map<string, { title: string; status: ChapterStatus }>()
-  if (chapterIds.size > 0) {
+  for (const chunk of chunkItems([...chapterIds], IN_CLAUSE_CHUNK_SIZE)) {
     const chapterRows = executor
       .select({ id: chapters.id, title: chapters.title, status: chapters.status })
       .from(chapters)
-      .where(inArray(chapters.id, [...chapterIds]))
+      .where(inArray(chapters.id, chunk))
       .all()
     for (const chapter of chapterRows) {
       chapterById.set(chapter.id, { title: chapter.title, status: chapter.status })
@@ -573,23 +611,32 @@ function toImpactItemViews(
   }
 
   const evidenceByItem = new Map<string, ImpactEvidenceView[]>()
-  const evidenceRows = executor
-    .select({
-      id: impactEvidence.id,
-      impactItemId: impactEvidence.impactItemId,
-      evidenceType: impactEvidence.evidenceType,
-      evidenceId: impactEvidence.evidenceId,
-      quote: impactEvidence.quote
-    })
-    .from(impactEvidence)
-    .where(
-      inArray(
-        impactEvidence.impactItemId,
-        rows.map((row) => row.id)
-      )
+  const evidenceRows = chunkItems(
+    rows.map((row) => row.id),
+    IN_CLAUSE_CHUNK_SIZE
+  )
+    .flatMap((chunk) =>
+      executor
+        .select({
+          id: impactEvidence.id,
+          impactItemId: impactEvidence.impactItemId,
+          evidenceType: impactEvidence.evidenceType,
+          evidenceId: impactEvidence.evidenceId,
+          quote: impactEvidence.quote,
+          createdAt: impactEvidence.createdAt,
+          sortRowid: sql<number>`impact_evidence.rowid`
+        })
+        .from(impactEvidence)
+        .where(inArray(impactEvidence.impactItemId, chunk))
+        .all()
     )
-    .orderBy(asc(impactEvidence.createdAt), sql`impact_evidence.rowid asc`)
-    .all()
+    // Chunked queries lose the global SQL ORDER BY; restore the exact
+    // `created_at ASC, rowid ASC` ordering across all chunks.
+    .sort(
+      (left, right) =>
+        compareText(left.createdAt, right.createdAt) ||
+        left.sortRowid - right.sortRowid
+    )
   for (const evidence of evidenceRows) {
     const view: ImpactEvidenceView = {
       id: evidence.id,

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { factSemanticKey } from './impactAnalysis'
 import {
   applyFactOverridesToCandidates,
+  overrideQuote,
   type ActiveFactOverride
 } from './factOverrides'
 
@@ -50,6 +51,37 @@ function makeOverride(
 const factCandidate = (data: ExtractedFact): ExtractionCandidate => ({
   kind: 'fact',
   data
+})
+
+describe('overrideQuote', () => {
+  it('prefixes short reasons unchanged', () => {
+    expect(overrideQuote('补写位置')).toBe('作者修正：补写位置')
+  })
+
+  it('truncates long reasons to the 300-code-unit extraction quote cap', () => {
+    const asciiReason = 'a'.repeat(800)
+    const quote = overrideQuote(asciiReason)
+    expect(quote).toBe(`作者修正：${'a'.repeat(295)}`)
+    expect(quote).toHaveLength(300)
+  })
+
+  it('keeps a surrogate pair that fits exactly at the 300-code-unit boundary', () => {
+    const reason = `${'甲'.repeat(293)}😀`
+    const quote = overrideQuote(reason)
+    expect(quote).toBe(`作者修正：${reason}`)
+    expect(quote).toHaveLength(300)
+    expect(Array.from(quote).at(-1)).toBe('😀')
+  })
+
+  it('never splits a surrogate pair that straddles the boundary', () => {
+    const reason = `${'甲'.repeat(294)}😀${'乙'.repeat(500)}`
+    expect(reason.length).toBeGreaterThan(300)
+    const quote = overrideQuote(reason)
+    expect(quote).toBe(`作者修正：${'甲'.repeat(294)}`)
+    expect(quote).toHaveLength(299)
+    expect(quote.length).toBeLessThanOrEqual(300)
+    expect(quote.startsWith('作者修正：')).toBe(true)
+  })
 })
 
 describe('applyFactOverridesToCandidates', () => {
@@ -234,6 +266,35 @@ describe('applyFactOverridesToCandidates', () => {
         confidence: 1
       })
     )
+  })
+
+  it('truncates long assert reason quotes in synthetic candidates', () => {
+    const longReason = `${'甲'.repeat(294)}😀${'乙'.repeat(500)}`
+    const override = makeOverride({
+      action: 'assert',
+      matchKey: factSemanticKey({
+        subjectId: 'hero',
+        predicate: 'owns',
+        objectId: 'key',
+        value: null
+      }),
+      payload: {
+        subjectId: 'hero',
+        predicate: 'owns',
+        objectId: 'key',
+        value: null
+      },
+      reason: longReason
+    })
+
+    const result = applyFactOverridesToCandidates([], [override])
+
+    expect(result).toHaveLength(1)
+    expect(result[0]!.kind).toBe('fact')
+    if (result[0]!.kind === 'fact') {
+      expect(result[0]!.data.quote).toBe(`作者修正：${'甲'.repeat(294)}`)
+      expect(result[0]!.data.quote.length).toBeLessThanOrEqual(300)
+    }
   })
 
   it('does not append an assert when a remaining candidate or earlier assert already has the key', () => {
