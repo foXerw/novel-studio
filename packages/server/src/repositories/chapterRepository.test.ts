@@ -1891,6 +1891,78 @@ describe('ChapterRepository.commit candidate application', () => {
     }
   })
 
+  it('carries an acceptance through re-analysis while high-confidence rows still auto-apply', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const ids = candidateEntityIds(fixture)
+      const candidates = mixedConfidenceCandidates(ids)
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+
+      // Batch 1: accept the low-confidence fact.
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates
+      })
+      const firstLow = consistency
+        .listCandidates(fixture.chapterId)
+        .find((view) => view.kind === 'fact' && view.confidence === 0.5)!
+      expect(consistency.acceptCandidate(firstLow.id).status).toBe('accepted')
+      const resolvedAt = fixture.sqlite
+        .prepare<[string], { resolved_at: string | null }>(
+          'SELECT resolved_at FROM fact_candidates WHERE id = ?'
+        )
+        .get(firstLow.id)?.resolved_at
+      expect(resolvedAt).not.toBeNull()
+
+      // Batches 2 and 3: the acceptance survives; superseded pending rows must
+      // stay pending in the new working set (R19), not become ghost rejections.
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates
+      })
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates
+      })
+      const views = consistency.listCandidates(fixture.chapterId)
+      expect(
+        views.map((view) => [view.kind, view.confidence, view.status])
+      ).toEqual([
+        ['foreshadow', 0.8, 'pending'],
+        ['knowledge', 0.85, 'pending'],
+        ['event', 0.9, 'pending'],
+        ['fact', 0.5, 'accepted'],
+        ['fact', 0.92, 'pending']
+      ])
+      const carriedLow = views.find(
+        (view) => view.kind === 'fact' && view.confidence === 0.5
+      )!
+      expect(
+        fixture.sqlite
+          .prepare<[string], { status: string; resolved_at: string | null }>(
+            'SELECT status, resolved_at FROM fact_candidates WHERE id = ?'
+          )
+          .get(carriedLow.id)
+      ).toEqual({ status: 'accepted', resolved_at: resolvedAt })
+
+      // High-confidence rows were never author-rejected, so commit still
+      // auto-applies them alongside the carried acceptance.
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      expect(
+        fixture.sqlite
+          .prepare<[], { predicate: string; confidence: number }>(
+            'SELECT predicate, confidence FROM facts ORDER BY rowid'
+          )
+          .all()
+      ).toEqual([
+        { predicate: 'has_ability', confidence: 0.92 },
+        { predicate: 'owns', confidence: 0.5 }
+      ])
+      expect(countTableRows(fixture.sqlite, 'events')).toBe(1)
+      expect(countTableRows(fixture.sqlite, 'knowledge')).toBe(1)
+      expect(countTableRows(fixture.sqlite, 'foreshadows')).toBe(1)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('plants, mentions by normalized title, and leaves an unmatched mention pending', () => {
     const fixture = createDraftFixture({ analyze: false })
     try {

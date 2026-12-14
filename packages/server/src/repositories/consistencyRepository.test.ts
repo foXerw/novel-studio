@@ -1659,6 +1659,188 @@ describe('ConsistencyRepository candidate views and resolution', () => {
     }
   })
 
+  it('does not turn auto-superseded pending rows into author rejections across batches', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const saveCompletedBatch = (): void => {
+        const runId = fixture.repo.startExtractionRun({
+          chapterId: 'chapter-1',
+          revisionId: 'revision-1',
+          model: null,
+          promptVersionId: null
+        })
+        fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+          factCandidate('entity-hero'),
+          eventCandidate()
+        ])
+        completeRun(fixture, runId)
+      }
+
+      // R19: superseded pending rows are not author rejections. Without the
+      // working-set scope, batch 3 would inherit batch 1's auto-rejection.
+      for (let batch = 1; batch <= 3; batch += 1) {
+        saveCompletedBatch()
+        expect(
+          fixture.repo.listCandidates('chapter-1').map((view) => view.status)
+        ).toEqual(['pending', 'pending'])
+      }
+
+      // Raw history keeps the auto-supersession, only the latest batch pending.
+      expect(
+        fixture.sqlite
+          .prepare<[], { status: string }>(
+            'SELECT status FROM fact_candidates ORDER BY rowid'
+          )
+          .all()
+          .map((row) => row.status)
+      ).toEqual(['rejected', 'rejected', 'rejected', 'rejected', 'pending', 'pending'])
+      expect(fixture.repo.getAnalysis('chapter-1')?.candidates).toEqual({
+        total: 2,
+        pending: 2,
+        accepted: 0,
+        rejected: 0
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('carries an author acceptance through consecutive batches with its resolvedAt', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const saveCompletedBatch = (): string => {
+        const runId = fixture.repo.startExtractionRun({
+          chapterId: 'chapter-1',
+          revisionId: 'revision-1',
+          model: null,
+          promptVersionId: null
+        })
+        fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
+          factCandidate('entity-hero'),
+          eventCandidate()
+        ])
+        completeRun(fixture, runId)
+        return runId
+      }
+
+      const firstRun = saveCompletedBatch()
+      const firstFact = fixture.repo
+        .listCandidates('chapter-1')
+        .find((view) => view.kind === 'fact')!
+      expect(fixture.repo.acceptCandidate(firstFact.id).status).toBe('accepted')
+      const resolvedAt = fixture.sqlite
+        .prepare<[string], { resolved_at: string | null }>(
+          'SELECT resolved_at FROM fact_candidates WHERE id = ?'
+        )
+        .get(firstFact.id)?.resolved_at
+      expect(resolvedAt).not.toBeNull()
+
+      for (let batchIndex = 0; batchIndex < 2; batchIndex += 1) {
+        saveCompletedBatch()
+        const views = fixture.repo.listCandidates('chapter-1')
+        expect(views.map((view) => [view.kind, view.status])).toEqual([
+          ['event', 'pending'],
+          ['fact', 'accepted']
+        ])
+        const carriedFact = views.find((view) => view.kind === 'fact')!
+        expect(
+          fixture.sqlite
+            .prepare<[string], { status: string; resolved_at: string | null }>(
+              'SELECT status, resolved_at FROM fact_candidates WHERE id = ?'
+            )
+            .get(carriedFact.id)
+        ).toEqual({ status: 'accepted', resolved_at: resolvedAt })
+        // The carried acceptance remains the latest batch's working set.
+        expect(fixture.repo.getAnalysis('chapter-1')?.candidates).toEqual({
+          total: 2,
+          pending: 1,
+          accepted: 1,
+          rejected: 0
+        })
+      }
+
+      // Batch 1's accepted row and every superseded event stay as history.
+      expect(
+        fixture.sqlite
+          .prepare<[string], { status: string }>(
+            'SELECT status FROM fact_candidates WHERE extraction_run_id = ? ORDER BY rowid'
+          )
+          .all(firstRun)
+          .map((row) => row.status)
+      ).toEqual(['accepted', 'rejected'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('does not resurrect a dropped decision when the candidate reappears later', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertEntity(fixture.sqlite, 'entity-city')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const saveCompletedBatch = (candidates: ExtractionCandidate[]): string => {
+        const runId = fixture.repo.startExtractionRun({
+          chapterId: 'chapter-1',
+          revisionId: 'revision-1',
+          model: null,
+          promptVersionId: null
+        })
+        fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', candidates)
+        completeRun(fixture, runId)
+        return runId
+      }
+
+      const firstRun = saveCompletedBatch([
+        factCandidate('entity-hero'),
+        factCandidate('entity-city')
+      ])
+      const hero = fixture.repo
+        .listCandidates('chapter-1')
+        .find(
+          (view) =>
+            view.payload.kind === 'fact' &&
+            view.payload.data.subjectId === 'entity-hero'
+        )!
+      expect(fixture.repo.acceptCandidate(hero.id).status).toBe('accepted')
+
+      // Hero is absent: its decision is dropped because that candidate no
+      // longer exists in the new working set.
+      saveCompletedBatch([factCandidate('entity-city')])
+      saveCompletedBatch([factCandidate('entity-hero'), factCandidate('entity-city')])
+
+      const third = fixture.repo.listCandidates('chapter-1')
+      expect(third.map((view) => view.status)).toEqual(['pending', 'pending'])
+      const thirdHero = third.find(
+        (view) =>
+          view.payload.kind === 'fact' &&
+          view.payload.data.subjectId === 'entity-hero'
+      )!
+      expect(thirdHero.status).toBe('pending')
+      // The original acceptance remains history but never resurrects.
+      expect(
+        fixture.sqlite
+          .prepare<[string], { status: string }>(
+            'SELECT status FROM fact_candidates WHERE extraction_run_id = ? ORDER BY rowid'
+          )
+          .all(firstRun)
+          .map((row) => row.status)
+      ).toEqual(['accepted', 'rejected'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('refuses to resolve candidates from an older completed extraction run', () => {
     const fixture = createFixture()
     try {

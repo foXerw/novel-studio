@@ -1252,10 +1252,12 @@ export class ConsistencyRepository {
 
   /**
    * Replaces the revision's working set: prior pending rows become `rejected`,
-   * and every new row inherits a matching prior accepted/rejected decision by
-   * semantic fingerprint (R17). Prior resolved rows stay as history, so the
-   * working set is always the latest completed run. A decision is dropped when
-   * the new extraction no longer contains an equivalent candidate, because the
+   * and every new row inherits a matching author decision by semantic
+   * fingerprint (R17). Only the prior working set (the latest completed run)
+   * is consulted: rows auto-rejected when an even older batch was superseded
+   * are not author decisions and must not seed a rejection (R19). Prior
+   * resolved rows stay as history. A decision is dropped when the new
+   * extraction no longer contains an equivalent candidate, because the
    * candidate it described no longer exists.
    */
   private writeCandidates(
@@ -1266,27 +1268,48 @@ export class ConsistencyRepository {
     candidates: readonly ExtractionCandidate[],
     now: string
   ): void {
-    // Capture author decisions before superseding prior pending rows; pending
-    // rows are not decisions and must not carry a `rejected` status forward.
-    const priorResolved = tx
-      .select({
-        kind: factCandidates.kind,
-        payloadJson: factCandidates.payloadJson,
-        status: factCandidates.status,
-        resolvedAt: factCandidates.resolvedAt
-      })
-      .from(factCandidates)
+    // The working set is the latest completed run for this revision. The run
+    // being written here is still `running`, so it cannot match itself.
+    const priorWorkingRun = tx
+      .select({ id: extractionRuns.id })
+      .from(extractionRuns)
       .where(
         and(
-          eq(factCandidates.chapterId, chapterId),
-          eq(factCandidates.revisionId, revisionId),
-          inArray(factCandidates.status, ['accepted', 'rejected'])
+          eq(extractionRuns.chapterId, chapterId),
+          eq(extractionRuns.revisionId, revisionId),
+          eq(extractionRuns.status, 'done')
         )
       )
-      // Latest prior decision wins when the same fingerprint was resolved
-      // multiple times; NULL resolved_at sorts first, then insertion order.
-      .orderBy(factCandidates.resolvedAt, sql`fact_candidates.rowid asc`)
-      .all()
+      .orderBy(desc(extractionRuns.startedAt), sql`extraction_runs.rowid desc`)
+      .limit(1)
+      .get()
+
+    // Capture author decisions before superseding prior pending rows; pending
+    // rows are not decisions and must not carry a `rejected` status forward.
+    const priorResolved =
+      priorWorkingRun === undefined
+        ? []
+        : tx
+            .select({
+              kind: factCandidates.kind,
+              payloadJson: factCandidates.payloadJson,
+              status: factCandidates.status,
+              resolvedAt: factCandidates.resolvedAt
+            })
+            .from(factCandidates)
+            .where(
+              and(
+                eq(factCandidates.chapterId, chapterId),
+                eq(factCandidates.revisionId, revisionId),
+                eq(factCandidates.extractionRunId, priorWorkingRun.id),
+                inArray(factCandidates.status, ['accepted', 'rejected'])
+              )
+            )
+            // Latest prior decision wins when the same fingerprint was
+            // resolved multiple times; NULL resolved_at sorts first, then
+            // insertion order.
+            .orderBy(factCandidates.resolvedAt, sql`fact_candidates.rowid asc`)
+            .all()
     const decisions = new Map<string, CarriedCandidateDecision>()
     for (const row of priorResolved) {
       if (row.status !== 'accepted' && row.status !== 'rejected') {
