@@ -536,6 +536,22 @@ describe('ChapterPage', () => {
     expect(analysis).toHaveBeenCalledTimes(2)
   })
 
+  it('refreshes the review inspector after a successful commit', async () => {
+    const review = vi.fn<UiApi['chapters']['review']>(async () =>
+      makeChapterReviewView()
+    )
+    renderEditor({ review })
+
+    expect(await screen.findByText('本章审阅')).toBeInTheDocument()
+    expect(review).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '定稿' }))
+
+    // Commit resolves candidates in the same revision; the inspector re-reads
+    // so accepted rows no longer render as 待确认.
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(2))
+  })
+
   it('keeps the draft editable when commit fails', async () => {
     const commit = vi.fn<UiApi['chapters']['commit']>(async () => {
       throw new UiError('INTERNAL', '数据库写入失败')
@@ -774,10 +790,13 @@ describe('ChapterPage', () => {
     const analyze = vi.fn<UiApi['chapters']['analyze']>(async () =>
       makeJob({ id: 'job-analysis', type: 'extraction', status: 'queued' })
     )
+    const review = vi.fn<UiApi['chapters']['review']>(async () => makeChapterReviewView())
 
-    renderEditor({ get, analysis, analyze, jobsGet })
+    renderEditor({ get, analysis, analyze, jobsGet, review })
 
     expect(await screen.findByText('已过期')).toBeInTheDocument()
+    expect(await screen.findByText('本章审阅')).toBeInTheDocument()
+    expect(review).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: '重新分析' }))
 
     await waitFor(() =>
@@ -787,6 +806,9 @@ describe('ChapterPage', () => {
     expect(await screen.findByText('就绪', {}, { timeout: 2500 })).toBeInTheDocument()
     expect(get).toHaveBeenCalledTimes(2)
     expect(analysis).toHaveBeenCalledTimes(2)
+    // Re-analysis keeps the revision id but replaces the candidate working set;
+    // the inspector must re-read it.
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(2))
     expect(screen.getByText('待确认 0')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '定稿' })).toBeEnabled()
   })

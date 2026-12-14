@@ -2076,7 +2076,7 @@ describe('ChapterRepository.commit candidate application', () => {
       )
       expect(error).toBeInstanceOf(AppError)
       expect(error.code).toBe('INVALID_INPUT')
-      expect(error.message).toBe('伏笔回收缺少埋设')
+      expect(error.message).toBe('伏笔回收缺少埋设，请驳回该候选或先补充埋设')
 
       // The fact inserted before the failure, the chapter/summary/ledger
       // promotion, and the audit row are all rolled back.
@@ -2119,6 +2119,116 @@ describe('ChapterRepository.commit candidate application', () => {
         .prepare<[], { stats_json: string | null }>('SELECT stats_json FROM extraction_runs')
         .get()
       expect(JSON.parse(runRow!.stats_json!)).toEqual(analysisStats)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('fails an accepted payoff without a plant, then commits once it is rejected', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const payoffCandidate: ExtractionCandidate = {
+        kind: 'foreshadow',
+        data: {
+          action: 'payoff',
+          title: '不存在的伏笔',
+          description: '没有埋设可以回收。',
+          relatedEntityIds: [],
+          dueByChapterOrder: null,
+          quote: '钟声的结尾',
+          confidence: 0.5
+        }
+      }
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates: [payoffCandidate]
+      })
+
+      // Low confidence means L0 does not block; the author's acceptance is the
+      // only reason the apply step sees this payoff.
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      const [candidate] = consistency.listCandidates(fixture.chapterId)
+      expect(candidate!.status).toBe('pending')
+      expect(consistency.acceptCandidate(candidate!.id).status).toBe('accepted')
+      expect(fixture.chapters.get(fixture.chapterId).revision?.analysisStatus).toBe('ready')
+      expect(consistency.listOpenBlockers(fixture.chapterId, fixture.revisionId)).toEqual([])
+
+      const error = captureAppError(() =>
+        fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('伏笔回收缺少埋设，请驳回该候选或先补充埋设')
+      expect(fixture.chapters.get(fixture.chapterId).chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: null
+      })
+      expect(
+        fixture.sqlite
+          .prepare<[string], { status: string }>(
+            'SELECT status FROM fact_candidates WHERE id = ?'
+          )
+          .get(candidate!.id)
+      ).toEqual({ status: 'accepted' })
+
+      // R18 recovery: flipping the resolved draft candidate to rejected lets
+      // the same commit succeed without applying the payoff.
+      expect(consistency.rejectCandidate(candidate!.id).status).toBe('rejected')
+      const committed = fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      expect(committed.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: fixture.revisionId
+      })
+      expect(countTableRows(fixture.sqlite, 'foreshadows')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'foreshadow_links')).toBe(0)
+      expect(
+        fixture.sqlite
+          .prepare<[string], { status: string }>(
+            'SELECT status FROM fact_candidates WHERE id = ?'
+          )
+          .get(candidate!.id)
+      ).toEqual({ status: 'rejected' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('keeps an accepted unmatched mention visible and lets the author reject it', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const mentionCandidate: ExtractionCandidate = {
+        kind: 'foreshadow',
+        data: {
+          action: 'mention',
+          title: '并不存在的伏笔',
+          description: '没有任何埋设。',
+          relatedEntityIds: [],
+          dueByChapterOrder: null,
+          quote: '钟声的结尾',
+          confidence: 0.5
+        }
+      }
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates: [mentionCandidate]
+      })
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      const [candidate] = consistency.listCandidates(fixture.chapterId)
+      expect(consistency.acceptCandidate(candidate!.id).status).toBe('accepted')
+
+      // The accepted row stays visible (commit would otherwise leave it in a
+      // state the author cannot act on).
+      expect(consistency.listCandidates(fixture.chapterId)).toMatchObject([
+        { id: candidate!.id, status: 'accepted' }
+      ])
+
+      // R18: it can still be flipped to rejected while the revision is a draft.
+      expect(consistency.rejectCandidate(candidate!.id).status).toBe('rejected')
+      expect(consistency.listCandidates(fixture.chapterId)).toMatchObject([
+        { id: candidate!.id, status: 'rejected' }
+      ])
+
+      const committed = fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      expect(committed.chapter.status).toBe('canon')
+      expect(countTableRows(fixture.sqlite, 'foreshadows')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'foreshadow_links')).toBe(0)
     } finally {
       dispose(fixture)
     }

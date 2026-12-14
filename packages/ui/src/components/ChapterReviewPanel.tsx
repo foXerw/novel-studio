@@ -25,6 +25,13 @@ export interface ChapterReviewPanelProps {
   /** Current revision of the chapter, or null when it has no revision yet. */
   revisionId: string | null
   chapterStatus: ChapterStatus
+  /**
+   * Bumped by the page after re-analysis or commit so the panel re-reads the
+   * working set (same revision id, new extraction run or resolved candidates).
+   */
+  refreshToken: number
+  /** Called after a successful dismiss/accept/reject so sibling views refresh. */
+  onChanged?: () => void
 }
 
 type ReviewLoadState =
@@ -193,7 +200,9 @@ export function ChapterReviewPanel({
   api,
   chapterId,
   revisionId,
-  chapterStatus
+  chapterStatus,
+  refreshToken,
+  onChanged
 }: ChapterReviewPanelProps) {
   const [loadState, setLoadState] = useState<ReviewLoadState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
@@ -234,8 +243,9 @@ export function ChapterReviewPanel({
     }
   }, [])
 
-  // Review view is tied to the chapter/revision pair. A stale response never
-  // overwrites the view after unmount or a chapter/revision change.
+  // Review view is tied to the chapter/revision pair and the page's refresh
+  // token (re-analysis keeps the revision id but replaces the working set). A
+  // stale response never overwrites the view after unmount or a target change.
   useEffect(() => {
     let active = true
     setLoadState({ status: 'loading' })
@@ -258,7 +268,7 @@ export function ChapterReviewPanel({
     return () => {
       active = false
     }
-  }, [api, chapterId, revisionId, attempt])
+  }, [api, chapterId, revisionId, refreshToken, attempt])
 
   function isCurrentTarget(target: ReviewTarget): boolean {
     return (
@@ -368,6 +378,7 @@ export function ChapterReviewPanel({
       setLoadState({ status: 'ready', view })
       setDismissingIssueId(null)
       setDismissReason('')
+      onChanged?.()
     } catch (error) {
       if (!isCurrentTarget(target)) return
       setActionError({ title: '驳回失败', message: errorMessage(error) })
@@ -393,6 +404,7 @@ export function ChapterReviewPanel({
           : await api.candidates.reject({ candidateId })
       if (!isCurrentTarget(target)) return
       setLoadState({ status: 'ready', view })
+      onChanged?.()
     } catch (error) {
       if (!isCurrentTarget(target)) return
       setActionError({
@@ -567,7 +579,11 @@ export function ChapterReviewPanel({
         ) : (
           <ul className="review-list">
             {current.candidates.map((candidate) => {
-              const canAct = !canon && candidate.status === 'pending'
+              // R18: draft candidates always offer the opposite resolution, so
+              // an accepted payoff/mention can be recovered by rejecting it.
+              const canAct = !canon && candidate.status !== 'merged'
+              const acceptLabel = candidate.status === 'rejected' ? '改为接受' : '接受'
+              const rejectLabel = candidate.status === 'accepted' ? '改为拒绝' : '拒绝'
               const busy = candidateBusyId === candidate.id
               const hasQuote =
                 candidate.sourceQuote !== null && candidate.sourceQuote.trim().length > 0
@@ -598,25 +614,29 @@ export function ChapterReviewPanel({
 
                   {canAct ? (
                     <div className="review-item-actions">
-                      <Button
-                        size="sm"
-                        disabled={candidateBusyId !== null}
-                        onClick={() => {
-                          void handleCandidate(candidate.id, 'accept')
-                        }}
-                      >
-                        接受
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={candidateBusyId !== null}
-                        onClick={() => {
-                          void handleCandidate(candidate.id, 'reject')
-                        }}
-                      >
-                        拒绝
-                      </Button>
+                      {candidate.status !== 'accepted' ? (
+                        <Button
+                          size="sm"
+                          disabled={candidateBusyId !== null}
+                          onClick={() => {
+                            void handleCandidate(candidate.id, 'accept')
+                          }}
+                        >
+                          {acceptLabel}
+                        </Button>
+                      ) : null}
+                      {candidate.status !== 'rejected' ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={candidateBusyId !== null}
+                          onClick={() => {
+                            void handleCandidate(candidate.id, 'reject')
+                          }}
+                        >
+                          {rejectLabel}
+                        </Button>
+                      ) : null}
                       {busy ? (
                         <span className="review-item-busy" role="status">
                           正在保存…

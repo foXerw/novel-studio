@@ -45,6 +45,8 @@ interface RenderPanelOptions {
   view?: ChapterReviewView
   chapterStatus?: ChapterStatus
   revisionId?: string | null
+  refreshToken?: number
+  onChanged?: () => void
   review?: UiApi['chapters']['review']
   runReview?: UiApi['chapters']['runReview']
   jobsGet?: UiApi['jobs']['get']
@@ -83,6 +85,8 @@ async function renderPanel(options: RenderPanelOptions = {}) {
       chapterId="chapter-1"
       revisionId={options.revisionId === undefined ? 'rev-1' : options.revisionId}
       chapterStatus={options.chapterStatus ?? 'drafting'}
+      refreshToken={options.refreshToken ?? 0}
+      onChanged={options.onChanged}
     />
   )
 
@@ -298,6 +302,99 @@ describe('ChapterReviewPanel', () => {
       expect(reject).toHaveBeenCalledWith({ candidateId: 'candidate-2' })
     )
     expect(await screen.findByText('已拒绝')).toBeInTheDocument()
+  })
+
+  it('offers flip actions for resolved draft candidates and none for merged', async () => {
+    const acceptedCandidate = makeCandidateView({
+      id: 'candidate-accepted',
+      status: 'accepted'
+    })
+    const rejectedCandidate = makeCandidateView({
+      id: 'candidate-rejected',
+      status: 'rejected'
+    })
+    const mergedCandidate = makeCandidateView({
+      id: 'candidate-merged',
+      status: 'merged'
+    })
+    const view = makeChapterReviewView({
+      candidates: [acceptedCandidate, rejectedCandidate, mergedCandidate]
+    })
+    const accept = vi.fn<UiApi['candidates']['accept']>(async () => view)
+    const reject = vi.fn<UiApi['candidates']['reject']>(async () => view)
+
+    await renderPanel({ view, accept, reject })
+
+    fireEvent.click(screen.getByRole('tab', { name: '候选' }))
+
+    expect(screen.getByText('已接受')).toBeInTheDocument()
+    expect(screen.getByText('已拒绝')).toBeInTheDocument()
+    expect(screen.getByText('已合并')).toBeInTheDocument()
+    // Pending-only labels are gone; each resolved row offers the opposite move.
+    expect(screen.queryByRole('button', { name: '接受' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '拒绝' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '改为拒绝' }))
+    await waitFor(() =>
+      expect(reject).toHaveBeenCalledWith({ candidateId: 'candidate-accepted' })
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '改为接受' }))
+    await waitFor(() =>
+      expect(accept).toHaveBeenCalledWith({ candidateId: 'candidate-rejected' })
+    )
+  })
+
+  it('notifies the page after a successful dismiss, accept, and reject', async () => {
+    const issue = makeReviewIssueView({
+      id: 'issue-1',
+      layer: 'L1',
+      severity: 'medium',
+      status: 'open'
+    })
+    const onChanged = vi.fn()
+    const dismiss = vi.fn<UiApi['reviews']['dismiss']>(async ({ issueId, reason }) =>
+      makeChapterReviewView({
+        issues: [
+          { ...issue, id: issueId, status: 'dismissed', resolutionReason: reason }
+        ],
+        candidates: [FACT_CANDIDATE]
+      })
+    )
+    const accept = vi.fn<UiApi['candidates']['accept']>(async () =>
+      makeChapterReviewView({
+        issues: [],
+        candidates: [{ ...FACT_CANDIDATE, status: 'accepted' }]
+      })
+    )
+    const reject = vi.fn<UiApi['candidates']['reject']>(async () =>
+      makeChapterReviewView({
+        issues: [],
+        candidates: [{ ...FACT_CANDIDATE, status: 'rejected' }]
+      })
+    )
+
+    await renderPanel({
+      view: makeChapterReviewView({ issues: [issue], candidates: [FACT_CANDIDATE] }),
+      dismiss,
+      accept,
+      reject,
+      onChanged
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '驳回' }))
+    fireEvent.change(screen.getByLabelText('驳回原因'), {
+      target: { value: '接受现状' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认驳回' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('tab', { name: '候选' }))
+    fireEvent.click(screen.getByRole('button', { name: '接受' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(screen.getByRole('button', { name: '改为拒绝' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3))
   })
 
   it('shows the M5 note and no candidate actions on a canon chapter', async () => {

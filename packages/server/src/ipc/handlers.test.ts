@@ -510,8 +510,8 @@ function insertReviewIssue(
   return { runId, issueId }
 }
 
-/** Inserts a pending fact candidate for the given current draft revision. */
-function insertPendingCandidate(
+/** Inserts one completed extraction run so candidates can be resolved. */
+function insertCompletedExtractionRun(
   sqlite: SqliteDatabase,
   chapterId: string,
   revisionId: string
@@ -538,7 +538,21 @@ function insertPendingCandidate(
       now,
       now
     )
+  return extractionRunId
+}
 
+/**
+ * Inserts a pending fact candidate for the given current draft revision. The
+ * default run keeps a single candidate by itself; tests resolving more than one
+ * candidate must share one latest completed run (R17).
+ */
+function insertPendingCandidate(
+  sqlite: SqliteDatabase,
+  chapterId: string,
+  revisionId: string,
+  extractionRunId: string = insertCompletedExtractionRun(sqlite, chapterId, revisionId)
+): string {
+  const now = nowIso()
   const candidateId = newId()
   sqlite
     .prepare<[string, string, string, string, string, number, string, string]>(
@@ -1697,8 +1711,10 @@ describe('createIpcHandlers', () => {
 
   it('accepts and rejects pending candidates and returns the combined view', async () => {
     const revisionId = seedReviewDraft(fixture)
-    const acceptId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId)
-    const rejectId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId)
+    // R17: both candidates must belong to the latest completed extraction run.
+    const runId = insertCompletedExtractionRun(fixture.activeDb, 'p1', revisionId)
+    const acceptId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId, runId)
+    const rejectId = insertPendingCandidate(fixture.activeDb, 'p1', revisionId, runId)
 
     const accepted = await fixture.handlers[IpcChannels.candidatesAccept]({
       candidateId: acceptId

@@ -1031,9 +1031,13 @@ export class ChapterRepository {
       }
       const match = this.findOpenForeshadowByTitle(tx, item.data.title)
       if (match === undefined) {
-        // L0 normally blocks this with 「伏笔回收缺少埋设」; reaching here after
-        // writes started means the apply step failed, so the commit rolls back.
-        throw new AppError('INVALID_INPUT', '伏笔回收缺少埋设')
+        // High-confidence payoffs are normally blocked by L0; an accepted
+        // low-confidence payoff reaches this point because L0 ignores it. Tell
+        // the author how to recover instead of rolling back without guidance.
+        throw new AppError(
+          'INVALID_INPUT',
+          '伏笔回收缺少埋设，请驳回该候选或先补充埋设'
+        )
       }
       tx.update(foreshadows)
         .set({

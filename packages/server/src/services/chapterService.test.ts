@@ -630,11 +630,11 @@ describe('ChapterService', () => {
 })
 
 describe('ChapterService candidate resolution', () => {
-  function draftFactCandidate(): ExtractionCandidate {
+  function draftFactCandidate(subjectId = 'entity-hero'): ExtractionCandidate {
     return {
       kind: 'fact',
       data: {
-        subjectId: 'entity-hero',
+        subjectId,
         predicate: 'has_ability',
         objectId: null,
         value: '影语',
@@ -652,7 +652,8 @@ describe('ChapterService candidate resolution', () => {
   function seedCandidate(
     fixture: ServiceFixture,
     chapterId: string,
-    revisionId: string
+    revisionId: string,
+    candidates: ExtractionCandidate[]
   ): void {
     const runId = fixture.consistency.startExtractionRun({
       chapterId,
@@ -660,7 +661,14 @@ describe('ChapterService candidate resolution', () => {
       model: null,
       promptVersionId: null
     })
-    fixture.consistency.saveCandidates(runId, chapterId, revisionId, [draftFactCandidate()])
+    fixture.consistency.saveCandidates(runId, chapterId, revisionId, candidates)
+    fixture.consistency.completeExtractionRun(runId, {
+      chapterTime: { label: null, startTick: null, endTick: null },
+      total: candidates.length,
+      pending: candidates.length,
+      accepted: 0,
+      rejected: 0
+    })
   }
 
   it('delegates listing, accepting, and rejecting current draft candidates', () => {
@@ -672,10 +680,13 @@ describe('ChapterService candidate resolution', () => {
       draftMeta
     )
     const revisionId = created.revision!.id
-    seedCandidate(fixture, chapterId, revisionId)
+    seedCandidate(fixture, chapterId, revisionId, [
+      draftFactCandidate('entity-hero'),
+      draftFactCandidate('entity-city')
+    ])
 
     const listed = fixture.service.listCandidates(chapterId)
-    expect(listed).toHaveLength(1)
+    expect(listed).toHaveLength(2)
     expect(listed[0]).toMatchObject({
       kind: 'fact',
       status: 'pending',
@@ -685,16 +696,11 @@ describe('ChapterService candidate resolution', () => {
 
     const accepted = fixture.service.acceptCandidate(listed[0]!.id)
     expect(accepted.status).toBe('accepted')
-
-    seedCandidate(fixture, chapterId, revisionId)
-    const repending = fixture.service.listCandidates(chapterId).find(
-      (view) => view.status === 'pending'
-    )!
-    const rejected = fixture.service.rejectCandidate(repending.id)
+    const rejected = fixture.service.rejectCandidate(listed[1]!.id)
     expect(rejected.status).toBe('rejected')
     expect(fixture.service.listCandidates(chapterId).map((view) => view.status)).toEqual([
-      'rejected',
-      'accepted'
+      'accepted',
+      'rejected'
     ])
   })
 
@@ -702,7 +708,7 @@ describe('ChapterService candidate resolution', () => {
     const fixture = createServiceFixture()
     const chapterId = fixture.commitFirstChapter()
     const revisionId = fixture.chapters.get(chapterId).revision!.id
-    seedCandidate(fixture, chapterId, revisionId)
+    seedCandidate(fixture, chapterId, revisionId, [draftFactCandidate()])
 
     const candidateId = fixture.service.listCandidates(chapterId)[0]!.id
     for (const action of [

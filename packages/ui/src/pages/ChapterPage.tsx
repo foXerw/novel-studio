@@ -141,6 +141,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     status: 'loading'
   })
   const [analysisAttempt, setAnalysisAttempt] = useState(0)
+  // Bumped after re-analysis/commit so the review panel re-reads its working
+  // set even though the revision id is unchanged.
+  const [reviewRefreshToken, setReviewRefreshToken] = useState(0)
   const [analysisJobId, setAnalysisJobId] = useState<string | null>(null)
   const [startingAnalysis, setStartingAnalysis] = useState(false)
   const [cancellingAnalysis, setCancellingAnalysis] = useState(false)
@@ -419,6 +422,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
         status: 'ready',
         analysis: reconcileAnalysisStatus(nextAnalysis)
       })
+      // A re-analysis replaces candidates/L0 issues without changing the
+      // revision id, so the review inspector must be told to re-read.
+      setReviewRefreshToken((value) => value + 1)
     } catch (error) {
       if (!mountedRef.current || activeChapterRef.current !== target.chapterId) return
       const message = errorMessage(error)
@@ -879,7 +885,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       committedRef.current = true
 
       // Canon commit resolves the run's candidates (pending → accepted); refresh
-      // the panel so counts and status describe the committed revision.
+      // the analysis panel for counts and the review inspector for candidate
+      // statuses/actions, even when the analysis refresh itself fails.
       try {
         const nextAnalysis = await api.chapters.analysis({ chapterId: startChapterId })
         if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
@@ -890,6 +897,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       } catch {
         // The commit already succeeded; keep the previous panel rather than
         // turning a successful commit into an error.
+      }
+      if (mountedRef.current && activeChapterRef.current === startChapterId) {
+        setReviewRefreshToken((value) => value + 1)
       }
     } catch (error) {
       if (!mountedRef.current || activeChapterRef.current !== startChapterId) return
@@ -1190,6 +1200,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                   chapterId={chapterId}
                   revisionId={revision?.id ?? null}
                   chapterStatus={chapter.status}
+                  refreshToken={reviewRefreshToken}
+                  onChanged={() => setAnalysisAttempt((value) => value + 1)}
                 />
 
                 {analysisActionError !== null ? (

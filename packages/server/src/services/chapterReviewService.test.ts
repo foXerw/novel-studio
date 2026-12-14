@@ -345,12 +345,13 @@ interface IssueRow {
   status: string
   resolution_reason: string | null
   dedup_key: string | null
+  anchor_quote: string | null
 }
 
 function issueRows(fixture: ReviewFixture): IssueRow[] {
   return fixture.projectSqlite
     .prepare<[], IssueRow>(
-      `SELECT id, title, category, status, resolution_reason, dedup_key
+      `SELECT id, title, category, status, resolution_reason, dedup_key, anchor_quote
        FROM review_issues ORDER BY rowid`
     )
     .all()
@@ -634,6 +635,42 @@ describe('ChapterReviewService.run', () => {
       expect(view.issues[1]?.anchorQuote).toBeNull()
       expect(view.issues[1]?.dedupKey).toBe(l1Key(fixture.chapterId, 'knowledge', '整体问题'))
       expect(issueRows(fixture).map((row) => row.title)).toEqual(['有效引文', '整体问题'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('normalizes empty or whitespace anchor quotes to null before dedup and persistence', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = makeProvider([
+        makeIssue({ title: '问题甲', category: 'style', anchorQuote: '' }),
+        makeIssue({ title: '问题乙', category: 'style', anchorQuote: '   ' })
+      ])
+
+      const view = await fixture.service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'review-model'
+      })
+
+      // Both survive because a null quote dedups on the distinct titles, and
+      // the stored quote is null rather than an empty string.
+      expect(view.issues.map((issue) => [issue.title, issue.anchorQuote])).toEqual([
+        ['问题甲', null],
+        ['问题乙', null]
+      ])
+      expect(view.issues.map((issue) => issue.dedupKey)).toEqual([
+        l1Key(fixture.chapterId, 'style', '问题甲'),
+        l1Key(fixture.chapterId, 'style', '问题乙')
+      ])
+      expect(
+        issueRows(fixture).map((row) => [row.title, row.anchor_quote])
+      ).toEqual([
+        ['问题甲', null],
+        ['问题乙', null]
+      ])
     } finally {
       dispose(fixture)
     }

@@ -19,6 +19,7 @@ import { ProjectRegistry } from '../projects/registry'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { ChapterAnalysisJobService } from '../services/chapterAnalysisJobService'
 import { ChapterAnalysisService } from '../services/chapterAnalysisService'
 import { ChapterContextService } from '../services/chapterContext'
 import { ChapterJobService } from '../services/chapterJobService'
@@ -39,6 +40,7 @@ const ABILITY_QUOTE = '林昼在钟楼下听见影子低语。'
 const OWN_QUOTE = '他握紧青铜钥匙，却始终没有告诉任何人。'
 const RELATION_QUOTE = '影子说它曾是林昼的守夜人。'
 const BLOCKER_QUOTE = '林昼抬手唤起火焰，逼退了雨幕。'
+const REANALYSIS_OWN_QUOTE = '他把青铜钥匙藏进袖中，没有告诉任何人。'
 const FILLER = '雨落在无光之城的城墙上，少年听见影子低语。'
 
 const DRAFT_CONTENT = [
@@ -182,15 +184,10 @@ type CountableTable =
   | 'review_runs'
   | 'review_issues'
 
-interface ReviewRunRow {
-  id: string
-  layer: string
+interface CandidateDecisionRow {
   status: string
-  model: string | null
-  promptVersionId: string | null
-  inputTokens: number
-  outputTokens: number
-  finishedAt: string | null
+  resolvedAt: string | null
+  extractionRunId: string
 }
 
 interface ReviewIssueRow {
@@ -230,6 +227,7 @@ interface M4Flow {
   projectId: string
   chapterService: ChapterService
   chapterJobs: ChapterJobService
+  analysisJobs: ChapterAnalysisJobService
   reviewService: ChapterReviewService
   reviewJobs: ChapterReviewJobService
   chapters: ChapterRepository
@@ -243,8 +241,8 @@ interface M4Flow {
   ledgerVersion(): number
   /** Direct row count for a project table. */
   rowCount(table: CountableTable): number
-  /** Review runs for one chapter revision, insertion order. */
-  reviewRuns(chapterId: string, revisionId: string): ReviewRunRow[]
+  /** Raw candidate row for one id, including its carried decision timestamp. */
+  candidateRow(id: string): CandidateDecisionRow | undefined
   /** Persisted L0/L1 issues for one chapter revision, insertion order. */
   reviewIssues(chapterId: string, revisionId: string): ReviewIssueRow[]
   /** Committed facts in insertion order. */
@@ -310,6 +308,23 @@ function successExtraction(ids: M4EntityIds): ChapterExtraction {
     knowledge: [],
     foreshadows: [],
     chapterTime: { label: '雨夜', startTick: 10, endTick: 12 }
+  }
+}
+
+/**
+ * Same semantic extraction as `successExtraction`, re-analyzed after an edit:
+ * the `owns` fact quotes a new verbatim line and reports lower confidence.
+ * Its fingerprint is unchanged, so the author's acceptance must carry forward.
+ */
+function reanalyzedExtraction(ids: M4EntityIds): ChapterExtraction {
+  const base = successExtraction(ids)
+  return {
+    ...base,
+    facts: base.facts.map((fact) =>
+      fact.predicate === 'owns'
+        ? { ...fact, quote: REANALYSIS_OWN_QUOTE, confidence: 0.3 }
+        : fact
+    )
   }
 }
 
@@ -477,6 +492,14 @@ function createM4Flow(): M4Flow {
       usage,
       resolveAi
     })
+    const analysisJobs = new ChapterAnalysisJobService({
+      projectId: active.summary.id,
+      analysis,
+      chapters: chapterService,
+      jobs: runner,
+      usage,
+      resolveAi
+    })
     const reviewService = new ChapterReviewService({
       projectId: active.summary.id,
       chapters,
@@ -500,6 +523,7 @@ function createM4Flow(): M4Flow {
       projectId: active.summary.id,
       chapterService,
       chapterJobs,
+      analysisJobs,
       reviewService,
       reviewJobs,
       chapters,
@@ -512,17 +536,14 @@ function createM4Flow(): M4Flow {
           .prepare<[], { ledger_version: number }>('SELECT ledger_version FROM project LIMIT 1')
           .get()?.ledger_version ?? -1,
       rowCount,
-      reviewRuns: (chapterId, revisionId) =>
+      candidateRow: (id) =>
         db
-          .prepare<[string, string], ReviewRunRow>(
-            `SELECT id, layer, status, model, prompt_version_id AS promptVersionId,
-                    input_tokens AS inputTokens, output_tokens AS outputTokens,
-                    finished_at AS finishedAt
-             FROM review_runs
-             WHERE target_id = ? AND revision_id = ?
-             ORDER BY rowid`
+          .prepare<[string], CandidateDecisionRow>(
+            `SELECT status, resolved_at AS resolvedAt,
+                    extraction_run_id AS extractionRunId
+             FROM fact_candidates WHERE id = ?`
           )
-          .all(chapterId, revisionId),
+          .get(id),
       reviewIssues: (chapterId, revisionId) =>
         db
           .prepare<[string, string], ReviewIssueRow>(
@@ -888,6 +909,108 @@ describe('M4 review end-to-end flow with a fake provider', () => {
           { feature: 'extraction', inputTokens: 70, outputTokens: 25 },
           { feature: 'review_l1', inputTokens: 100, outputTokens: 30 }
         ]
+      })
+    } finally {
+      flow.dispose()
+    }
+  })
+
+  it('carries an accepted candidate across edit and re-analysis, then applies it at commit', async () => {
+    const flow = createM4Flow()
+    try {
+      const chapter1 = flow.chapterService.list()[0]!
+      flow.provider.enqueue(
+        { content: DRAFT_CONTENT, summary: DRAFT_SUMMARY },
+        { inputTokens: 30, outputTokens: 20 }
+      )
+      flow.provider.enqueue(successExtraction(flow.ids), {
+        inputTokens: 20,
+        outputTokens: 10
+      })
+      const generationJob = flow.chapterJobs.startGenerate({ chapterId: chapter1.id })
+      expect((await flow.waitForJob(generationJob.id)).status).toBe('done')
+
+      const revisionId = flow.chapterService.get(chapter1.id).revision!.id
+      const owned = flow
+        .chapterService.listCandidates(chapter1.id, revisionId)
+        .find((candidate) => candidate.kind === 'fact' && factPredicate(candidate) === 'owns')!
+      expect(flow.chapterService.acceptCandidate(owned.id).status).toBe('accepted')
+      const acceptedRow = flow.candidateRow(owned.id)!
+      const acceptedResolvedAt = acceptedRow.resolvedAt
+      expect(acceptedResolvedAt).not.toBeNull()
+
+      // Edit the same draft revision; every quoted line stays verbatim so the
+      // re-analysis yields the same semantic candidates.
+      const editedContent = `${DRAFT_CONTENT}\n\n${REANALYSIS_OWN_QUOTE}`
+      const edited = flow.chapterService.updateDraft({
+        chapterId: chapter1.id,
+        revisionId,
+        content: editedContent
+      })
+      expect(edited.revision).toMatchObject({ id: revisionId, analysisStatus: 'stale' })
+
+      flow.provider.enqueue(reanalyzedExtraction(flow.ids), {
+        inputTokens: 22,
+        outputTokens: 11
+      })
+      const analyzeJob = flow.analysisJobs.startAnalyze({
+        chapterId: chapter1.id,
+        revisionId
+      })
+      const analyzeDone = await flow.waitForJob(analyzeJob.id)
+      expect(analyzeDone.status).toBe('done')
+      expect(analyzeDone.error).toBeUndefined()
+
+      expect(flow.consistency.getAnalysis(chapter1.id)).toMatchObject({
+        revisionId,
+        status: 'ready',
+        candidates: { total: 3, pending: 2, accepted: 1, rejected: 0 }
+      })
+
+      // Only the latest completed run is listed; the re-analyzed `owns` row
+      // inherits the author's acceptance and the original resolution time.
+      const afterReanalysis = flow.chapterService.listCandidates(chapter1.id, revisionId)
+      expect(
+        afterReanalysis
+          .filter((candidate) => candidate.kind === 'fact')
+          .map((candidate) => [factPredicate(candidate), candidate.confidence, candidate.status])
+      ).toEqual([
+        ['relation', 0.5, 'pending'],
+        ['owns', 0.3, 'accepted'],
+        ['has_ability', 0.95, 'pending']
+      ])
+      const carriedOwn = afterReanalysis.find(
+        (candidate) => candidate.kind === 'fact' && factPredicate(candidate) === 'owns'
+      )!
+      expect(flow.candidateRow(carriedOwn.id)).toMatchObject({
+        status: 'accepted',
+        resolvedAt: acceptedResolvedAt
+      })
+      expect(flow.candidateRow(carriedOwn.id)!.extractionRunId).not.toBe(
+        acceptedRow.extractionRunId
+      )
+      // The superseded run's accepted row remains as history.
+      expect(flow.candidateRow(owned.id)).toMatchObject({ status: 'accepted' })
+
+      // Commit applies only the latest completed run; the carried acceptance
+      // brings the low-confidence fact into Canon with the new quote.
+      const committed = flow.chapterService.commit({ chapterId: chapter1.id, revisionId })
+      expect(committed.chapter.status).toBe('canon')
+      const facts = flow.facts()
+      expect(facts.map((fact) => [fact.predicate, fact.confidence])).toEqual([
+        ['has_ability', 0.95],
+        ['owns', 0.3]
+      ])
+      expect(facts[1]).toMatchObject({
+        subjectId: flow.ids.hero,
+        objectId: flow.ids.key,
+        sourceQuote: REANALYSIS_OWN_QUOTE
+      })
+      expect(flow.consistency.getAnalysis(chapter1.id)?.candidates).toEqual({
+        total: 3,
+        pending: 1,
+        accepted: 2,
+        rejected: 0
       })
     } finally {
       flow.dispose()

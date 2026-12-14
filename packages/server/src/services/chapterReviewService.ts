@@ -156,10 +156,18 @@ export class ChapterReviewService {
       const issues: L1ReviewIssueInput[] = []
       for (const issue of review.issues) {
         // R14: only non-null quotes must be verbatim; null quotes are kept.
-        if (issue.anchorQuote !== null && !content.includes(issue.anchorQuote)) {
+        // Empty/whitespace quotes carry no anchor, so they are normalized to
+        // null before validation/dedup (the title then becomes the basis) and
+        // before persistence.
+        const anchorQuote =
+          issue.anchorQuote !== null && issue.anchorQuote.trim().length === 0
+            ? null
+            : issue.anchorQuote
+        const normalizedIssue: L1IssuePayload = { ...issue, anchorQuote }
+        if (anchorQuote !== null && !content.includes(anchorQuote)) {
           continue
         }
-        const dedupKey = l1DedupKey(chapterId, issue)
+        const dedupKey = l1DedupKey(chapterId, normalizedIssue)
         if (seenKeys.has(dedupKey)) {
           continue
         }
@@ -167,7 +175,7 @@ export class ChapterReviewService {
         if (dismissedKeys.has(dedupKey)) {
           continue
         }
-        issues.push({ ...issue, dedupKey })
+        issues.push({ ...normalizedIssue, dedupKey })
       }
 
       this.consistency.completeL1Review({

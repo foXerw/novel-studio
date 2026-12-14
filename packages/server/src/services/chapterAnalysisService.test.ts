@@ -587,7 +587,9 @@ describe('ChapterAnalysisService.analyze', () => {
 
       expect(second.status).toBe('ready')
       expect(second.issues).toEqual([])
-      expect(second.candidates).toEqual({ total: 9, pending: 4, accepted: 0, rejected: 5 })
+      // R17: counts describe the latest completed run only; the superseded
+      // batch (rejected below) is history, not part of the working set.
+      expect(second.candidates).toEqual({ total: 4, pending: 4, accepted: 0, rejected: 0 })
       expect(second.extractionRunId).not.toBe(first.extractionRunId)
       expect(insertionOrderedRunIds(fixture)).toEqual([
         first.extractionRunId,

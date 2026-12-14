@@ -195,6 +195,47 @@ function emptyCounts(): CandidateCounts {
   return { total: 0, pending: 0, accepted: 0, rejected: 0 }
 }
 
+/** R17 identity text normalization: trim, collapse whitespace, lowercase. */
+function normalizeIdentityText(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/**
+ * Semantic identity of one extraction candidate, used to carry an author's
+ * accept/reject decision across re-analysis. Quote, confidence, and description
+ * are deliberately excluded: the same fact/event/knowledge/foreshadow extracted
+ * again from edited prose is still the same decision target.
+ */
+export function candidateFingerprint(candidate: ExtractionCandidate): string {
+  switch (candidate.kind) {
+    case 'fact': {
+      const data = candidate.data
+      return `fact|${data.subjectId}|${data.predicate}|${data.objectId ?? ''}|${data.value ?? ''}`
+    }
+    case 'event': {
+      const data = candidate.data
+      const participants = [...data.participantIds].sort().join(',')
+      return `event|${normalizeIdentityText(data.title)}|${participants}|${data.locationId ?? ''}`
+    }
+    case 'knowledge': {
+      const data = candidate.data
+      const proposition =
+        data.propositionText === null ? '' : normalizeIdentityText(data.propositionText)
+      return `knowledge|${data.characterId}|${data.targetType}|${data.targetId ?? ''}|${proposition}`
+    }
+    case 'foreshadow': {
+      const data = candidate.data
+      return `foreshadow|${data.action}|${normalizeIdentityText(data.title)}`
+    }
+  }
+}
+
+/** A prior author decision that a new extraction batch may inherit. */
+interface CarriedCandidateDecision {
+  status: 'accepted' | 'rejected'
+  resolvedAt: string | null
+}
+
 /** Message stored when a project open finds analyses orphaned by a restart. */
 export const INTERRUPTED_ANALYSIS_ERROR = '应用重启，分析已中断'
 
@@ -331,9 +372,10 @@ export class ConsistencyRepository {
   }
 
   /**
-   * Replaces the revision's pending candidates in one transaction: older
-   * pending rows become `rejected`, then every new candidate is inserted as
-   * `pending` with its `kind` and payload (`data`) preserved.
+   * Replaces the revision's working set in one transaction: older pending rows
+   * become `rejected`, then this batch is inserted. New rows matching a prior
+   * author decision inherit its status and `resolved_at` (R17); everything else
+   * starts `pending`, with `kind` and payload (`data`) preserved.
    */
   saveCandidates(
     runId: string,
@@ -392,8 +434,9 @@ export class ConsistencyRepository {
   /**
    * Returns the analysis panel view for a chapter's current revision (canon
    * when committed, otherwise the latest draft), or `null` before any revision
-   * exists. Counts cover every candidate for the revision; issues are the open
-   * L0 findings; chapter time comes from the latest extraction run's stats.
+   * exists. Candidate counts cover the latest completed extraction run for that
+   * revision (the current working set; older runs are history); issues are the
+   * open L0 findings; chapter time comes from the latest extraction run's stats.
    */
   getAnalysis(chapterId: string): ChapterAnalysisView | null {
     const chapter = this.db
@@ -423,18 +466,36 @@ export class ConsistencyRepository {
       .limit(1)
       .get()
 
-    const counts = emptyCounts()
-    const grouped = this.db
-      .select({ status: factCandidates.status, count: sql<number>`count(*)` })
-      .from(factCandidates)
+    const latestCompletedRun = this.db
+      .select({ id: extractionRuns.id })
+      .from(extractionRuns)
       .where(
         and(
-          eq(factCandidates.chapterId, chapterId),
-          eq(factCandidates.revisionId, revision.id)
+          eq(extractionRuns.chapterId, chapterId),
+          eq(extractionRuns.revisionId, revision.id),
+          eq(extractionRuns.status, 'done')
         )
       )
-      .groupBy(factCandidates.status)
-      .all()
+      .orderBy(desc(extractionRuns.startedAt), sql`rowid desc`)
+      .limit(1)
+      .get()
+
+    const counts = emptyCounts()
+    const grouped =
+      latestCompletedRun === undefined
+        ? []
+        : this.db
+            .select({ status: factCandidates.status, count: sql<number>`count(*)` })
+            .from(factCandidates)
+            .where(
+              and(
+                eq(factCandidates.chapterId, chapterId),
+                eq(factCandidates.revisionId, revision.id),
+                eq(factCandidates.extractionRunId, latestCompletedRun.id)
+              )
+            )
+            .groupBy(factCandidates.status)
+            .all()
     for (const row of grouped) {
       counts.total += row.count
       if (row.status === 'pending') {
@@ -504,10 +565,12 @@ export class ConsistencyRepository {
   /**
    * Applies one analysis attempt in a single transaction: verifies the revision
    * is still `running` and its text still equals what extraction quoted (the CAS
-   * that stops a late analysis from marking a stale body `ready`), supersedes
-   * prior pending candidates, inserts the new ones, writes the L0 run/issues,
-   * completes the extraction run, and marks the revision `ready`. Any failure
-   * rolls the whole attempt back, leaving the run for `failAnalysis`.
+   * that stops a late analysis from marking a stale body `ready`), replaces
+   * prior pending candidates while carrying accepted/rejected decisions
+   * forward by semantic fingerprint, inserts the new ones, writes the L0
+   * run/issues, completes the extraction run, and marks the revision `ready`.
+   * Any failure rolls the whole attempt back, leaving the run for
+   * `failAnalysis`.
    */
   completeAnalysis(input: CompleteAnalysisInput): void {
     const now = nowIso()
@@ -922,11 +985,12 @@ export class ConsistencyRepository {
   }
 
   /**
-   * Every candidate (pending, accepted, rejected) for the chapter's current
-   * revision, newest first. The current revision is the canon revision once
-   * committed, otherwise the latest draft revision; a supplied `revisionId`
-   * must match it. Resolution itself is draft-only and enforced by
-   * `acceptCandidate`/`rejectCandidate`.
+   * Candidates of the latest completed extraction run for the chapter's current
+   * revision, newest first. Older runs are decision history and are not listed;
+   * a revision without a completed run yields `[]`. The current revision is the
+   * canon revision once committed, otherwise the latest draft revision; a
+   * supplied `revisionId` must match it. Resolution itself is draft-only and
+   * enforced by `acceptCandidate`/`rejectCandidate`.
    */
   listCandidates(chapterId: string, revisionId?: string): CandidateView[] {
     const chapter = this.db
@@ -957,14 +1021,23 @@ export class ConsistencyRepository {
       return []
     }
 
+    const latestRun = this.latestCompletedRunId(chapterId, current.id)
+    if (latestRun === undefined) {
+      return []
+    }
+
     return this.db
       .select()
       .from(factCandidates)
       .where(
-        and(eq(factCandidates.chapterId, chapterId), eq(factCandidates.revisionId, current.id))
+        and(
+          eq(factCandidates.chapterId, chapterId),
+          eq(factCandidates.revisionId, current.id),
+          eq(factCandidates.extractionRunId, latestRun)
+        )
       )
-      // Newest batch first; rows written in one batch share `created_at`, so
-      // insertion order is reversed as the deterministic tie-break.
+      // Rows written in one batch share `created_at`, so insertion order is
+      // reversed as the deterministic tie-break.
       .orderBy(desc(factCandidates.createdAt), sql`fact_candidates.rowid desc`)
       .all()
       .map(toCandidateRow)
@@ -994,9 +1067,9 @@ export class ConsistencyRepository {
   /**
    * Accepts one candidate so Canon commit applies it even below the 0.8
    * auto-accept threshold. Only candidates of the chapter's current draft
-   * revision may be resolved; a canon candidate is deferred to M5. Repeating
-   * the same resolution is idempotent, but flipping an already resolved
-   * candidate is rejected.
+   * revision and its latest completed extraction run may be resolved; a canon
+   * candidate is deferred to M5. Repeating the same resolution is idempotent,
+   * and a resolved draft candidate can still be flipped (R18).
    */
   acceptCandidate(candidateId: string): CandidateView {
     return this.resolveCandidate(candidateId, 'accepted')
@@ -1007,7 +1080,7 @@ export class ConsistencyRepository {
     return this.resolveCandidate(candidateId, 'rejected')
   }
 
-  /** Shared accept/reject path: draft/current-revision gate, then status write. */
+  /** Shared accept/reject path: draft/current-run gates, then status write. */
   private resolveCandidate(
     candidateId: string,
     status: 'accepted' | 'rejected'
@@ -1064,19 +1137,38 @@ export class ConsistencyRepository {
         throw new AppError('INVALID_INPUT', '只能处理当前草稿版本的候选')
       }
 
-      // Validate the payload before any write so a corrupt row stays pending.
+      // Only the latest completed batch is the revision's working set; resolving
+      // a row from an older run would be invisible to commit and misleading.
+      const latestRun = tx
+        .select({ id: extractionRuns.id })
+        .from(extractionRuns)
+        .where(
+          and(
+            eq(extractionRuns.chapterId, row.chapterId),
+            eq(extractionRuns.revisionId, row.revisionId),
+            eq(extractionRuns.status, 'done')
+          )
+        )
+        .orderBy(desc(extractionRuns.startedAt), sql`extraction_runs.rowid desc`)
+        .limit(1)
+        .get()
+      if (latestRun === undefined || latestRun.id !== row.extractionRunId) {
+        throw new AppError('INVALID_INPUT', '只能处理当前抽取批次的候选')
+      }
+
+      // Validate the payload before any write so a corrupt row stays unchanged.
       const candidate = toCandidateRow(row)
       if (row.status === status) {
         return toCandidateView(candidate)
       }
-      if (row.status !== 'pending') {
-        throw new AppError('INVALID_INPUT', '候选已处理，无法更改')
+      if (row.status === 'merged') {
+        throw new AppError('INVALID_INPUT', '候选已合并，无法更改')
       }
 
       const now = nowIso()
       tx.update(factCandidates)
         .set({ status, resolvedAt: now })
-        .where(and(eq(factCandidates.id, candidateId), eq(factCandidates.status, 'pending')))
+        .where(eq(factCandidates.id, candidateId))
         .run()
       const updated = tx
         .select()
@@ -1158,7 +1250,14 @@ export class ConsistencyRepository {
     )
   }
 
-  /** Supersedes prior pending rows and inserts this run's candidates. */
+  /**
+   * Replaces the revision's working set: prior pending rows become `rejected`,
+   * and every new row inherits a matching prior accepted/rejected decision by
+   * semantic fingerprint (R17). Prior resolved rows stay as history, so the
+   * working set is always the latest completed run. A decision is dropped when
+   * the new extraction no longer contains an equivalent candidate, because the
+   * candidate it described no longer exists.
+   */
   private writeCandidates(
     tx: AnalysisWriteTransaction,
     runId: string,
@@ -1167,6 +1266,46 @@ export class ConsistencyRepository {
     candidates: readonly ExtractionCandidate[],
     now: string
   ): void {
+    // Capture author decisions before superseding prior pending rows; pending
+    // rows are not decisions and must not carry a `rejected` status forward.
+    const priorResolved = tx
+      .select({
+        kind: factCandidates.kind,
+        payloadJson: factCandidates.payloadJson,
+        status: factCandidates.status,
+        resolvedAt: factCandidates.resolvedAt
+      })
+      .from(factCandidates)
+      .where(
+        and(
+          eq(factCandidates.chapterId, chapterId),
+          eq(factCandidates.revisionId, revisionId),
+          inArray(factCandidates.status, ['accepted', 'rejected'])
+        )
+      )
+      // Latest prior decision wins when the same fingerprint was resolved
+      // multiple times; NULL resolved_at sorts first, then insertion order.
+      .orderBy(factCandidates.resolvedAt, sql`fact_candidates.rowid asc`)
+      .all()
+    const decisions = new Map<string, CarriedCandidateDecision>()
+    for (const row of priorResolved) {
+      if (row.status !== 'accepted' && row.status !== 'rejected') {
+        continue
+      }
+      // Corrupt history is ignored rather than blocking a fresh analysis.
+      const parsed = ExtractionCandidateSchema.safeParse({
+        kind: row.kind,
+        data: row.payloadJson
+      })
+      if (!parsed.success) {
+        continue
+      }
+      decisions.set(candidateFingerprint(parsed.data), {
+        status: row.status,
+        resolvedAt: row.resolvedAt
+      })
+    }
+
     tx.update(factCandidates)
       .set({ status: 'rejected', resolvedAt: now })
       .where(
@@ -1184,19 +1323,22 @@ export class ConsistencyRepository {
 
     tx.insert(factCandidates)
       .values(
-        candidates.map((candidate) => ({
-          id: newId(),
-          extractionRunId: runId,
-          chapterId,
-          revisionId,
-          kind: candidate.kind,
-          payloadJson: candidate.data,
-          confidence: candidate.data.confidence,
-          sourceQuote: candidate.data.quote,
-          status: 'pending' as const,
-          createdAt: now,
-          resolvedAt: null
-        }))
+        candidates.map((candidate) => {
+          const decision = decisions.get(candidateFingerprint(candidate))
+          return {
+            id: newId(),
+            extractionRunId: runId,
+            chapterId,
+            revisionId,
+            kind: candidate.kind,
+            payloadJson: candidate.data,
+            confidence: candidate.data.confidence,
+            sourceQuote: candidate.data.quote,
+            status: decision?.status ?? ('pending' as const),
+            createdAt: now,
+            resolvedAt: decision?.resolvedAt ?? null
+          }
+        })
       )
       .run()
   }
@@ -1306,6 +1448,30 @@ export class ConsistencyRepository {
       .orderBy(sql`review_issues.rowid asc`)
       .all()
       .map(toL0Issue)
+  }
+
+  /**
+   * Id of the latest completed extraction run for one chapter revision. Only
+   * this run's candidates form the revision's working set; older runs remain as
+   * decision history but are neither listed nor applied.
+   */
+  private latestCompletedRunId(
+    chapterId: string,
+    revisionId: string
+  ): string | undefined {
+    return this.db
+      .select({ id: extractionRuns.id })
+      .from(extractionRuns)
+      .where(
+        and(
+          eq(extractionRuns.chapterId, chapterId),
+          eq(extractionRuns.revisionId, revisionId),
+          eq(extractionRuns.status, 'done')
+        )
+      )
+      .orderBy(desc(extractionRuns.startedAt), sql`extraction_runs.rowid desc`)
+      .limit(1)
+      .get()?.id
   }
 
   /** Current canon revision when committed, otherwise the newest draft. */

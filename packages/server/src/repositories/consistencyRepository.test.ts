@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import {
+  candidateFingerprint,
   ConsistencyRepository,
   INTERRUPTED_ANALYSIS_ERROR
 } from './consistencyRepository'
@@ -185,7 +186,9 @@ function insertForeshadow(sqlite: SqliteDatabase, seed: ForeshadowSeed): void {
     .run(seed.id, seed.title, seed.plantedChapterId, seed.dueByChapterId ?? null, seed.status ?? 'open', now, now)
 }
 
-function factCandidate(subjectId: string): ExtractionCandidate {
+function factCandidate(
+  subjectId: string
+): Extract<ExtractionCandidate, { kind: 'fact' }> {
   return {
     kind: 'fact',
     data: {
@@ -204,7 +207,9 @@ function factCandidate(subjectId: string): ExtractionCandidate {
   }
 }
 
-function eventCandidate(confidence = 0.81): ExtractionCandidate {
+function eventCandidate(
+  confidence = 0.81
+): Extract<ExtractionCandidate, { kind: 'event' }> {
   return {
     kind: 'event',
     data: {
@@ -221,7 +226,9 @@ function eventCandidate(confidence = 0.81): ExtractionCandidate {
   }
 }
 
-function knowledgeCandidate(confidence = 0.86): ExtractionCandidate {
+function knowledgeCandidate(
+  confidence = 0.86
+): Extract<ExtractionCandidate, { kind: 'knowledge' }> {
   return {
     kind: 'knowledge',
     data: {
@@ -245,6 +252,21 @@ function captureAppError(action: () => unknown): AppError {
     return error as AppError
   }
   throw new Error('预期抛出 AppError，但没有抛出')
+}
+
+/**
+ * Marks an extraction run completed. Candidate listing/resolution targets the
+ * latest completed run, so tests that inspect the working set must finish the
+ * run they saved (stats are irrelevant unless asserted).
+ */
+function completeRun(fixture: Fixture, runId: string): void {
+  fixture.repo.completeExtractionRun(runId, {
+    chapterTime: { label: null, startTick: null, endTick: null },
+    total: 0,
+    pending: 0,
+    accepted: 0,
+    rejected: 0
+  })
 }
 
 function blockerIssue(overrides: Partial<L0Issue> = {}): L0Issue {
@@ -337,6 +359,7 @@ describe('ConsistencyRepository extraction runs and candidates', () => {
       ]
 
       fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', candidates)
+      completeRun(fixture, runId)
 
       const rows = fixture.sqlite
         .prepare<[], { kind: string; status: string; payload_json: string; confidence: number; source_quote: string; resolved_at: string | null }>(
@@ -409,6 +432,7 @@ describe('ConsistencyRepository extraction runs and candidates', () => {
           }
         }
       ])
+      completeRun(fixture, firstRun)
 
       const otherRun = fixture.repo.startExtractionRun({
         chapterId: 'chapter-2',
@@ -417,6 +441,7 @@ describe('ConsistencyRepository extraction runs and candidates', () => {
         promptVersionId: null
       })
       fixture.repo.saveCandidates(otherRun, 'chapter-2', 'revision-2', [factCandidate('entity-city')])
+      completeRun(fixture, otherRun)
 
       const secondRun = fixture.repo.startExtractionRun({
         chapterId: 'chapter-1',
@@ -425,6 +450,7 @@ describe('ConsistencyRepository extraction runs and candidates', () => {
         promptVersionId: null
       })
       fixture.repo.saveCandidates(secondRun, 'chapter-1', 'revision-1', [factCandidate('entity-city')])
+      completeRun(fixture, secondRun)
 
       const firstRevisionRows = fixture.sqlite
         .prepare<[], { status: string; resolved_at: string | null; extraction_run_id: string }>(
@@ -448,7 +474,14 @@ describe('ConsistencyRepository extraction runs and candidates', () => {
         )
         .all()
       expect(otherRevisionRows.map((row) => row.status)).toEqual(['pending'])
-      expect(fixture.repo.listCandidates('chapter-1', 'revision-1')).toHaveLength(3)
+      // Only the newest completed batch is the working set; the two earlier
+      // rows stay in the table as history.
+      const listed = fixture.repo.listCandidates('chapter-1', 'revision-1')
+      expect(listed).toHaveLength(1)
+      expect(listed[0]).toMatchObject({
+        status: 'pending',
+        payload: { kind: 'fact', data: { subjectId: 'entity-city' } }
+      })
     } finally {
       dispose(fixture)
     }
@@ -577,6 +610,13 @@ describe('ConsistencyRepository.getAnalysis', () => {
         factCandidate('entity-hero'),
         factCandidate('entity-hero')
       ])
+      fixture.repo.completeExtractionRun(runId, {
+        chapterTime: { label: '第一夜', startTick: 100, endTick: 200 },
+        total: 3,
+        pending: 1,
+        accepted: 1,
+        rejected: 1
+      })
       const candidateIds = fixture.repo.listCandidates('chapter-1', 'revision-1').map((row) => row.id)
       const now = nowIso()
       fixture.sqlite
@@ -601,13 +641,6 @@ describe('ConsistencyRepository.getAnalysis', () => {
           targetId: 'chapter-1'
         })
       ])
-      fixture.repo.completeExtractionRun(runId, {
-        chapterTime: { label: '第一夜', startTick: 100, endTick: 200 },
-        total: 3,
-        pending: 1,
-        accepted: 1,
-        rejected: 1
-      })
       fixture.repo.setAnalysisStatus('chapter-1', 'revision-1', 'ready')
 
       expect(fixture.repo.getAnalysis('chapter-1')).toEqual({
@@ -1174,7 +1207,7 @@ describe('ConsistencyRepository.completeAnalysis', () => {
 })
 
 describe('ConsistencyRepository candidate views and resolution', () => {
-  it('lists the current revision candidates newest first with parsed payloads', () => {
+  it('lists only the latest completed run candidates newest first with parsed payloads', () => {
     const fixture = createFixture()
     try {
       insertEntity(fixture.sqlite, 'entity-hero')
@@ -1192,6 +1225,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
         factCandidate('entity-hero'),
         eventCandidate()
       ])
+      completeRun(fixture, firstRun)
 
       const secondRun = fixture.repo.startExtractionRun({
         chapterId: 'chapter-1',
@@ -1200,13 +1234,19 @@ describe('ConsistencyRepository candidate views and resolution', () => {
         promptVersionId: null
       })
       fixture.repo.saveCandidates(secondRun, 'chapter-1', 'revision-1', [knowledgeCandidate()])
+      completeRun(fixture, secondRun)
 
       const views = fixture.repo.listCandidates('chapter-1')
       expect(views.map((view) => [view.kind, view.status])).toEqual([
-        ['knowledge', 'pending'],
-        ['event', 'rejected'],
-        ['fact', 'rejected']
+        ['knowledge', 'pending']
       ])
+      // The superseded batch remains persisted as history, rejected on write.
+      const history = fixture.sqlite
+        .prepare<[string], { status: string }>(
+          "SELECT status FROM fact_candidates WHERE extraction_run_id = ? ORDER BY rowid"
+        )
+        .all(firstRun)
+      expect(history.map((row) => row.status)).toEqual(['rejected', 'rejected'])
       expect(views[0]).toMatchObject({
         kind: 'knowledge',
         payload: {
@@ -1244,6 +1284,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
         factCandidate('entity-hero')
       ])
+      completeRun(fixture, runId)
 
       fixture.sqlite.prepare('UPDATE fact_candidates SET confidence = NULL').run()
       expect(fixture.repo.listCandidates('chapter-1')[0]?.confidence).toBe(0.92)
@@ -1271,6 +1312,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       fixture.repo.saveCandidates(firstRun, 'chapter-1', 'revision-1', [
         factCandidate('entity-hero')
       ])
+      completeRun(fixture, firstRun)
       const currentRun = fixture.repo.startExtractionRun({
         chapterId: 'chapter-1',
         revisionId: 'revision-2',
@@ -1278,6 +1320,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
         promptVersionId: null
       })
       fixture.repo.saveCandidates(currentRun, 'chapter-1', 'revision-2', [eventCandidate()])
+      completeRun(fixture, currentRun)
       const foreignRun = fixture.repo.startExtractionRun({
         chapterId: 'chapter-2',
         revisionId: 'revision-3',
@@ -1285,6 +1328,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
         promptVersionId: null
       })
       fixture.repo.saveCandidates(foreignRun, 'chapter-2', 'revision-3', [knowledgeCandidate()])
+      completeRun(fixture, foreignRun)
 
       expect(fixture.repo.listCandidates('chapter-1').map((view) => view.kind)).toEqual(['event'])
       expect(
@@ -1337,6 +1381,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
         factCandidate('entity-hero')
       ])
+      completeRun(fixture, runId)
 
       const views = fixture.repo.listCandidates('chapter-1')
       expect(views).toHaveLength(1)
@@ -1355,7 +1400,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
     }
   })
 
-  it('accepts and rejects pending candidates idempotently and blocks status flips', () => {
+  it('resolves and flips accepted/rejected candidates idempotently on the current draft', () => {
     const fixture = createFixture()
     try {
       insertEntity(fixture.sqlite, 'entity-hero')
@@ -1372,6 +1417,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
         factCandidate('entity-hero'),
         factCandidate('entity-hero')
       ])
+      completeRun(fixture, runId)
       const views = fixture.repo.listCandidates('chapter-1')
       const [first, second] = views
 
@@ -1385,7 +1431,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
         .get(first!.id)?.resolved_at
       expect(acceptedResolvedAt).not.toBeNull()
 
-      // Repeating the same resolution is a no-op.
+      // Repeating the same resolution is a no-op and keeps `resolved_at`.
       const acceptedAgain = fixture.repo.acceptCandidate(first!.id)
       expect(acceptedAgain.status).toBe('accepted')
       expect(
@@ -1400,13 +1446,271 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       expect(rejected).toMatchObject({ id: second!.id, status: 'rejected' })
       expect(fixture.repo.rejectCandidate(second!.id).status).toBe('rejected')
 
-      const flip = captureAppError(() => fixture.repo.acceptCandidate(second!.id))
-      expect(flip.code).toBe('INVALID_INPUT')
-      expect(flip.message).toBe('候选已处理，无法更改')
+      // R18: a resolved draft candidate can still be flipped.
+      const flippedToRejected = fixture.repo.rejectCandidate(first!.id)
+      expect(flippedToRejected).toMatchObject({ id: first!.id, status: 'rejected' })
+      const flippedToAccepted = fixture.repo.acceptCandidate(second!.id)
+      expect(flippedToAccepted).toMatchObject({ id: second!.id, status: 'accepted' })
+      expect(
+        fixture.repo.listCandidates('chapter-1').map((view) => view.status)
+      ).toEqual(['rejected', 'accepted', 'pending'])
 
       const missing = captureAppError(() => fixture.repo.acceptCandidate('missing-candidate'))
       expect(missing.code).toBe('NOT_FOUND')
       expect(missing.message).toBe('候选不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('builds a normalized semantic fingerprint that ignores quote and confidence', () => {
+    const fact = factCandidate('entity-hero')
+    expect(candidateFingerprint(fact)).toBe('fact|entity-hero|has_ability||影语')
+    const changedFact = factCandidate('entity-hero')
+    changedFact.data.quote = '完全不同的引文。'
+    changedFact.data.confidence = 0.1
+    expect(candidateFingerprint(changedFact)).toBe(candidateFingerprint(fact))
+
+    const event = eventCandidate()
+    event.data.title = '  雨夜   相遇 '
+    event.data.participantIds = ['entity-shadow', 'entity-hero']
+    const sameEvent = eventCandidate()
+    sameEvent.data.title = '雨夜 相遇'
+    sameEvent.data.participantIds = ['entity-hero', 'entity-shadow']
+    sameEvent.data.quote = '另一段引文。'
+    sameEvent.data.description = '改写后的描述。'
+    sameEvent.data.confidence = 0.2
+    expect(candidateFingerprint(event)).toBe(
+      'event|雨夜 相遇|entity-hero,entity-shadow|'
+    )
+    expect(candidateFingerprint(sameEvent)).toBe(candidateFingerprint(event))
+
+    const knowledge = knowledgeCandidate()
+    knowledge.data.propositionText = '  他   知道 '
+    expect(candidateFingerprint(knowledge)).toBe(
+      'knowledge|entity-hero|entity|entity-city|他 知道'
+    )
+
+    const foreshadow: ExtractionCandidate = {
+      kind: 'foreshadow',
+      data: {
+        action: 'plant',
+        title: '  断裂   的剑 ',
+        description: '',
+        relatedEntityIds: [],
+        dueByChapterOrder: null,
+        quote: '断剑插在雨中。',
+        confidence: 0.5
+      }
+    }
+    expect(candidateFingerprint(foreshadow)).toBe('foreshadow|plant|断裂 的剑')
+  })
+
+  it('carries prior accepted and rejected decisions into a re-saved batch', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const firstRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(firstRun, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero'),
+        eventCandidate()
+      ])
+      completeRun(fixture, firstRun)
+      const [firstEvent, firstFact] = fixture.repo.listCandidates('chapter-1')
+      expect(fixture.repo.acceptCandidate(firstFact!.id).status).toBe('accepted')
+      expect(fixture.repo.rejectCandidate(firstEvent!.id).status).toBe('rejected')
+      const firstFactRow = fixture.sqlite
+        .prepare<[string], { status: string; resolved_at: string | null }>(
+          'SELECT status, resolved_at FROM fact_candidates WHERE id = ?'
+        )
+        .get(firstFact!.id)!
+      const firstEventRow = fixture.sqlite
+        .prepare<[string], { status: string; resolved_at: string | null }>(
+          'SELECT status, resolved_at FROM fact_candidates WHERE id = ?'
+        )
+        .get(firstEvent!.id)!
+      expect(firstFactRow.resolved_at).not.toBeNull()
+      expect(firstEventRow.resolved_at).not.toBeNull()
+
+      // Same semantics, different quote/confidence/description (the edit that
+      // triggered re-analysis). Fingerprints must match, decisions must carry.
+      const secondRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      const refactoredFact = factCandidate('entity-hero')
+      refactoredFact.data.quote = '修改后的正文引文。'
+      refactoredFact.data.confidence = 0.2
+      const refactoredEvent = eventCandidate(0.42)
+      refactoredEvent.data.description = '修改后的事件描述。'
+      refactoredEvent.data.quote = '修改后的事件引文。'
+      fixture.repo.saveCandidates(secondRun, 'chapter-1', 'revision-1', [
+        refactoredFact,
+        refactoredEvent
+      ])
+      completeRun(fixture, secondRun)
+
+      const carried = fixture.repo.listCandidates('chapter-1')
+      expect(carried.map((view) => [view.kind, view.status])).toEqual([
+        ['event', 'rejected'],
+        ['fact', 'accepted']
+      ])
+      const carriedFactRow = fixture.sqlite
+        .prepare<[string], { status: string; resolved_at: string | null; extraction_run_id: string }>(
+          'SELECT status, resolved_at, extraction_run_id FROM fact_candidates WHERE id = ?'
+        )
+        .get(carried[1]!.id)!
+      expect(carriedFactRow).toEqual({
+        status: 'accepted',
+        resolved_at: firstFactRow.resolved_at,
+        extraction_run_id: secondRun
+      })
+      const carriedEventRow = fixture.sqlite
+        .prepare<[string], { status: string; resolved_at: string | null; extraction_run_id: string }>(
+          'SELECT status, resolved_at, extraction_run_id FROM fact_candidates WHERE id = ?'
+        )
+        .get(carried[0]!.id)!
+      expect(carriedEventRow).toEqual({
+        status: 'rejected',
+        resolved_at: firstEventRow.resolved_at,
+        extraction_run_id: secondRun
+      })
+
+      // The first batch stays intact as history, no longer in the working set.
+      const history = fixture.sqlite
+        .prepare<[string], { status: string }>(
+          'SELECT status FROM fact_candidates WHERE extraction_run_id = ? ORDER BY rowid'
+        )
+        .all(firstRun)
+      expect(history.map((row) => row.status)).toEqual(['accepted', 'rejected'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('drops decisions for candidates the re-analysis no longer produces and scopes counts', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const firstRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(firstRun, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero'),
+        eventCandidate()
+      ])
+      completeRun(fixture, firstRun)
+      const [firstEvent, firstFact] = fixture.repo.listCandidates('chapter-1')
+      fixture.repo.acceptCandidate(firstFact!.id)
+      fixture.repo.rejectCandidate(firstEvent!.id)
+
+      // A different fact value is a different semantic candidate: pending again.
+      const secondRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      const differentFact = factCandidate('entity-hero')
+      differentFact.data.value = '另一种能力'
+      fixture.repo.saveCandidates(secondRun, 'chapter-1', 'revision-1', [differentFact])
+      completeRun(fixture, secondRun)
+
+      const second = fixture.repo.listCandidates('chapter-1')
+      expect(second.map((view) => view.status)).toEqual(['pending'])
+      expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({
+        extractionRunId: secondRun,
+        candidates: { total: 1, pending: 1, accepted: 0, rejected: 0 }
+      })
+
+      // An empty re-analysis leaves an empty working set; old decisions are
+      // dropped because those candidates no longer exist.
+      const thirdRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(thirdRun, 'chapter-1', 'revision-1', [])
+      completeRun(fixture, thirdRun)
+      expect(fixture.repo.listCandidates('chapter-1')).toEqual([])
+      expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({
+        extractionRunId: thirdRun,
+        candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 }
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('refuses to resolve candidates from an older completed extraction run', () => {
+    const fixture = createFixture()
+    try {
+      insertEntity(fixture.sqlite, 'entity-hero')
+      insertEntity(fixture.sqlite, 'entity-city')
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+
+      const firstRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(firstRun, 'chapter-1', 'revision-1', [
+        factCandidate('entity-hero')
+      ])
+      completeRun(fixture, firstRun)
+      const oldCandidateId = fixture.repo.listCandidates('chapter-1')[0]!.id
+
+      const secondRun = fixture.repo.startExtractionRun({
+        chapterId: 'chapter-1',
+        revisionId: 'revision-1',
+        model: null,
+        promptVersionId: null
+      })
+      fixture.repo.saveCandidates(secondRun, 'chapter-1', 'revision-1', [eventCandidate()])
+      completeRun(fixture, secondRun)
+
+      // The old row is not part of the working set anymore.
+      expect(fixture.repo.listCandidates('chapter-1').map((view) => view.kind)).toEqual([
+        'event'
+      ])
+      for (const action of [
+        () => fixture.repo.acceptCandidate(oldCandidateId),
+        () => fixture.repo.rejectCandidate(oldCandidateId)
+      ]) {
+        const error = captureAppError(action)
+        expect(error.code).toBe('INVALID_INPUT')
+        expect(error.message).toBe('只能处理当前抽取批次的候选')
+      }
+      // The superseded pending row became rejected when the new batch was
+      // written; the refused resolution must not have touched it further.
+      expect(
+        fixture.sqlite
+          .prepare<[string], { status: string }>('SELECT status FROM fact_candidates WHERE id = ?')
+          .get(oldCandidateId)
+      ).toEqual({ status: 'rejected' })
+
+      // Candidates from the latest completed run still resolve.
+      const current = fixture.repo.listCandidates('chapter-1')[0]!
+      expect(fixture.repo.acceptCandidate(current.id).status).toBe('accepted')
     } finally {
       dispose(fixture)
     }
@@ -1427,6 +1731,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
         factCandidate('entity-hero')
       ])
+      completeRun(fixture, runId)
       const candidateId = fixture.repo.listCandidates('chapter-1')[0]!.id
 
       expect(fixture.repo.getCandidateScope(candidateId)).toEqual({
@@ -1458,6 +1763,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
         factCandidate('entity-hero')
       ])
+      completeRun(fixture, runId)
       const candidateId = fixture.sqlite
         .prepare<[], { id: string }>('SELECT id FROM fact_candidates')
         .get()!.id
@@ -1490,6 +1796,7 @@ describe('ConsistencyRepository candidate views and resolution', () => {
       fixture.repo.saveCandidates(runId, 'chapter-1', 'revision-1', [
         factCandidate('entity-hero')
       ])
+      completeRun(fixture, runId)
       fixture.sqlite
         .prepare<[string]>('UPDATE fact_candidates SET payload_json = ?')
         .run(JSON.stringify({ subjectId: 42 }))

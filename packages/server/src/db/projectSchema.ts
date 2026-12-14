@@ -55,7 +55,7 @@ import {
  * query building. `schema_migrations` is created by the migration runner and is
  * intentionally not mirrored here. `arcs`, `scenes`, `fact_dependencies`,
  * `fact_corrections`, `fact_overrides`, `change_sets`, `style_profiles`, and
- * `job_events` remain deferred to M4+.
+ * `job_events` remain deferred to M5+.
  */
 
 export const ENTITY_ALIAS_KINDS = ['name', 'nickname', 'title', 'pronoun', 'other'] as const
@@ -606,7 +606,11 @@ export const extractionRuns = sqliteTable(
   ]
 )
 
-/** Extracted items awaiting Canon commit; only high-confidence ones are applied (§4.7). */
+/**
+ * Per-revision extraction candidates (§4.7). Canon commit applies the latest
+ * completed run's high-confidence rows plus rows the author accepted at any
+ * confidence; rejected rows are never applied. Earlier runs remain as history.
+ */
 export const factCandidates = sqliteTable('fact_candidates', {
   id: text('id').primaryKey(),
   extractionRunId: text('extraction_run_id')
@@ -623,7 +627,7 @@ export const factCandidates = sqliteTable('fact_candidates', {
   resolvedAt: text('resolved_at')
 })
 
-/** One review pass; M3 writes only L0 runs (§4.6). */
+/** One review pass; M4 persists deterministic L0 runs and advisory L1 runs (§4.6). */
 export const reviewRuns = sqliteTable(
   'review_runs',
   {
@@ -652,7 +656,7 @@ export const reviewRuns = sqliteTable(
   ]
 )
 
-/** Individual review findings; L0 issues are persisted here (§4.6). */
+/** Individual review findings; M4 persists both L0 and advisory L1 issues here (§4.6). */
 export const reviewIssues = sqliteTable(
   'review_issues',
   {
