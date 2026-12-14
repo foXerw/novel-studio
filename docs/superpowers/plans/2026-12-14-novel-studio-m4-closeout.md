@@ -119,5 +119,6 @@ Task 7 未执行 Electron 手动冒烟：当前环境没有真实 provider/key�
 `ChapterPage` 38 个、`StudioPage` 20 个），IPC/服务契约由 server 的 444 个测试覆盖，端到端
 服务链路（审阅/驳回去重、候选接受/拒绝、上下文快照、项目用量、L0 阻断）由上述
 `m4Flow.test.ts` 覆盖，`npm run build` 验证 main / preload / renderer 三进程构建。需要真实
-provider 时可按 README“手动冒烟（Electron）”执行：运行章级审阅、驳回并重跑、接受/拒绝
-候选后定稿，并确认上下文页显示生成快照、用量区显示 review_l1 token。
+provider 时可按 README“手动冒烟（Electron）”执行：先运行章级审阅、驳回并重跑，再接受/
+拒绝候选并定稿，确认上下文页显示生成快照、用量区显示 review_l1 token；另用单独场景验证
+L0 blocker 仍禁用定稿且界面不提供驳回操作。
