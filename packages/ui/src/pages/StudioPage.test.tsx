@@ -1,5 +1,5 @@
 import type { ChapterContextPreview, ChapterListItem, ChapterView } from '@novel-studio/core'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
@@ -7,7 +7,10 @@ import {
   makeChapterContextPreview,
   makeChapterDetail,
   makeChapterView,
+  makeConsistencyOverview,
+  makeImpactItemView,
   makeJob,
+  makeStaleChapterView,
   mockApi
 } from '../test/mockApi'
 import { StudioPage } from './StudioPage'
@@ -158,6 +161,8 @@ interface RenderStudioOptions {
   generate?: UiApi['chapters']['generate']
   jobsGet?: UiApi['jobs']['get']
   cancel?: UiApi['jobs']['cancel']
+  onConsistency?: () => void
+  overview?: UiApi['consistency']['overview']
 }
 
 function renderStudio(options: RenderStudioOptions = {}) {
@@ -198,7 +203,8 @@ function renderStudio(options: RenderStudioOptions = {}) {
             }),
       generate
     },
-    jobs: { get: jobsGet, cancel }
+    jobs: { get: jobsGet, cancel },
+    ...(options.overview !== undefined ? { consistency: { overview: options.overview } } : {})
   })
 
   render(
@@ -207,6 +213,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
       onOpenChapter={onOpenChapter}
       onBlueprint={onBlueprint}
       onBack={onBack}
+      onConsistency={options.onConsistency}
     />
   )
 
@@ -546,6 +553,81 @@ describe('StudioPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '生成本章' }))
     await waitFor(() => expect(generate).toHaveBeenCalledWith({ chapterId: 'chapter-1' }))
+  })
+
+  it('shows the consistency rail entry only when a handler is provided and invokes it', async () => {
+    const onConsistency = vi.fn()
+    renderStudio({ onConsistency })
+
+    const entry = await screen.findByRole('button', { name: '一致性' })
+    fireEvent.click(entry)
+    expect(onConsistency).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the consistency rail entry without a handler', async () => {
+    renderStudio()
+
+    expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '一致性' })).not.toBeInTheDocument()
+  })
+
+  it('marks stale chapters and shows the pending consistency debt indicator', async () => {
+    const overview = vi.fn<UiApi['consistency']['overview']>(async () =>
+      makeConsistencyOverview({
+        ledgerVersion: 2,
+        staleChapters: [
+          makeStaleChapterView({
+            chapterId: 'chapter-2',
+            order: 2,
+            title: '第二章 反目',
+            pendingImpacts: 1,
+            maxSeverity: 'high'
+          })
+        ],
+        impactItems: [
+          makeImpactItemView({ id: 'impact-1', status: 'pending' }),
+          makeImpactItemView({ id: 'impact-2', status: 'pending' }),
+          makeImpactItemView({ id: 'impact-3', status: 'applied' })
+        ]
+      })
+    )
+    renderStudio({ overview })
+
+    expect(await screen.findByText('一致性债 2')).toBeInTheDocument()
+    const staleChapter = screen.getByRole('button', { name: /第二章 反目/ })
+    expect(within(staleChapter).getByText('待修复')).toBeInTheDocument()
+    const freshChapter = screen.getByRole('button', { name: /第一章 雨夜/ })
+    expect(within(freshChapter).queryByText('待修复')).not.toBeInTheDocument()
+  })
+
+  it('hides the consistency debt indicator when no impact is pending', async () => {
+    const overview = vi.fn<UiApi['consistency']['overview']>(async () =>
+      makeConsistencyOverview({
+        impactItems: [makeImpactItemView({ id: 'impact-1', status: 'applied' })]
+      })
+    )
+    renderStudio({ overview })
+
+    await screen.findByRole('button', { name: /第一章 雨夜/ })
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByText(/一致性债/)).not.toBeInTheDocument()
+  })
+
+  it('ignores a failed consistency overview without breaking the studio', async () => {
+    const overview = vi.fn<UiApi['consistency']['overview']>(async () => {
+      throw new UiError('IPC_ERROR', '概览读取失败')
+    })
+    renderStudio({ overview, onConsistency: vi.fn() })
+
+    expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('概览读取失败')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(await screen.findByText('影子开口')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '一致性' })).toBeInTheDocument()
   })
 
   it('provides typed chapters defaults in mockApi', async () => {

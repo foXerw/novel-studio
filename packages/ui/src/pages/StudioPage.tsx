@@ -25,6 +25,7 @@ export interface StudioPageProps {
   onOpenChapter: (chapterId: string) => void
   onBlueprint: () => void
   onBack: () => void
+  onConsistency?: () => void
 }
 
 type ChaptersState =
@@ -47,6 +48,11 @@ interface ChapterGroup {
   key: string
   title: string
   chapters: ChapterListItem[]
+}
+
+interface ConsistencyDebt {
+  staleChapterIds: ReadonlySet<string>
+  pendingImpactCount: number
 }
 
 interface StudioAction {
@@ -117,7 +123,13 @@ function actionForStatus(status: ChapterStatus): StudioAction {
  * the chapter it was started for, so late snapshots cannot navigate to a
  * different selection.
  */
-export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPageProps) {
+export function StudioPage({
+  api,
+  onOpenChapter,
+  onBlueprint,
+  onBack,
+  onConsistency
+}: StudioPageProps) {
   const [chaptersState, setChaptersState] = useState<ChaptersState>({ status: 'loading' })
   const [chaptersAttempt, setChaptersAttempt] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -136,6 +148,10 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
   const [restarting, setRestarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   const [cancelError, setCancelError] = useState<string | null>(null)
+  const [debt, setDebt] = useState<ConsistencyDebt>({
+    staleChapterIds: new Set<string>(),
+    pendingImpactCount: 0
+  })
   const handledJobRef = useRef<string | null>(null)
   const ignoredJobsRef = useRef<Set<string>>(new Set())
   const mountedRef = useRef(true)
@@ -150,6 +166,28 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
       mountedRef.current = false
     }
   }, [])
+
+  // Consistency debt is best-effort: the studio stays fully usable when the
+  // overview cannot be read or a project has no revision work yet.
+  useEffect(() => {
+    let active = true
+    api.consistency
+      .overview()
+      .then((overview) => {
+        if (!active) return
+        setDebt({
+          staleChapterIds: new Set(overview.staleChapters.map((chapter) => chapter.chapterId)),
+          pendingImpactCount: overview.impactItems.filter((item) => item.status === 'pending')
+            .length
+        })
+      })
+      .catch(() => {
+        // Ignore overview failures; stale markers and counts simply stay empty.
+      })
+    return () => {
+      active = false
+    }
+  }, [api])
 
   useEffect(() => {
     let active = true
@@ -411,7 +449,10 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
 
   const railItems: RailItem[] = [
     { id: 'studio', label: '章节工作室', active: true },
-    { id: 'blueprint', label: '蓝图纸', onSelect: onBlueprint }
+    { id: 'blueprint', label: '蓝图纸', onSelect: onBlueprint },
+    ...(onConsistency !== undefined
+      ? [{ id: 'consistency', label: '一致性', onSelect: onConsistency }]
+      : [])
   ]
   const groups = chaptersState.status === 'ready' ? groupChapters(chaptersState.chapters) : []
   const action = selectedChapter !== null ? actionForStatus(selectedChapter.status) : null
@@ -422,9 +463,14 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
         <Topbar
           subtitle="章节工作室"
           actions={
-            <Button variant="ghost" onClick={onBack}>
-              返回书库
-            </Button>
+            <>
+              {debt.pendingImpactCount > 0 ? (
+                <Badge tone="warn">一致性债 {debt.pendingImpactCount}</Badge>
+              ) : null}
+              <Button variant="ghost" onClick={onBack}>
+                返回书库
+              </Button>
+            </>
           }
         />
       }
@@ -498,6 +544,9 @@ export function StudioPage({ api, onOpenChapter, onBlueprint, onBack }: StudioPa
                             <Badge tone={STATUS_TONES[chapter.status]}>
                               {STATUS_LABELS[chapter.status]}
                             </Badge>
+                            {debt.staleChapterIds.has(chapter.id) ? (
+                              <Badge tone="warn">待修复</Badge>
+                            ) : null}
                             <span>
                               {chapter.wordCount > 0
                                 ? formatWordCount(chapter.wordCount)

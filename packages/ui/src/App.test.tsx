@@ -8,8 +8,11 @@ import {
   makeChapterDetail,
   makeChapterRevision,
   makeChapterView,
+  makeConsistencyOverview,
+  makeImpactItemView,
   makePlanItem,
   makeProject,
+  makeStaleChapterView,
   mockApi
 } from './test/mockApi'
 
@@ -218,6 +221,64 @@ describe('App', () => {
     expect(approve).toHaveBeenCalledTimes(1)
     expect(
       await screen.findByRole('heading', { name: '这份蓝图还没有可写的章节' })
+    ).toBeInTheDocument()
+  })
+
+  it('routes from the studio to consistency, back to the studio, and into a stale chapter', async () => {
+    const overview = vi.fn(async () =>
+      makeConsistencyOverview({
+        ledgerVersion: 3,
+        staleChapters: [
+          makeStaleChapterView({
+            chapterId: 'chapter-1',
+            order: 1,
+            title: '第一章 雨夜',
+            pendingImpacts: 1,
+            maxSeverity: 'high'
+          })
+        ],
+        impactItems: [
+          makeImpactItemView({
+            id: 'impact-1',
+            targetChapterId: 'chapter-1',
+            targetChapterTitle: '第一章 雨夜',
+            targetChapterStatus: 'canon'
+          })
+        ]
+      })
+    )
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          },
+          consistency: { overview }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: '一致性' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '一致性与影响' })
+    ).toBeInTheDocument()
+    expect(await screen.findByText('账本版本 v3')).toBeInTheDocument()
+    expect(overview).toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: '一致性' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开章节' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '第一章 雨夜' })
     ).toBeInTheDocument()
   })
 

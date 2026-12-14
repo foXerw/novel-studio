@@ -3,12 +3,20 @@ import type { UiApi } from './lib/api'
 import { errorMessage } from './lib/errors'
 import { BlueprintPage } from './pages/BlueprintPage'
 import { ChapterPage } from './pages/ChapterPage'
+import { ConsistencyPage } from './pages/ConsistencyPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { StudioPage } from './pages/StudioPage'
 
-export type AppView = 'library' | 'new' | 'settings' | 'blueprint' | 'studio' | 'chapter'
+export type AppView =
+  | 'library'
+  | 'new'
+  | 'settings'
+  | 'blueprint'
+  | 'studio'
+  | 'consistency'
+  | 'chapter'
 
 interface Banner {
   message: string
@@ -124,6 +132,19 @@ export function App({ api }: { api: UiApi }) {
     )
   }
 
+  if (view === 'consistency') {
+    return (
+      <>
+        {bannerNode}
+        <ConsistencyPage
+          api={api}
+          onBack={() => navigate('studio')}
+          onOpenChapter={openChapter}
+        />
+      </>
+    )
+  }
+
   if (view === 'chapter' && activeChapterId !== null) {
     return (
       <>
@@ -141,6 +162,7 @@ export function App({ api }: { api: UiApi }) {
         onOpenChapter={openChapter}
         onBlueprint={() => navigate('blueprint')}
         onBack={backToLibrary}
+        onConsistency={() => navigate('consistency')}
       />
     </>
   )
