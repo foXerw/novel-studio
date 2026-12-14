@@ -432,11 +432,12 @@ export class ConsistencyRepository {
   }
 
   /**
-   * Returns the analysis panel view for a chapter's current revision (canon
-   * when committed, otherwise the latest draft), or `null` before any revision
-   * exists. Candidate counts cover the latest completed extraction run for that
-   * revision (the current working set; older runs are history); issues are the
-   * open L0 findings; chapter time comes from the latest extraction run's stats.
+   * Returns the analysis panel view for a chapter's current revision (the
+   * newest revision draft when one exists, otherwise the canon revision), or
+   * `null` before any revision exists. Candidate counts cover the latest
+   * completed extraction run for that revision (the current working set; older
+   * runs are history); issues are the open L0 findings; chapter time comes from
+   * the latest extraction run's stats.
    */
   getAnalysis(chapterId: string): ChapterAnalysisView | null {
     const chapter = this.db
@@ -990,7 +991,7 @@ export class ConsistencyRepository {
    * Candidates of the latest completed extraction run for the chapter's current
    * revision, newest first. Older runs are decision history and are not listed;
    * a revision without a completed run yields `[]`. The current revision is the
-   * canon revision once committed, otherwise the latest draft revision; a
+   * newest revision draft when one exists, otherwise the canon revision; a
    * supplied `revisionId` must match it. Resolution itself is draft-only and
    * enforced by `acceptCandidate`/`rejectCandidate`.
    */
@@ -1499,11 +1500,26 @@ export class ConsistencyRepository {
       .get()?.id
   }
 
-  /** Current canon revision when committed, otherwise the newest draft. */
+  /**
+   * Current revision: the newest revision draft when one exists (so a revising
+   * canon chapter exposes its draft), otherwise the canon revision by id.
+   */
   private currentRevision(
     chapterId: string,
     canonRevisionId: string | null
   ): { id: string; analysisStatus: AnalysisStatus } | undefined {
+    const draft = this.db
+      .select({ id: chapterRevisions.id, analysisStatus: chapterRevisions.analysisStatus })
+      .from(chapterRevisions)
+      .where(
+        and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'draft'))
+      )
+      .orderBy(desc(chapterRevisions.revisionNo))
+      .limit(1)
+      .get()
+    if (draft !== undefined) {
+      return draft
+    }
     if (canonRevisionId !== null) {
       return this.db
         .select({ id: chapterRevisions.id, analysisStatus: chapterRevisions.analysisStatus })
@@ -1516,14 +1532,6 @@ export class ConsistencyRepository {
         )
         .get()
     }
-    return this.db
-      .select({ id: chapterRevisions.id, analysisStatus: chapterRevisions.analysisStatus })
-      .from(chapterRevisions)
-      .where(
-        and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'draft'))
-      )
-      .orderBy(desc(chapterRevisions.revisionNo))
-      .limit(1)
-      .get()
+    return undefined
   }
 }

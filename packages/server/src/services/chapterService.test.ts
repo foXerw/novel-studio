@@ -627,6 +627,40 @@ describe('ChapterService', () => {
     })
     expect(committed.summary).toBe('待定稿摘要。')
   })
+
+  it('delegates canon revision starts to the chapter repository', () => {
+    const fixture = createServiceFixture()
+    const chapterId = fixture.commitFirstChapter()
+    const canonRevisionId = fixture.chapters.get(chapterId).revision!.id
+
+    const view = fixture.service.startRevision(chapterId)
+
+    expect(view).toEqual(fixture.chapters.get(chapterId))
+    expect(view.chapter).toMatchObject({
+      status: 'drafting',
+      canonRevisionId,
+      wordCount: countCharacters('第一章正文。')
+    })
+    expect(view.revision).toMatchObject({
+      revisionNo: 2,
+      parentRevisionId: canonRevisionId,
+      rootRevisionId: canonRevisionId,
+      content: '第一章正文。',
+      source: 'human',
+      model: null,
+      promptVersionId: null,
+      status: 'draft',
+      analysisStatus: 'none'
+    })
+    expect(view.summary).toBe('第一章摘要。')
+
+    expect(() => fixture.service.startRevision(chapterId)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_INPUT', message: '章节已有未定稿的草稿' })
+    )
+    expect(() => fixture.service.startRevision('missing-chapter')).toThrowError(
+      expect.objectContaining({ code: 'NOT_FOUND', message: '章节不存在' })
+    )
+  })
 })
 
 describe('ChapterService candidate resolution', () => {

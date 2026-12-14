@@ -293,9 +293,11 @@ export class ChapterRepository {
 
   /**
    * Returns one hydrated chapter: its header state, the approved plan item's
-   * beats, its volume title, and the current revision/summary. A canon chapter
-   * exposes its canon revision and active summary; a draft exposes its latest
-   * draft revision and staged draft summary.
+   * beats, its volume title, and the current revision/summary. The current
+   * revision is the newest draft revision when one exists (so a revising canon
+   * chapter exposes its draft), otherwise the canon revision. A draft current
+   * revision reads the staged draft summary; a canon current revision reads the
+   * active summary.
    */
   get(chapterId: string): ChapterView {
     const row = this.db
@@ -339,7 +341,7 @@ export class ChapterRepository {
     const summaryRow =
       revisionRow === undefined
         ? undefined
-        : this.currentSummary(row.id, row.canonRevisionId === null ? 'draft' : 'active')
+        : this.currentSummary(row.id, revisionRow.status === 'draft' ? 'draft' : 'active')
 
     return {
       chapter: {
@@ -463,6 +465,190 @@ export class ChapterRepository {
           targetId: chapterId,
           level: 1,
           content: draft.summary,
+          sourceRevisionIdsJson: [revisionId],
+          version: 1,
+          status: 'draft',
+          model: meta.model,
+          createdAt: now,
+          updatedAt: now
+        })
+        .run()
+
+      tx.update(chapters)
+        .set({ status: 'drafting', wordCount, updatedAt: now })
+        .where(eq(chapters.id, chapterId))
+        .run()
+    })
+
+    return this.get(chapterId)
+  }
+
+  /**
+   * Starts a revision of a canon chapter. The new draft copies the canon
+   * revision's content and word count and stages a draft summary copied from
+   * the active chapter summary. The canon revision and active summary remain
+   * intact and `canonRevisionId` stays unchanged until the revision is
+   * committed, so the draft branch keeps its lineage parent.
+   */
+  startRevision(chapterId: string): ChapterView {
+    return this.createRevisionFromCanon(chapterId)
+  }
+
+  /**
+   * Starts a canon revision from caller-supplied draft content/summary and
+   * revision metadata (used by repair drafts). Preconditions, lineage, summary
+   * staging, and chapter state match `startRevision`.
+   */
+  beginRevision(chapterId: string, draft: ChapterDraft, meta: ChapterDraftMeta): ChapterView {
+    return this.createRevisionFromCanon(chapterId, { draft, meta })
+  }
+
+  /**
+   * Shared canon-revision start: requires a canon chapter with a canon revision,
+   * no pending draft revision, and an active chapter summary. Copies or accepts
+   * the new body/summary, inserts the next draft revision parented to the canon
+   * revision, supersedes prior draft summaries, stages a draft summary citing
+   * the new revision, and flips the chapter to `drafting` without changing
+   * `canon_revision_id`.
+   */
+  private createRevisionFromCanon(
+    chapterId: string,
+    generated?: { draft: ChapterDraft; meta: ChapterDraftMeta }
+  ): ChapterView {
+    const now = nowIso()
+    const revisionId = newId()
+
+    this.db.transaction((tx) => {
+      const chapter = tx
+        .select({
+          id: chapters.id,
+          status: chapters.status,
+          canonRevisionId: chapters.canonRevisionId
+        })
+        .from(chapters)
+        .where(eq(chapters.id, chapterId))
+        .get()
+      if (chapter === undefined) {
+        throw new AppError('NOT_FOUND', '章节不存在')
+      }
+
+      const existingDraft = tx
+        .select({ id: chapterRevisions.id })
+        .from(chapterRevisions)
+        .where(
+          and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'draft'))
+        )
+        .limit(1)
+        .get()
+      // A chapter that already branched (canonRevisionId retained) reports its
+      // pending draft before the canon check, so a second start is a duplicate
+      // draft while fresh planned/drafting chapters stay "only canon chapters
+      // can be revised".
+      if (chapter.canonRevisionId !== null && existingDraft !== undefined) {
+        throw new AppError('INVALID_INPUT', '章节已有未定稿的草稿')
+      }
+      if (chapter.status !== 'canon' || chapter.canonRevisionId === null) {
+        throw new AppError('INVALID_INPUT', '只有已定稿章节可以修订')
+      }
+      const canonRevisionId = chapter.canonRevisionId
+
+      const canonRevision = tx
+        .select()
+        .from(chapterRevisions)
+        .where(
+          and(
+            eq(chapterRevisions.id, canonRevisionId),
+            eq(chapterRevisions.chapterId, chapterId)
+          )
+        )
+        .get()
+      if (canonRevision === undefined) {
+        throw new AppError('INVALID_INPUT', '只有已定稿章节可以修订')
+      }
+
+      const activeSummary = tx
+        .select({ content: summaries.content })
+        .from(summaries)
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1),
+            eq(summaries.status, 'active')
+          )
+        )
+        .orderBy(desc(summaries.createdAt))
+        .limit(1)
+        .get()
+      if (activeSummary === undefined) {
+        throw new AppError('INVALID_INPUT', '缺少本章摘要')
+      }
+
+      const latest = tx
+        .select({ revisionNo: chapterRevisions.revisionNo })
+        .from(chapterRevisions)
+        .where(eq(chapterRevisions.chapterId, chapterId))
+        .orderBy(desc(chapterRevisions.revisionNo))
+        .limit(1)
+        .get()
+
+      const content = generated?.draft.content ?? canonRevision.contentText
+      const summaryContent = generated?.draft.summary ?? activeSummary.content
+      const wordCount =
+        generated === undefined
+          ? canonRevision.wordCount
+          : countCharacters(generated.draft.content)
+      const meta: ChapterDraftMeta =
+        generated?.meta ?? {
+          model: null,
+          promptVersionId: null,
+          source: 'human',
+          contextJson: null
+        }
+
+      tx.insert(chapterRevisions)
+        .values({
+          id: revisionId,
+          chapterId,
+          revisionNo: latest === undefined ? 1 : latest.revisionNo + 1,
+          parentRevisionId: canonRevisionId,
+          rootRevisionId: canonRevision.rootRevisionId ?? canonRevisionId,
+          contentText: content,
+          contentJson: null,
+          format: 'markdown',
+          source: meta.source,
+          model: meta.model,
+          promptVersionId: meta.promptVersionId,
+          contextJson: meta.contextJson ?? null,
+          status: 'draft',
+          wordCount,
+          diffSummary: null,
+          analysisStatus: 'none',
+          analysisError: null,
+          createdAt: now,
+          approvedAt: null
+        })
+        .run()
+
+      tx.update(summaries)
+        .set({ status: 'superseded', updatedAt: now })
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1),
+            eq(summaries.status, 'draft')
+          )
+        )
+        .run()
+
+      tx.insert(summaries)
+        .values({
+          id: newId(),
+          scope: 'chapter',
+          targetId: chapterId,
+          level: 1,
+          content: summaryContent,
           sourceRevisionIdsJson: [revisionId],
           version: 1,
           status: 'draft',
@@ -897,10 +1083,11 @@ export class ChapterRepository {
   /**
    * Returns the generation-context snapshot stored on a revision, validated
    * against `ChapterContextPreviewSchema`. Without an explicit `revisionId` the
-   * chapter's current revision is used: its canon revision when committed,
-   * otherwise the latest draft. A missing chapter/revision, a null snapshot
-   * (revisions written before M4), malformed JSON, or a schema-invalid payload
-   * all yield `null`; snapshots are diagnostic metadata, never a hard failure.
+   * chapter's current revision is used: the newest revision draft when one
+   * exists, otherwise the canon revision. A missing chapter/revision, a null
+   * snapshot (revisions written before M4), malformed JSON, or a schema-invalid
+   * payload all yield `null`; snapshots are diagnostic metadata, never a hard
+   * failure.
    */
   getContext(chapterId: string, revisionId?: string): ChapterContextPreview | null {
     let contextJson: string | null | undefined
@@ -1303,11 +1490,24 @@ export class ChapterRepository {
       .run()
   }
 
-  /** Current canon revision when committed, otherwise the latest draft revision. */
+  /**
+   * Current revision: the newest revision draft when one exists (so a revising
+   * canon chapter exposes its draft), otherwise the canon revision by id.
+   */
   private currentRevision(
     chapterId: string,
     canonRevisionId: string | null
   ): ChapterRevisionRow | undefined {
+    const draft = this.db
+      .select()
+      .from(chapterRevisions)
+      .where(and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'draft')))
+      .orderBy(desc(chapterRevisions.revisionNo))
+      .limit(1)
+      .get()
+    if (draft !== undefined) {
+      return draft
+    }
     if (canonRevisionId !== null) {
       return this.db
         .select()
@@ -1320,13 +1520,7 @@ export class ChapterRepository {
         )
         .get()
     }
-    return this.db
-      .select()
-      .from(chapterRevisions)
-      .where(and(eq(chapterRevisions.chapterId, chapterId), eq(chapterRevisions.status, 'draft')))
-      .orderBy(desc(chapterRevisions.revisionNo))
-      .limit(1)
-      .get()
+    return undefined
   }
 
   /** Staged draft summary for a draft revision, active summary for canon. */

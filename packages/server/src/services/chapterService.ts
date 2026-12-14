@@ -70,6 +70,11 @@ export class ChapterService {
     return this.chapters.get(chapterId)
   }
 
+  /** Starts a revision branch from a canon chapter as a new draft. */
+  startRevision(chapterId: string): ChapterView {
+    return this.chapters.startRevision(chapterId)
+  }
+
   previewContext(chapterId: string, instruction?: string): ChapterContextPreview {
     return this.context.preview(chapterId, instruction)
   }

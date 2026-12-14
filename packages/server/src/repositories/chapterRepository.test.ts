@@ -6,6 +6,7 @@ import {
   ChapterContextPreviewSchema,
   ChapterListItemSchema,
   ChapterViewSchema,
+  countCharacters,
   newId,
   nowIso,
   type BlueprintDraft,
@@ -428,6 +429,37 @@ function createDraftFixture(options: DraftFixtureOptions = {}): DraftFixture {
   }
 }
 
+interface CanonFixture extends ChapterFixture {
+  chapterId: string
+  canonRevisionId: string
+  summaryId: string
+  canonContent: string
+  canonSummary: string
+}
+
+/** Materialized fixture whose first chapter has been committed to canon. */
+function createCanonFixture(): CanonFixture {
+  const fixture = createMaterializedFixture()
+  const chapterId = fixture.chapters.list()[0]!.id
+  const canonContent = '雨落在城墙上，钟声的结尾。'
+  const canonSummary = '第一章定稿摘要。'
+  const draft = fixture.chapters.createDraft(
+    chapterId,
+    { content: canonContent, summary: canonSummary },
+    draftMeta
+  )
+  makeAnalysisReady(fixture.sqlite, chapterId, draft.revision!.id)
+  const committed = fixture.chapters.commit(chapterId, draft.revision!.id)
+  return {
+    ...fixture,
+    chapterId,
+    canonRevisionId: committed.revision!.id,
+    summaryId: committed.chapter.summaryId!,
+    canonContent,
+    canonSummary
+  }
+}
+
 function captureAppError(action: () => unknown): AppError {
   try {
     action()
@@ -462,6 +494,58 @@ function countTableRows(sqlite: SqliteDatabase, table: string): number {
     sqlite.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count ??
     0
   )
+}
+
+interface RawRevisionRow {
+  id: string
+  revision_no: number
+  parent_revision_id: string | null
+  root_revision_id: string | null
+  content_text: string
+  source: string
+  model: string | null
+  prompt_version_id: string | null
+  context_json: string | null
+  status: string
+  word_count: number
+  analysis_status: string
+  analysis_error: string | null
+  approved_at: string | null
+  created_at: string
+}
+
+function readChapterRevisionRows(
+  sqlite: SqliteDatabase,
+  chapterId: string
+): RawRevisionRow[] {
+  return sqlite
+    .prepare<[string], RawRevisionRow>(
+      `SELECT id, revision_no, parent_revision_id, root_revision_id, content_text, source,
+              model, prompt_version_id, context_json, status, word_count, analysis_status,
+              analysis_error, approved_at, created_at
+       FROM chapter_revisions WHERE chapter_id = ? ORDER BY revision_no`
+    )
+    .all(chapterId)
+}
+
+interface RawSummaryRow {
+  id: string
+  status: string
+  content: string
+  version: number
+  source_revision_ids_json: string | null
+  model: string | null
+  created_at: string
+  updated_at: string
+}
+
+function readChapterSummaryRows(sqlite: SqliteDatabase, chapterId: string): RawSummaryRow[] {
+  return sqlite
+    .prepare<[string], RawSummaryRow>(
+      `SELECT id, status, content, version, source_revision_ids_json, model, created_at, updated_at
+       FROM summaries WHERE scope = 'chapter' AND target_id = ? AND level = 1 ORDER BY rowid`
+    )
+    .all(chapterId)
 }
 
 describe('ChapterRepository.materializeFromPlan', () => {
@@ -793,6 +877,481 @@ describe('ChapterRepository.updateDraft', () => {
   })
 })
 
+describe('ChapterRepository.startRevision', () => {
+  it('branches canon content and summary into a draft revision with a staged summary', () => {
+    const fixture = createCanonFixture()
+    try {
+      const view = fixture.chapters.startRevision(fixture.chapterId)
+      expect(ChapterViewSchema.safeParse(view).success).toBe(true)
+      const revisionId = view.revision!.id
+      expect(revisionId).not.toBe(fixture.canonRevisionId)
+      expect(view.revision).toMatchObject({
+        chapterId: fixture.chapterId,
+        revisionNo: 2,
+        parentRevisionId: fixture.canonRevisionId,
+        rootRevisionId: fixture.canonRevisionId,
+        content: fixture.canonContent,
+        format: 'markdown',
+        source: 'human',
+        model: null,
+        promptVersionId: null,
+        status: 'draft',
+        wordCount: countCharacters(fixture.canonContent),
+        analysisStatus: 'none',
+        analysisError: null,
+        approvedAt: null
+      })
+      expect(view.chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.canonRevisionId,
+        summaryId: fixture.summaryId,
+        wordCount: countCharacters(fixture.canonContent)
+      })
+      expect(view.summary).toBe(fixture.canonSummary)
+
+      const revisions = readChapterRevisionRows(fixture.sqlite, fixture.chapterId)
+      expect(revisions).toHaveLength(2)
+      expect(revisions[0]).toMatchObject({
+        id: fixture.canonRevisionId,
+        status: 'canon',
+        revision_no: 1
+      })
+      expect(revisions[1]).toMatchObject({
+        id: revisionId,
+        status: 'draft',
+        revision_no: 2,
+        parent_revision_id: fixture.canonRevisionId,
+        root_revision_id: fixture.canonRevisionId,
+        content_text: fixture.canonContent,
+        source: 'human',
+        model: null,
+        prompt_version_id: null,
+        context_json: null,
+        word_count: countCharacters(fixture.canonContent),
+        analysis_status: 'none',
+        analysis_error: null,
+        approved_at: null
+      })
+      expect(revisions[1]!.created_at).not.toBe('')
+
+      const summaries = readChapterSummaryRows(fixture.sqlite, fixture.chapterId)
+      expect(summaries).toHaveLength(2)
+      expect(summaries[0]).toMatchObject({
+        id: fixture.summaryId,
+        status: 'active',
+        content: fixture.canonSummary
+      })
+      const stagedSummary = summaries[1]!
+      expect(stagedSummary).toMatchObject({
+        status: 'draft',
+        content: fixture.canonSummary,
+        version: 1,
+        model: null
+      })
+      expect(stagedSummary.id).not.toBe(fixture.summaryId)
+      expect(JSON.parse(stagedSummary.source_revision_ids_json ?? 'null')).toEqual([revisionId])
+      expect(stagedSummary.created_at).not.toBe('')
+      expect(stagedSummary.updated_at).not.toBe('')
+
+      // `get()` returns the new draft revision and reads its staged draft summary.
+      fixture.sqlite
+        .prepare<[string, string]>('UPDATE summaries SET content = ? WHERE id = ?')
+        .run('修订中的摘要。', stagedSummary.id)
+      const refreshed = fixture.chapters.get(fixture.chapterId)
+      expect(refreshed.revision).toMatchObject({ id: revisionId, status: 'draft' })
+      expect(refreshed.summary).toBe('修订中的摘要。')
+      // The old active summary stays active and untouched.
+      expect(
+        readChapterSummaryRows(fixture.sqlite, fixture.chapterId).find(
+          (row) => row.id === fixture.summaryId
+        )
+      ).toMatchObject({ status: 'active', content: fixture.canonSummary })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('inherits the lineage root from the canon revision, falling back to the canon id', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapterId = fixture.chapters.list()[0]!.id
+      const first = fixture.chapters.createDraft(
+        chapterId,
+        { content: '第一稿。', summary: '第一稿摘要。' },
+        draftMeta
+      )
+      makeAnalysisReady(fixture.sqlite, chapterId, first.revision!.id)
+      fixture.chapters.commit(chapterId, first.revision!.id)
+
+      // Start, edit, and commit a revision so the canon row itself branches.
+      const started = fixture.chapters.startRevision(chapterId)
+      const secondRevisionId = started.revision!.id
+      expect(started.revision).toMatchObject({
+        revisionNo: 2,
+        parentRevisionId: first.revision!.id,
+        rootRevisionId: first.revision!.id
+      })
+      fixture.chapters.updateDraft(chapterId, secondRevisionId, '第二稿正文。')
+      makeAnalysisReady(fixture.sqlite, chapterId, secondRevisionId)
+      const committed = fixture.chapters.commit(chapterId, secondRevisionId)
+      expect(committed.revision).toMatchObject({
+        id: secondRevisionId,
+        revisionNo: 2,
+        parentRevisionId: first.revision!.id,
+        rootRevisionId: first.revision!.id,
+        content: '第二稿正文。'
+      })
+
+      const view = fixture.chapters.startRevision(chapterId)
+      expect(view.revision).toMatchObject({
+        revisionNo: 3,
+        parentRevisionId: secondRevisionId,
+        rootRevisionId: first.revision!.id,
+        content: '第二稿正文。'
+      })
+      expect(view.summary).toBe('第一稿摘要。')
+    } finally {
+      dispose(fixture)
+    }
+
+    // A legacy canon row without a recorded root uses the canon revision id.
+    const legacy = createCanonFixture()
+    try {
+      legacy.sqlite
+        .prepare<[string]>('UPDATE chapter_revisions SET root_revision_id = NULL WHERE id = ?')
+        .run(legacy.canonRevisionId)
+      const view = legacy.chapters.startRevision(legacy.chapterId)
+      expect(view.revision).toMatchObject({
+        parentRevisionId: legacy.canonRevisionId,
+        rootRevisionId: legacy.canonRevisionId
+      })
+    } finally {
+      dispose(legacy)
+    }
+  })
+
+  it('rejects a second revision start without touching the started draft', () => {
+    const fixture = createCanonFixture()
+    try {
+      const first = fixture.chapters.startRevision(fixture.chapterId)
+      const revisionsBefore = readChapterRevisionRows(fixture.sqlite, fixture.chapterId)
+      const summariesBefore = readChapterSummaryRows(fixture.sqlite, fixture.chapterId)
+
+      const error = captureAppError(() => fixture.chapters.startRevision(fixture.chapterId))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('章节已有未定稿的草稿')
+
+      expect(readChapterRevisionRows(fixture.sqlite, fixture.chapterId)).toEqual(revisionsBefore)
+      expect(readChapterSummaryRows(fixture.sqlite, fixture.chapterId)).toEqual(summariesBefore)
+      const view = fixture.chapters.get(fixture.chapterId)
+      expect(view.revision).toMatchObject({ id: first.revision!.id, status: 'draft' })
+      expect(view.chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.canonRevisionId
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects unknown, planned, drafting, and uncanonical chapters', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second] = fixture.chapters.list()
+      const missing = captureAppError(() => fixture.chapters.startRevision('missing-chapter'))
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('章节不存在')
+
+      const planned = captureAppError(() => fixture.chapters.startRevision(second!.id))
+      expect(planned.code).toBe('INVALID_INPUT')
+      expect(planned.message).toBe('只有已定稿章节可以修订')
+
+      fixture.chapters.createDraft(
+        first!.id,
+        { content: '草稿正文。', summary: '草稿摘要。' },
+        draftMeta
+      )
+      const drafting = captureAppError(() => fixture.chapters.startRevision(first!.id))
+      expect(drafting.code).toBe('INVALID_INPUT')
+      expect(drafting.message).toBe('只有已定稿章节可以修订')
+
+      // Status canon without a canon revision is equally not revisable.
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapters SET status = 'canon', canon_revision_id = NULL WHERE id = ?")
+        .run(second!.id)
+      const uncanonical = captureAppError(() => fixture.chapters.startRevision(second!.id))
+      expect(uncanonical.code).toBe('INVALID_INPUT')
+      expect(uncanonical.message).toBe('只有已定稿章节可以修订')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects a canon chapter without an active summary without writing', () => {
+    const fixture = createCanonFixture()
+    try {
+      fixture.sqlite
+        .prepare<[string, string]>(
+          "UPDATE summaries SET status = 'superseded', updated_at = ? WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'active'"
+        )
+        .run(nowIso(), fixture.chapterId)
+      const revisionsBefore = countTableRows(fixture.sqlite, 'chapter_revisions')
+      const summariesBefore = countTableRows(fixture.sqlite, 'summaries')
+
+      const error = captureAppError(() => fixture.chapters.startRevision(fixture.chapterId))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('缺少本章摘要')
+
+      const view = fixture.chapters.get(fixture.chapterId)
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: fixture.canonRevisionId
+      })
+      expect(view.revision).toMatchObject({ id: fixture.canonRevisionId, status: 'canon' })
+      expect(view.summary).toBeNull()
+      expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(revisionsBefore)
+      expect(countTableRows(fixture.sqlite, 'summaries')).toBe(summariesBefore)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('lets updateDraft edit the started revision and marks its analysis stale', () => {
+    const fixture = createCanonFixture()
+    try {
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      const revisionId = started.revision!.id
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, revisionId)
+      expect(fixture.chapters.get(fixture.chapterId).revision).toMatchObject({
+        id: revisionId,
+        analysisStatus: 'ready'
+      })
+
+      const updated = fixture.chapters.updateDraft(
+        fixture.chapterId,
+        revisionId,
+        '作者改过的正文。'
+      )
+      expect(updated.revision).toMatchObject({
+        id: revisionId,
+        content: '作者改过的正文。',
+        wordCount: countCharacters('作者改过的正文。'),
+        status: 'draft',
+        analysisStatus: 'stale',
+        analysisError: null
+      })
+      expect(updated.chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.canonRevisionId,
+        wordCount: countCharacters('作者改过的正文。')
+      })
+      expect(updated.summary).toBe(fixture.canonSummary)
+
+      const canonRow = readChapterRevisionRows(fixture.sqlite, fixture.chapterId).find(
+        (row) => row.id === fixture.canonRevisionId
+      )
+      expect(canonRow).toMatchObject({
+        status: 'canon',
+        content_text: fixture.canonContent
+      })
+
+      // Consistency reads follow the revision draft as the current revision.
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      expect(consistency.getAnalysis(fixture.chapterId)).toMatchObject({
+        revisionId,
+        status: 'stale'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository.beginRevision', () => {
+  it('persists caller content, summary, and revision metadata on a canon branch', () => {
+    const fixture = createCanonFixture()
+    try {
+      const context = new ChapterContextService({
+        blueprint: fixture.blueprint,
+        chapters: fixture.chapters,
+        consistency: new ConsistencyRepository(fixture.sqlite)
+      })
+      const preview = context.preview(fixture.chapterId, '修复下游影响')
+      const meta = {
+        model: 'repair-model',
+        promptVersionId: 'chapter.repair.v1',
+        source: 'ai' as const,
+        contextJson: JSON.stringify(preview)
+      }
+
+      const view = fixture.chapters.beginRevision(
+        fixture.chapterId,
+        { content: '修复后的正文。', summary: '修复后的摘要。' },
+        meta
+      )
+      expect(ChapterViewSchema.safeParse(view).success).toBe(true)
+      const revisionId = view.revision!.id
+      expect(revisionId).not.toBe(fixture.canonRevisionId)
+      expect(view.revision).toMatchObject({
+        chapterId: fixture.chapterId,
+        revisionNo: 2,
+        parentRevisionId: fixture.canonRevisionId,
+        rootRevisionId: fixture.canonRevisionId,
+        content: '修复后的正文。',
+        source: 'ai',
+        model: 'repair-model',
+        promptVersionId: 'chapter.repair.v1',
+        status: 'draft',
+        wordCount: countCharacters('修复后的正文。'),
+        analysisStatus: 'none',
+        analysisError: null,
+        approvedAt: null
+      })
+      expect(view.chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.canonRevisionId,
+        summaryId: fixture.summaryId,
+        wordCount: countCharacters('修复后的正文。')
+      })
+      expect(view.summary).toBe('修复后的摘要。')
+      expect(fixture.chapters.getContext(fixture.chapterId)).toEqual(preview)
+
+      const revisions = readChapterRevisionRows(fixture.sqlite, fixture.chapterId)
+      expect(revisions).toHaveLength(2)
+      expect(revisions[0]).toMatchObject({ id: fixture.canonRevisionId, status: 'canon' })
+      const draftRow = revisions[1]!
+      expect(draftRow).toMatchObject({
+        id: revisionId,
+        status: 'draft',
+        content_text: '修复后的正文。',
+        source: 'ai',
+        model: 'repair-model',
+        prompt_version_id: 'chapter.repair.v1',
+        word_count: countCharacters('修复后的正文。'),
+        analysis_status: 'none',
+        approved_at: null
+      })
+      expect(JSON.parse(draftRow.context_json ?? 'null')).toEqual(preview)
+
+      const summaries = readChapterSummaryRows(fixture.sqlite, fixture.chapterId)
+      expect(summaries).toHaveLength(2)
+      expect(summaries[0]).toMatchObject({
+        id: fixture.summaryId,
+        status: 'active',
+        content: fixture.canonSummary
+      })
+      expect(summaries[1]).toMatchObject({
+        status: 'draft',
+        content: '修复后的摘要。',
+        version: 1,
+        model: 'repair-model'
+      })
+      expect(JSON.parse(summaries[1]!.source_revision_ids_json ?? 'null')).toEqual([revisionId])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects unknown, planned, and drafting chapters', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second] = fixture.chapters.list()
+      const missing = captureAppError(() =>
+        fixture.chapters.beginRevision(
+          'missing-chapter',
+          { content: '正文。', summary: '摘要。' },
+          draftMeta
+        )
+      )
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('章节不存在')
+
+      const planned = captureAppError(() =>
+        fixture.chapters.beginRevision(
+          second!.id,
+          { content: '正文。', summary: '摘要。' },
+          draftMeta
+        )
+      )
+      expect(planned.code).toBe('INVALID_INPUT')
+      expect(planned.message).toBe('只有已定稿章节可以修订')
+
+      fixture.chapters.createDraft(
+        first!.id,
+        { content: '草稿正文。', summary: '草稿摘要。' },
+        draftMeta
+      )
+      const drafting = captureAppError(() =>
+        fixture.chapters.beginRevision(
+          first!.id,
+          { content: '正文。', summary: '摘要。' },
+          draftMeta
+        )
+      )
+      expect(drafting.code).toBe('INVALID_INPUT')
+      expect(drafting.message).toBe('只有已定稿章节可以修订')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects when a draft revision already exists', () => {
+    const fixture = createCanonFixture()
+    try {
+      fixture.chapters.beginRevision(
+        fixture.chapterId,
+        { content: '第一次修复。', summary: '第一次修复摘要。' },
+        draftMeta
+      )
+      const revisionsBefore = readChapterRevisionRows(fixture.sqlite, fixture.chapterId)
+
+      const error = captureAppError(() =>
+        fixture.chapters.beginRevision(
+          fixture.chapterId,
+          { content: '第二次修复。', summary: '第二次修复摘要。' },
+          draftMeta
+        )
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('章节已有未定稿的草稿')
+      expect(readChapterRevisionRows(fixture.sqlite, fixture.chapterId)).toEqual(revisionsBefore)
+      expect(fixture.chapters.get(fixture.chapterId).chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.canonRevisionId
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects when the active summary is missing', () => {
+    const fixture = createCanonFixture()
+    try {
+      fixture.sqlite
+        .prepare<[string, string]>(
+          "UPDATE summaries SET status = 'superseded', updated_at = ? WHERE scope = 'chapter' AND target_id = ? AND level = 1 AND status = 'active'"
+        )
+        .run(nowIso(), fixture.chapterId)
+      const revisionsBefore = countTableRows(fixture.sqlite, 'chapter_revisions')
+      const summariesBefore = countTableRows(fixture.sqlite, 'summaries')
+
+      const error = captureAppError(() =>
+        fixture.chapters.beginRevision(
+          fixture.chapterId,
+          { content: '修复正文。', summary: '修复摘要。' },
+          draftMeta
+        )
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('缺少本章摘要')
+      expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(revisionsBefore)
+      expect(countTableRows(fixture.sqlite, 'summaries')).toBe(summariesBefore)
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
 describe('ChapterRepository context sources', () => {
   it('returns only active summaries and the previous canon ending', () => {
     const fixture = createDraftFixture()
@@ -1111,7 +1670,7 @@ describe('ChapterRepository.getContext', () => {
     }
   })
 
-  it('defaults to the canon revision once committed, not a newer staged draft', () => {
+  it('prefers a newer revision draft over the canon revision and reads explicit revisions', () => {
     const fixture = createMaterializedFixture()
     try {
       const chapterId = fixture.chapters.list()[0]!.id
@@ -1134,8 +1693,8 @@ describe('ChapterRepository.getContext', () => {
         )
         .run(stagedRevisionId, chapterId, 8, JSON.stringify(stagedPreview), nowIso())
 
-      // Canon wins over the newer draft; explicit ids still read either row.
-      expect(fixture.chapters.getContext(chapterId)).toEqual(canonPreview)
+      // The revision draft is current; explicit ids still read either row.
+      expect(fixture.chapters.getContext(chapterId)).toEqual(stagedPreview)
       expect(fixture.chapters.getContext(chapterId, draft.revision!.id)).toEqual(canonPreview)
       expect(fixture.chapters.getContext(chapterId, stagedRevisionId)).toEqual(stagedPreview)
     } finally {

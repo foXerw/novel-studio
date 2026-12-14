@@ -667,7 +667,7 @@ describe('ConsistencyRepository.getAnalysis', () => {
     }
   })
 
-  it('reads the canon revision of a committed chapter instead of a newer draft', () => {
+  it('prefers a newer revision draft over the canon revision and falls back to canon', () => {
     const fixture = createFixture()
     try {
       insertChapter(fixture.sqlite, 'chapter-1', 1)
@@ -683,9 +683,17 @@ describe('ConsistencyRepository.getAnalysis', () => {
         .prepare<[string]>("UPDATE chapter_revisions SET analysis_status = 'stale' WHERE id = ?")
         .run('revision-draft')
 
-      const analysis = fixture.repo.getAnalysis('chapter-1')
-      expect(analysis?.revisionId).toBe('revision-canon')
-      expect(analysis?.status).toBe('ready')
+      expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({
+        revisionId: 'revision-draft',
+        status: 'stale'
+      })
+
+      // Without a revision draft, the committed canon revision stays current.
+      fixture.sqlite.prepare<[string]>('DELETE FROM chapter_revisions WHERE id = ?').run('revision-draft')
+      expect(fixture.repo.getAnalysis('chapter-1')).toMatchObject({
+        revisionId: 'revision-canon',
+        status: 'ready'
+      })
     } finally {
       dispose(fixture)
     }
