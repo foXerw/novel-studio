@@ -3836,6 +3836,152 @@ describe('ChapterRepository revision commit', () => {
     }
   })
 
+  it('reopens an abandoned foreshadow when a later revision re-plants the same title', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const ids = candidateEntityIds(fixture)
+      const chapterId = fixture.chapters.list()[0]!.id
+      commitFirstDraft(fixture, chapterId, [
+        makeForeshadowCandidate('plant', '青铜钥匙的秘密', {
+          description: '初版描述。',
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      const [original] = readForeshadowRows(fixture.sqlite)
+
+      // First revision removes the plant, abandoning the thread.
+      const removalRevisionId = startAnalyzedRevision(fixture, chapterId, [])
+      fixture.chapters.commit(chapterId, removalRevisionId)
+      expect(readForeshadowRows(fixture.sqlite)).toMatchObject([
+        {
+          id: original!.id,
+          status: 'abandoned',
+          resolved_chapter_id: null,
+          payoff_quote: null
+        }
+      ])
+      expect(countTableRows(fixture.sqlite, 'foreshadow_links')).toBe(0)
+
+      // Second revision re-plants the same normalized title: reuse + reopen.
+      const replantRevisionId = startAnalyzedRevision(fixture, chapterId, [
+        makeForeshadowCandidate('plant', '  青铜钥匙的秘密  ', {
+          description: '重植描述。',
+          relatedEntityIds: [ids.hero, ids.key],
+          dueByChapterOrder: 2,
+          quote: '钟声的结尾',
+          confidence: 0.9
+        })
+      ])
+      const view = fixture.chapters.commit(chapterId, replantRevisionId)
+      expect(view.chapter.status).toBe('canon')
+      const foreshadows = readForeshadowRows(fixture.sqlite)
+      expect(foreshadows).toHaveLength(1)
+      expect(foreshadows[0]).toMatchObject({
+        id: original!.id,
+        status: 'open',
+        resolved_chapter_id: null,
+        payoff_quote: null,
+        description: '重植描述。',
+        due_by_chapter_id: fixture.chapters.list()[1]!.id,
+        setup_quote: '钟声的结尾'
+      })
+      expect(foreshadows[0]!.related_entity_ids_json).toBe(
+        JSON.stringify([ids.hero, ids.key])
+      )
+      const links = fixture.sqlite
+        .prepare<
+          [],
+          { foreshadow_id: string; chapter_id: string; kind: string; quote: string | null }
+        >('SELECT foreshadow_id, chapter_id, kind, quote FROM foreshadow_links ORDER BY rowid')
+        .all()
+      expect(links).toEqual([
+        {
+          foreshadow_id: original!.id,
+          chapter_id: chapterId,
+          kind: 'plant',
+          quote: '钟声的结尾'
+        }
+      ])
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(2)
+      expect(changeSets.find((row) => row.new_revision_id === replantRevisionId)).toMatchObject({
+        status: 'applied'
+      })
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('keeps a resolved foreshadow resolved when a re-plant still has a downstream payoff', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [chapterOne, chapterTwo] = fixture.chapters.list()
+      commitFirstDraft(fixture, chapterOne!.id, [
+        makeForeshadowCandidate('plant', '断裂的剑', {
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      const [original] = readForeshadowRows(fixture.sqlite)
+      commitFirstDraft(fixture, chapterTwo!.id, [
+        makeForeshadowCandidate('payoff', '断裂的剑', {
+          quote: '钟声的结尾',
+          confidence: 0.9
+        })
+      ])
+
+      const revisionId = startAnalyzedRevision(fixture, chapterOne!.id, [
+        makeForeshadowCandidate('plant', '断裂的剑', {
+          description: '重写描述。',
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      fixture.chapters.commit(chapterOne!.id, revisionId)
+
+      expect(readForeshadowRows(fixture.sqlite)).toMatchObject([
+        {
+          id: original!.id,
+          status: 'resolved',
+          resolved_chapter_id: chapterTwo!.id,
+          payoff_quote: '钟声的结尾',
+          description: '重写描述。'
+        }
+      ])
+      const links = fixture.sqlite
+        .prepare<
+          [],
+          { foreshadow_id: string; chapter_id: string; kind: string; quote: string | null }
+        >('SELECT foreshadow_id, chapter_id, kind, quote FROM foreshadow_links ORDER BY rowid')
+        .all()
+      expect(links).toHaveLength(2)
+      expect(links).toEqual(
+        expect.arrayContaining([
+          {
+            foreshadow_id: original!.id,
+            chapter_id: chapterTwo!.id,
+            kind: 'payoff',
+            quote: '钟声的结尾'
+          },
+          {
+            foreshadow_id: original!.id,
+            chapter_id: chapterOne!.id,
+            kind: 'plant',
+            quote: '雨落在城墙上'
+          }
+        ])
+      )
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(
+        readChangeSetRows(fixture.sqlite).find((row) => row.new_revision_id === revisionId)
+      ).toMatchObject({ status: 'applied' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('records a high impact when a removed plant still has a downstream payoff', () => {
     const fixture = createMaterializedFixture()
     try {
@@ -4020,6 +4166,84 @@ describe('ChapterRepository revision commit', () => {
           (row) => row.consistency_status === 'ok' && row.stale_since === null
         )
       ).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('abandons a reverted payoff when its plant was already removed from another chapter', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [chapterOne, chapterTwo] = fixture.chapters.list()
+      commitFirstDraft(fixture, chapterOne!.id, [
+        makeForeshadowCandidate('plant', '断裂的剑', {
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      const [foreshadow] = readForeshadowRows(fixture.sqlite)
+      commitFirstDraft(fixture, chapterTwo!.id, [
+        makeForeshadowCandidate('payoff', '断裂的剑', {
+          quote: '钟声的结尾',
+          confidence: 0.9
+        })
+      ])
+
+      // Chapter 1 revision removes the only plant; the resolved thread stays
+      // for impact reporting and targets chapter 2 with a high impact.
+      const chapterOneRevision = startAnalyzedRevision(fixture, chapterOne!.id, [])
+      fixture.chapters.commit(chapterOne!.id, chapterOneRevision)
+      expect(readForeshadowRows(fixture.sqlite)).toMatchObject([
+        {
+          id: foreshadow!.id,
+          status: 'resolved',
+          resolved_chapter_id: chapterTwo!.id
+        }
+      ])
+      expect(readImpactItemRows(fixture.sqlite)[0]).toMatchObject({
+        target_id: chapterTwo!.id,
+        severity: 'high',
+        status: 'pending'
+      })
+
+      // Repairing chapter 2 removes the payoff. No plant link remains anywhere,
+      // so the thread must be abandoned rather than raised as a ghost open row.
+      const chapterTwoRevision = startAnalyzedRevision(fixture, chapterTwo!.id, [])
+      const view = fixture.chapters.commit(chapterTwo!.id, chapterTwoRevision)
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: chapterTwoRevision,
+        consistencyStatus: 'ok',
+        staleSince: null
+      })
+      expect(view.chapter.verifiedLedgerVersion).toBe(fixture.projectLedgerVersion())
+      expect(readForeshadowRows(fixture.sqlite)).toMatchObject([
+        {
+          id: foreshadow!.id,
+          status: 'abandoned',
+          resolved_chapter_id: null,
+          payoff_quote: null
+        }
+      ])
+      expect(countTableRows(fixture.sqlite, 'foreshadow_links')).toBe(0)
+      expect(readImpactItemRows(fixture.sqlite)[0]).toMatchObject({
+        status: 'applied',
+        resolution_reason: '章节已重新定稿'
+      })
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      const chapterOneSet = changeSets.find(
+        (row) => row.new_revision_id === chapterOneRevision
+      )!
+      expect(chapterOneSet.status).toBe('applied')
+      expect(chapterOneSet.applied_at).not.toBeNull()
+      const chapterTwoSet = changeSets.find(
+        (row) => row.new_revision_id === chapterTwoRevision
+      )!
+      expect(chapterTwoSet.status).toBe('applied')
+
+      // The abandoned thread never enters subsequent state slices.
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      expect(consistency.stateSlice(2, null).foreshadows).toEqual([])
     } finally {
       dispose(fixture)
     }

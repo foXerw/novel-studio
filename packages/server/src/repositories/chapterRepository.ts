@@ -1383,9 +1383,10 @@ export class ChapterRepository {
   /**
    * Removes a revised chapter's previous ledger contribution before its new
    * candidates are applied: old facts are superseded, chapter events /
-   * knowledge / links are deleted, foreshadows resolved here reopen, and open
-   * plants not re-planted by the revision are abandoned (resolved ones stay
-   * resolved so impact analysis can report lost payoffs).
+   * knowledge / links are deleted, foreshadows resolved here reopen only when a
+   * plant link remains outside this chapter (otherwise they are abandoned),
+   * and open plants not re-planted by the revision are abandoned (resolved
+   * ones stay resolved so impact analysis can report lost payoffs).
    */
   private prepareRevisionLedger(
     tx: CommitTransaction,
@@ -1410,15 +1411,53 @@ export class ChapterRepository {
     tx.delete(knowledge).where(eq(knowledge.learnedInChapterId, chapterId)).run()
     tx.delete(foreshadowLinks).where(eq(foreshadowLinks.chapterId, chapterId)).run()
 
-    tx.update(foreshadows)
-      .set({
-        status: 'open',
-        resolvedChapterId: null,
-        payoffQuote: null,
-        updatedAt: now
-      })
+    // Reopening a payoff reverted by this revision must not resurrect a plant
+    // that was removed by another chapter's revision: only threads with a plant
+    // link outside this chapter reopen; orphaned threads are abandoned.
+    const resolvedRows = tx
+      .select({ id: foreshadows.id })
+      .from(foreshadows)
       .where(eq(foreshadows.resolvedChapterId, chapterId))
-      .run()
+      .all()
+    if (resolvedRows.length > 0) {
+      const resolvedIds = resolvedRows.map((row) => row.id)
+      const remainingPlantLinks = tx
+        .select({ foreshadowId: foreshadowLinks.foreshadowId })
+        .from(foreshadowLinks)
+        .where(
+          and(
+            inArray(foreshadowLinks.foreshadowId, resolvedIds),
+            eq(foreshadowLinks.kind, 'plant'),
+            ne(foreshadowLinks.chapterId, chapterId)
+          )
+        )
+        .all()
+      const plantedOutside = new Set(remainingPlantLinks.map((link) => link.foreshadowId))
+      const reopenIds = resolvedIds.filter((id) => plantedOutside.has(id))
+      const orphanIds = resolvedIds.filter((id) => !plantedOutside.has(id))
+      if (reopenIds.length > 0) {
+        tx.update(foreshadows)
+          .set({
+            status: 'open',
+            resolvedChapterId: null,
+            payoffQuote: null,
+            updatedAt: now
+          })
+          .where(inArray(foreshadows.id, reopenIds))
+          .run()
+      }
+      if (orphanIds.length > 0) {
+        tx.update(foreshadows)
+          .set({
+            status: 'abandoned',
+            resolvedChapterId: null,
+            payoffQuote: null,
+            updatedAt: now
+          })
+          .where(inArray(foreshadows.id, orphanIds))
+          .run()
+      }
+    }
 
     const plantedRows = tx
       .select({
@@ -1718,7 +1757,8 @@ export class ChapterRepository {
    * Opens one foreshadow planted by this chapter and records the plant link.
    * If this chapter already planted a thread with the same normalized title,
    * that thread is updated in place (keeping its id and status) instead of
-   * inserting a duplicate.
+   * inserting a duplicate; an abandoned thread is reopened, while a resolved
+   * thread stays resolved when a downstream payoff is still recorded.
    */
   private applyForeshadowPlant(
     tx: CommitTransaction,
@@ -1736,7 +1776,11 @@ export class ChapterRepository {
             .get()?.id ?? null)
     const normalizedTitle = normalizeForeshadowTitle(foreshadow.title)
     const existing = tx
-      .select({ id: foreshadows.id, title: foreshadows.title })
+      .select({
+        id: foreshadows.id,
+        title: foreshadows.title,
+        status: foreshadows.status
+      })
       .from(foreshadows)
       .where(eq(foreshadows.plantedChapterId, chapter.id))
       .orderBy(sql`foreshadows.rowid asc`)
@@ -1745,6 +1789,9 @@ export class ChapterRepository {
     if (existing !== undefined) {
       tx.update(foreshadows)
         .set({
+          ...(existing.status === 'abandoned'
+            ? { status: 'open' as const, resolvedChapterId: null, payoffQuote: null }
+            : {}),
           description: foreshadow.description,
           relatedEntityIdsJson: foreshadow.relatedEntityIds,
           dueByChapterId,
