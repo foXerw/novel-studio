@@ -11,7 +11,13 @@ import {
   nowIso,
   type BlueprintDraft,
   type ChapterTime,
+  type ChapterView,
+  type ExtractedEvent,
+  type ExtractedFact,
+  type ExtractedForeshadow,
+  type ExtractedKnowledge,
   type ExtractionCandidate,
+  type FactPredicate,
   type L0Issue,
   type StoryContract
 } from '@novel-studio/core'
@@ -22,6 +28,7 @@ import { ChapterContextService } from '../services/chapterContext'
 import { BlueprintRepository } from './blueprintRepository'
 import { ChapterRepository } from './chapterRepository'
 import { ConsistencyRepository } from './consistencyRepository'
+import { insertChangeSetInTx } from './impactRepository'
 
 const storyContract: StoryContract = {
   genre: '奇幻',
@@ -128,6 +135,8 @@ interface ChapterFixture {
   chapters: ChapterRepository
   blueprint: BlueprintRepository
   projectId: string
+  /** Current `project.ledger_version`. */
+  projectLedgerVersion(): number
 }
 
 /**
@@ -159,7 +168,20 @@ function createChapterFixture(
     blueprint.approve()
   }
 
-  return { dir, sqlite, chapters: new ChapterRepository(sqlite), blueprint, projectId }
+  return {
+    dir,
+    sqlite,
+    chapters: new ChapterRepository(sqlite),
+    blueprint,
+    projectId,
+    projectLedgerVersion(): number {
+      return (
+        sqlite
+          .prepare<[], { ledger_version: number }>('SELECT ledger_version FROM project')
+          .get()?.ledger_version ?? 0
+      )
+    }
+  }
 }
 
 function dispose(fixture: ChapterFixture): void {
@@ -582,6 +604,320 @@ function readChapterSummaryRows(sqlite: SqliteDatabase, chapterId: string): RawS
        FROM summaries WHERE scope = 'chapter' AND target_id = ? AND level = 1 ORDER BY rowid`
     )
     .all(chapterId)
+}
+
+const REVISION_TEST_CONTENT = '雨落在城墙上，钟声的结尾。'
+
+function makeFactCandidate(
+  subjectId: string,
+  predicate: FactPredicate,
+  overrides: Partial<Omit<ExtractedFact, 'subjectId' | 'predicate'>> = {}
+): ExtractionCandidate {
+  return {
+    kind: 'fact',
+    data: {
+      subjectId,
+      predicate,
+      objectId: null,
+      value: null,
+      validFromTick: null,
+      validToTick: null,
+      timePrecision: 'unknown',
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '雨落在城墙上',
+      confidence: 0.92,
+      ...overrides
+    }
+  }
+}
+
+function makeEventCandidate(overrides: Partial<ExtractedEvent> = {}): ExtractionCandidate {
+  return {
+    kind: 'event',
+    data: {
+      title: '事件',
+      description: '事件描述。',
+      participantIds: [],
+      locationId: null,
+      storyTick: 10,
+      narrativeMode: 'reality',
+      truthStatus: 'true',
+      quote: '雨落在城墙上',
+      confidence: 0.9,
+      ...overrides
+    }
+  }
+}
+
+function makeKnowledgeCandidate(
+  characterId: string,
+  overrides: Partial<Omit<ExtractedKnowledge, 'characterId'>> = {}
+): ExtractionCandidate {
+  return {
+    kind: 'knowledge',
+    data: {
+      characterId,
+      targetType: 'entity',
+      targetId: null,
+      propositionText: null,
+      learnedAtTick: 10,
+      status: 'knows',
+      quote: '钟声的结尾',
+      confidence: 0.85,
+      ...overrides
+    }
+  }
+}
+
+function makeForeshadowCandidate(
+  action: ExtractedForeshadow['action'],
+  title: string,
+  overrides: Partial<Omit<ExtractedForeshadow, 'action' | 'title'>> = {}
+): ExtractionCandidate {
+  return {
+    kind: 'foreshadow',
+    data: {
+      action,
+      title,
+      description: '伏笔描述。',
+      relatedEntityIds: [],
+      dueByChapterOrder: null,
+      quote: '钟声的结尾',
+      confidence: 0.9,
+      ...overrides
+    }
+  }
+}
+
+function commitFirstDraft(
+  fixture: ChapterFixture,
+  chapterId: string,
+  candidates: readonly ExtractionCandidate[] = [],
+  chapterTime: ChapterTime = DEFAULT_CHAPTER_TIME
+): { revisionId: string; view: ChapterView } {
+  const draft = fixture.chapters.createDraft(
+    chapterId,
+    { content: REVISION_TEST_CONTENT, summary: '提交摘要。' },
+    draftMeta
+  )
+  const revisionId = draft.revision!.id
+  makeAnalysisReady(fixture.sqlite, chapterId, revisionId, { candidates, chapterTime })
+  const view = fixture.chapters.commit(chapterId, revisionId)
+  return { revisionId, view }
+}
+
+function startAnalyzedRevision(
+  fixture: ChapterFixture,
+  chapterId: string,
+  candidates: readonly ExtractionCandidate[] = [],
+  chapterTime: ChapterTime = DEFAULT_CHAPTER_TIME
+): string {
+  const started = fixture.chapters.startRevision(chapterId)
+  const revisionId = started.revision!.id
+  makeAnalysisReady(fixture.sqlite, chapterId, revisionId, { candidates, chapterTime })
+  return revisionId
+}
+
+interface DependencyFixture extends ChapterFixture {
+  chapterOneId: string
+  chapterTwoId: string
+  chapterThreeId: string
+  chapterOneCanonRevisionId: string
+  chapterTwoCanonRevisionId: string
+  hasAbilityFactId: string
+  usesAbilityFactId: string
+}
+
+/**
+ * Materialized fixture where chapter 1 has an active `has_ability` fact and
+ * chapter 2 has a dependent active `uses_ability` fact (plus the rule edge).
+ */
+function createDependencyFixture(abilityValue = '灵视'): DependencyFixture {
+  const fixture = createMaterializedFixture()
+  const [first, second, third] = fixture.chapters.list()
+  const hero = entityIdByName(fixture.sqlite, '林昼')
+  const firstCommit = commitFirstDraft(fixture, first!.id, [
+    makeFactCandidate(hero, 'has_ability', { value: abilityValue })
+  ])
+  const secondCommit = commitFirstDraft(fixture, second!.id, [
+    makeFactCandidate(hero, 'uses_ability', { value: abilityValue })
+  ])
+  const hasAbilityFactId = fixture.sqlite
+    .prepare<[string], { id: string }>(
+      `SELECT id FROM facts
+       WHERE asserted_in_chapter_id = ? AND predicate = 'has_ability' AND status = 'active'`
+    )
+    .get(first!.id)?.id
+  const usesAbilityFactId = fixture.sqlite
+    .prepare<[string], { id: string }>(
+      `SELECT id FROM facts
+       WHERE asserted_in_chapter_id = ? AND predicate = 'uses_ability' AND status = 'active'`
+    )
+    .get(second!.id)?.id
+  if (hasAbilityFactId === undefined || usesAbilityFactId === undefined) {
+    throw new Error('测试依赖夹具缺少事实')
+  }
+  return {
+    ...fixture,
+    chapterOneId: first!.id,
+    chapterTwoId: second!.id,
+    chapterThreeId: third!.id,
+    chapterOneCanonRevisionId: firstCommit.revisionId,
+    chapterTwoCanonRevisionId: secondCommit.revisionId,
+    hasAbilityFactId,
+    usesAbilityFactId
+  }
+}
+
+interface RawFactRow {
+  id: string
+  subject_id: string | null
+  predicate: string
+  object_id: string | null
+  value_json: string | null
+  valid_from_tick: number | null
+  valid_to_tick: number | null
+  time_precision: string
+  revealed_in_chapter_id: string | null
+  revealed_in_order: number | null
+  asserted_in_chapter_id: string | null
+  source_revision_id: string | null
+  source_quote: string | null
+  narrative_mode: string
+  truth_status: string
+  confidence: number
+  status: string
+  superseded_by_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+function readFactRows(sqlite: SqliteDatabase): RawFactRow[] {
+  return sqlite.prepare<[], RawFactRow>('SELECT * FROM facts ORDER BY rowid').all()
+}
+
+interface RawForeshadowRow {
+  id: string
+  title: string
+  description: string | null
+  planted_chapter_id: string | null
+  due_by_chapter_id: string | null
+  resolved_chapter_id: string | null
+  status: string
+  importance: string
+  related_entity_ids_json: string | null
+  setup_quote: string | null
+  payoff_quote: string | null
+  updated_at: string
+}
+
+function readForeshadowRows(sqlite: SqliteDatabase): RawForeshadowRow[] {
+  return sqlite.prepare<[], RawForeshadowRow>('SELECT * FROM foreshadows ORDER BY rowid').all()
+}
+
+interface RawDependencyRow {
+  id: string
+  from_fact_id: string
+  to_fact_id: string
+  relation: string
+  confidence: number
+  source: string
+  status: string
+  created_at: string
+}
+
+function readDependencyRows(sqlite: SqliteDatabase): RawDependencyRow[] {
+  return sqlite
+    .prepare<[], RawDependencyRow>('SELECT * FROM fact_dependencies ORDER BY rowid')
+    .all()
+}
+
+interface RawChangeSetRow {
+  id: string
+  scope: string
+  target_id: string
+  base_revision_id: string | null
+  new_revision_id: string | null
+  status: string
+  summary: string | null
+  created_at: string
+  applied_at: string | null
+}
+
+function readChangeSetRows(sqlite: SqliteDatabase): RawChangeSetRow[] {
+  return sqlite.prepare<[], RawChangeSetRow>('SELECT * FROM change_sets ORDER BY rowid').all()
+}
+
+interface RawImpactItemRow {
+  id: string
+  change_set_id: string
+  target_type: string
+  target_id: string
+  severity: string
+  reason: string
+  suggested_fix: string | null
+  auto_fixable: number
+  status: string
+  resolution_reason: string | null
+  resolved_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+function readImpactItemRows(sqlite: SqliteDatabase): RawImpactItemRow[] {
+  return sqlite.prepare<[], RawImpactItemRow>('SELECT * FROM impact_items ORDER BY rowid').all()
+}
+
+interface RawImpactEvidenceRow {
+  impact_item_id: string
+  evidence_type: string
+  evidence_id: string | null
+  quote: string | null
+}
+
+function readImpactEvidenceRows(sqlite: SqliteDatabase): RawImpactEvidenceRow[] {
+  return sqlite
+    .prepare<[], RawImpactEvidenceRow>(
+      'SELECT impact_item_id, evidence_type, evidence_id, quote FROM impact_evidence ORDER BY rowid'
+    )
+    .all()
+}
+
+interface RawChapterConsistencyRow {
+  id: string
+  status: string
+  canon_revision_id: string | null
+  consistency_status: string
+  stale_since: string | null
+  verified_ledger_version: number | null
+  updated_at: string
+}
+
+function readChapterConsistencyRows(sqlite: SqliteDatabase): RawChapterConsistencyRow[] {
+  return sqlite
+    .prepare<[], RawChapterConsistencyRow>(
+      `SELECT id, status, canon_revision_id, consistency_status, stale_since,
+              verified_ledger_version, updated_at
+       FROM chapters ORDER BY "order"`
+    )
+    .all()
+}
+
+interface RawCandidateRow {
+  id: string
+  revision_id: string
+  kind: string
+  status: string
+  resolved_at: string | null
+}
+
+function readCandidateRows(sqlite: SqliteDatabase): RawCandidateRow[] {
+  return sqlite
+    .prepare<[], RawCandidateRow>(
+      'SELECT id, revision_id, kind, status, resolved_at FROM fact_candidates ORDER BY rowid'
+    )
+    .all()
 }
 
 describe('ChapterRepository.materializeFromPlan', () => {
@@ -3131,6 +3467,882 @@ describe('ChapterRepository.commit candidate application', () => {
       expect(
         fixture.sqlite.prepare<[], { status: string }>('SELECT status FROM fact_candidates').get()
       ).toEqual({ status: 'pending' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository revision commit', () => {
+  it('replaces superseded facts, records a ready change set, and marks downstream dependents stale', () => {
+    const fixture = createDependencyFixture()
+    try {
+      const beforeLedger = fixture.projectLedgerVersion()
+      const revisionId = startAnalyzedRevision(fixture, fixture.chapterOneId, [])
+      const view = fixture.chapters.commit(fixture.chapterOneId, revisionId)
+
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revisionId,
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger + 1)
+
+      const facts = readFactRows(fixture.sqlite)
+      const oldFact = facts.find((row) => row.id === fixture.hasAbilityFactId)!
+      expect(oldFact.status).toBe('superseded')
+      expect(oldFact.superseded_by_id).toBeNull()
+      expect(facts.find((row) => row.id === fixture.usesAbilityFactId)?.status).toBe('active')
+      expect(readDependencyRows(fixture.sqlite)).toEqual([])
+
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(1)
+      const changeSet = changeSets[0]!
+      expect(changeSet).toMatchObject({
+        scope: 'chapter',
+        target_id: fixture.chapterOneId,
+        base_revision_id: fixture.chapterOneCanonRevisionId,
+        new_revision_id: revisionId,
+        status: 'ready',
+        applied_at: null,
+        summary: '第1章修订：移除 1 条、变更 0 条、新增 0 条事实，影响 1 个下游章节'
+      })
+
+      const items = readImpactItemRows(fixture.sqlite)
+      expect(items).toHaveLength(1)
+      const item = items[0]!
+      expect(item).toMatchObject({
+        change_set_id: changeSet.id,
+        target_type: 'chapter',
+        target_id: fixture.chapterTwoId,
+        severity: 'blocker',
+        status: 'pending',
+        auto_fixable: 1,
+        resolution_reason: null,
+        resolved_at: null
+      })
+      expect(item.reason).toContain(
+        '第1章《第一章 雨夜》的修订使事实「林昼 拥有能力：灵视」不再成立'
+      )
+      expect(item.reason).toContain('第2章《第二章 无光之城》仍依赖它（林昼 使用能力：灵视）')
+      expect(item.suggested_fix ?? '').toContain('修订第2章《第二章 无光之城》')
+
+      const evidence = readImpactEvidenceRows(fixture.sqlite)
+      expect(evidence).toHaveLength(3)
+      expect(evidence).toEqual(
+        expect.arrayContaining([
+          {
+            impact_item_id: item.id,
+            evidence_type: 'fact',
+            evidence_id: fixture.hasAbilityFactId,
+            quote: '雨落在城墙上'
+          },
+          {
+            impact_item_id: item.id,
+            evidence_type: 'fact',
+            evidence_id: fixture.usesAbilityFactId,
+            quote: '雨落在城墙上'
+          },
+          {
+            impact_item_id: item.id,
+            evidence_type: 'chapter',
+            evidence_id: fixture.chapterTwoId,
+            quote: null
+          }
+        ])
+      )
+
+      const chapters = readChapterConsistencyRows(fixture.sqlite)
+      expect(chapters.find((row) => row.id === fixture.chapterOneId)).toMatchObject({
+        status: 'canon',
+        canon_revision_id: revisionId,
+        consistency_status: 'ok',
+        stale_since: null,
+        verified_ledger_version: beforeLedger + 1
+      })
+      const chapterTwo = chapters.find((row) => row.id === fixture.chapterTwoId)!
+      expect(chapterTwo.consistency_status).toBe('stale')
+      expect(chapterTwo.stale_since).not.toBeNull()
+      expect(chapters.find((row) => row.id === fixture.chapterThreeId)).toMatchObject({
+        consistency_status: 'ok',
+        stale_since: null
+      })
+
+      const revisions = readChapterRevisionRows(fixture.sqlite, fixture.chapterOneId)
+      expect(
+        revisions.find((row) => row.id === fixture.chapterOneCanonRevisionId)?.status
+      ).toBe('superseded')
+      expect(revisions.find((row) => row.id === revisionId)?.status).toBe('canon')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('supersedes unchanged facts with a superseded_by_id link, writes an applied empty change set, and replaces events/knowledge', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const ids = candidateEntityIds(fixture)
+      const chapterId = fixture.chapters.list()[0]!.id
+      const firstCommit = commitFirstDraft(fixture, chapterId, [
+        makeFactCandidate(ids.hero, 'has_ability', { value: '灵视' }),
+        makeEventCandidate({ title: '旧事件', quote: '雨落在城墙上' }),
+        makeKnowledgeCandidate(ids.hero, { targetId: ids.city, quote: '钟声的结尾' })
+      ])
+      const [oldFact] = readFactRows(fixture.sqlite)
+      const oldEventId = fixture.sqlite
+        .prepare<[], { id: string }>('SELECT id FROM events')
+        .get()!.id
+      const oldKnowledgeId = fixture.sqlite
+        .prepare<[], { id: string }>('SELECT id FROM knowledge')
+        .get()!.id
+
+      const beforeLedger = fixture.projectLedgerVersion()
+      const revisionId = startAnalyzedRevision(fixture, chapterId, [
+        makeFactCandidate(ids.hero, 'has_ability', { value: '灵视' }),
+        makeEventCandidate({ title: '新事件', quote: '钟声的结尾' }),
+        makeKnowledgeCandidate(ids.hero, {
+          targetId: ids.key,
+          propositionText: '新的认知。',
+          quote: '雨落在城墙上'
+        })
+      ])
+      const view = fixture.chapters.commit(chapterId, revisionId)
+
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revisionId,
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+
+      const facts = readFactRows(fixture.sqlite)
+      expect(facts).toHaveLength(2)
+      const superseded = facts.find((row) => row.id === oldFact!.id)!
+      const active = facts.find((row) => row.status === 'active')!
+      expect(superseded.status).toBe('superseded')
+      expect(superseded.superseded_by_id).toBe(active.id)
+      expect(active.id).not.toBe(oldFact!.id)
+      expect(active.asserted_in_chapter_id).toBe(chapterId)
+      expect(active.source_revision_id).toBe(revisionId)
+
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(1)
+      expect(changeSets[0]).toMatchObject({
+        scope: 'chapter',
+        target_id: chapterId,
+        base_revision_id: firstCommit.revisionId,
+        new_revision_id: revisionId,
+        status: 'applied',
+        summary: '第1章修订：移除 0 条、变更 0 条、新增 0 条事实，未影响下游章节'
+      })
+      expect(changeSets[0]!.applied_at).not.toBeNull()
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(readImpactEvidenceRows(fixture.sqlite)).toEqual([])
+
+      const events = fixture.sqlite
+        .prepare<[], { id: string; title: string }>('SELECT id, title FROM events')
+        .all()
+      expect(events).toHaveLength(1)
+      expect(events[0]!.id).not.toBe(oldEventId)
+      expect(events[0]!.title).toBe('新事件')
+
+      const knowledge = fixture.sqlite
+        .prepare<[], { id: string; proposition_text: string | null }>(
+          'SELECT id, proposition_text FROM knowledge'
+        )
+        .all()
+      expect(knowledge).toHaveLength(1)
+      expect(knowledge[0]!.id).not.toBe(oldKnowledgeId)
+      expect(knowledge[0]!.proposition_text).toBe('新的认知。')
+
+      const chapters = readChapterConsistencyRows(fixture.sqlite)
+      expect(
+        chapters.every(
+          (row) => row.consistency_status === 'ok' && row.stale_since === null
+        )
+      ).toBe(true)
+      expect(readDependencyRows(fixture.sqlite)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('produces an impact when a revised fact value changes', () => {
+    const fixture = createDependencyFixture('灵视')
+    try {
+      const hero = entityIdByName(fixture.sqlite, '林昼')
+      const beforeLedger = fixture.projectLedgerVersion()
+      const revisionId = startAnalyzedRevision(fixture, fixture.chapterOneId, [
+        makeFactCandidate(hero, 'has_ability', { value: '预知' })
+      ])
+      const view = fixture.chapters.commit(fixture.chapterOneId, revisionId)
+
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revisionId,
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+
+      const facts = readFactRows(fixture.sqlite)
+      const oldFact = facts.find((row) => row.id === fixture.hasAbilityFactId)!
+      const newFact = facts.find(
+        (row) =>
+          row.status === 'active' && row.asserted_in_chapter_id === fixture.chapterOneId
+      )!
+      expect(oldFact.status).toBe('superseded')
+      expect(oldFact.superseded_by_id).toBeNull()
+      expect(newFact.id).not.toBe(oldFact.id)
+      expect(newFact.value_json).toBe(JSON.stringify('预知'))
+
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(1)
+      expect(changeSets[0]).toMatchObject({
+        status: 'ready',
+        summary: '第1章修订：移除 1 条、变更 0 条、新增 1 条事实，影响 1 个下游章节'
+      })
+      const items = readImpactItemRows(fixture.sqlite)
+      expect(items).toHaveLength(1)
+      expect(items[0]).toMatchObject({
+        target_id: fixture.chapterTwoId,
+        severity: 'blocker',
+        status: 'pending'
+      })
+      expect(items[0]!.reason).toContain('林昼 拥有能力：灵视')
+      expect(readDependencyRows(fixture.sqlite)).toEqual([])
+      expect(
+        readChapterConsistencyRows(fixture.sqlite).find(
+          (row) => row.id === fixture.chapterTwoId
+        )
+      ).toMatchObject({ consistency_status: 'stale' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('reuses a re-planted foreshadow thread instead of inserting a duplicate', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const ids = candidateEntityIds(fixture)
+      const chapterId = fixture.chapters.list()[0]!.id
+      const thirdChapterId = fixture.chapters.list()[2]!.id
+      commitFirstDraft(fixture, chapterId, [
+        makeForeshadowCandidate('plant', '青铜钥匙的秘密', {
+          description: '旧描述。',
+          relatedEntityIds: [ids.hero],
+          dueByChapterOrder: 2,
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      const [original] = readForeshadowRows(fixture.sqlite)
+
+      const beforeLedger = fixture.projectLedgerVersion()
+      const revisionId = startAnalyzedRevision(fixture, chapterId, [
+        makeForeshadowCandidate('plant', '  青铜钥匙的秘密  ', {
+          description: '新描述。',
+          relatedEntityIds: [ids.hero, ids.key],
+          dueByChapterOrder: 3,
+          quote: '钟声的结尾',
+          confidence: 0.9
+        })
+      ])
+      const view = fixture.chapters.commit(chapterId, revisionId)
+
+      expect(view.chapter).toMatchObject({
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+      const foreshadows = readForeshadowRows(fixture.sqlite)
+      expect(foreshadows).toHaveLength(1)
+      expect(foreshadows[0]).toMatchObject({
+        id: original!.id,
+        title: '青铜钥匙的秘密',
+        description: '新描述。',
+        due_by_chapter_id: thirdChapterId,
+        status: 'open',
+        resolved_chapter_id: null,
+        setup_quote: '钟声的结尾',
+        payoff_quote: null
+      })
+      expect(foreshadows[0]!.related_entity_ids_json).toBe(
+        JSON.stringify([ids.hero, ids.key])
+      )
+      const links = fixture.sqlite
+        .prepare<
+          [],
+          { foreshadow_id: string; chapter_id: string; kind: string; quote: string | null }
+        >('SELECT foreshadow_id, chapter_id, kind, quote FROM foreshadow_links ORDER BY rowid')
+        .all()
+      expect(links).toEqual([
+        {
+          foreshadow_id: original!.id,
+          chapter_id: chapterId,
+          kind: 'plant',
+          quote: '钟声的结尾'
+        }
+      ])
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(1)
+      expect(changeSets[0]).toMatchObject({
+        status: 'applied',
+        summary: '第1章修订：移除 0 条、变更 0 条、新增 0 条事实，未影响下游章节'
+      })
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(
+        readChapterConsistencyRows(fixture.sqlite).every(
+          (row) => row.consistency_status === 'ok' && row.stale_since === null
+        )
+      ).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('abandons an open plant removed by a revision and deletes its plant link', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapterId = fixture.chapters.list()[0]!.id
+      commitFirstDraft(fixture, chapterId, [
+        makeForeshadowCandidate('plant', '旧伏笔', {
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      const [planted] = readForeshadowRows(fixture.sqlite)
+      expect(planted).toMatchObject({ status: 'open', payoff_quote: null })
+
+      const revisionId = startAnalyzedRevision(fixture, chapterId, [])
+      fixture.chapters.commit(chapterId, revisionId)
+
+      expect(readForeshadowRows(fixture.sqlite)).toMatchObject([
+        {
+          id: planted!.id,
+          status: 'abandoned',
+          resolved_chapter_id: null,
+          payoff_quote: null
+        }
+      ])
+      expect(countTableRows(fixture.sqlite, 'foreshadow_links')).toBe(0)
+      expect(readChangeSetRows(fixture.sqlite)[0]).toMatchObject({ status: 'applied' })
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('records a high impact when a removed plant still has a downstream payoff', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [chapterOne, chapterTwo] = fixture.chapters.list()
+      commitFirstDraft(fixture, chapterOne!.id, [
+        makeForeshadowCandidate('plant', '断裂的剑', {
+          description: '旧伏笔。',
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      const [foreshadow] = readForeshadowRows(fixture.sqlite)
+      commitFirstDraft(fixture, chapterTwo!.id, [
+        makeForeshadowCandidate('payoff', '断裂的剑', {
+          description: '回收。',
+          quote: '钟声的结尾',
+          confidence: 0.9
+        })
+      ])
+      expect(readForeshadowRows(fixture.sqlite)[0]).toMatchObject({
+        status: 'resolved',
+        resolved_chapter_id: chapterTwo!.id,
+        payoff_quote: '钟声的结尾'
+      })
+
+      const beforeLedger = fixture.projectLedgerVersion()
+      const revisionId = startAnalyzedRevision(fixture, chapterOne!.id, [])
+      const view = fixture.chapters.commit(chapterOne!.id, revisionId)
+
+      expect(view.chapter).toMatchObject({
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+      expect(readForeshadowRows(fixture.sqlite)).toMatchObject([
+        {
+          id: foreshadow!.id,
+          status: 'resolved',
+          resolved_chapter_id: chapterTwo!.id,
+          payoff_quote: '钟声的结尾'
+        }
+      ])
+      const links = fixture.sqlite
+        .prepare<
+          [],
+          { foreshadow_id: string; chapter_id: string; kind: string; quote: string | null }
+        >('SELECT foreshadow_id, chapter_id, kind, quote FROM foreshadow_links ORDER BY rowid')
+        .all()
+      expect(links).toEqual([
+        {
+          foreshadow_id: foreshadow!.id,
+          chapter_id: chapterTwo!.id,
+          kind: 'payoff',
+          quote: '钟声的结尾'
+        }
+      ])
+
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(1)
+      expect(changeSets[0]).toMatchObject({
+        status: 'ready',
+        summary: '第1章修订：移除 0 条、变更 0 条、新增 0 条事实，影响 1 个下游章节'
+      })
+      const items = readImpactItemRows(fixture.sqlite)
+      expect(items).toHaveLength(1)
+      expect(items[0]).toMatchObject({
+        change_set_id: changeSets[0]!.id,
+        target_type: 'chapter',
+        target_id: chapterTwo!.id,
+        severity: 'high',
+        status: 'pending',
+        auto_fixable: 1
+      })
+      expect(items[0]!.reason).toContain(
+        '第1章《第一章 雨夜》的修订移除了伏笔「断裂的剑」的埋设'
+      )
+      expect(items[0]!.reason).toContain('第2章《第二章 无光之城》的伏笔回收仍依赖它')
+      const evidence = readImpactEvidenceRows(fixture.sqlite)
+      expect(evidence).toHaveLength(3)
+      expect(evidence).toEqual(
+        expect.arrayContaining([
+          {
+            impact_item_id: items[0]!.id,
+            evidence_type: 'chapter',
+            evidence_id: chapterTwo!.id,
+            quote: null
+          },
+          {
+            impact_item_id: items[0]!.id,
+            evidence_type: 'quote',
+            evidence_id: null,
+            quote: '钟声的结尾'
+          },
+          {
+            impact_item_id: items[0]!.id,
+            evidence_type: 'chapter',
+            evidence_id: chapterOne!.id,
+            quote: null
+          }
+        ])
+      )
+      const chapters = readChapterConsistencyRows(fixture.sqlite)
+      expect(chapters.find((row) => row.id === chapterTwo!.id)).toMatchObject({
+        consistency_status: 'stale'
+      })
+      expect(chapters.find((row) => row.id === chapterOne!.id)).toMatchObject({
+        consistency_status: 'ok',
+        stale_since: null
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('reverts a payoff resolved in the revised chapter when it is no longer paid off', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [chapterOne, chapterTwo] = fixture.chapters.list()
+      commitFirstDraft(fixture, chapterOne!.id, [
+        makeForeshadowCandidate('plant', '断裂的剑', {
+          quote: '雨落在城墙上',
+          confidence: 0.9
+        })
+      ])
+      const [foreshadow] = readForeshadowRows(fixture.sqlite)
+      commitFirstDraft(fixture, chapterTwo!.id, [
+        makeForeshadowCandidate('payoff', '断裂的剑', {
+          quote: '钟声的结尾',
+          confidence: 0.9
+        })
+      ])
+      expect(readForeshadowRows(fixture.sqlite)[0]).toMatchObject({
+        status: 'resolved',
+        resolved_chapter_id: chapterTwo!.id
+      })
+
+      const beforeLedger = fixture.projectLedgerVersion()
+      const revisionId = startAnalyzedRevision(fixture, chapterTwo!.id, [])
+      const view = fixture.chapters.commit(chapterTwo!.id, revisionId)
+
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: revisionId,
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+      expect(readForeshadowRows(fixture.sqlite)).toMatchObject([
+        {
+          id: foreshadow!.id,
+          status: 'open',
+          resolved_chapter_id: null,
+          payoff_quote: null
+        }
+      ])
+      const links = fixture.sqlite
+        .prepare<
+          [],
+          { foreshadow_id: string; chapter_id: string; kind: string; quote: string | null }
+        >('SELECT foreshadow_id, chapter_id, kind, quote FROM foreshadow_links ORDER BY rowid')
+        .all()
+      expect(links).toEqual([
+        {
+          foreshadow_id: foreshadow!.id,
+          chapter_id: chapterOne!.id,
+          kind: 'plant',
+          quote: '雨落在城墙上'
+        }
+      ])
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(1)
+      expect(changeSets[0]).toMatchObject({
+        scope: 'chapter',
+        target_id: chapterTwo!.id,
+        status: 'applied',
+        summary: '第2章修订：移除 0 条、变更 0 条、新增 0 条事实，未影响下游章节'
+      })
+      expect(changeSets[0]!.applied_at).not.toBeNull()
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(
+        readChapterConsistencyRows(fixture.sqlite).every(
+          (row) => row.consistency_status === 'ok' && row.stale_since === null
+        )
+      ).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('marks pending impacts targeting a recommitted chapter applied and clears its stale mark', () => {
+    const fixture = createDependencyFixture()
+    try {
+      const firstRevisionId = startAnalyzedRevision(fixture, fixture.chapterOneId, [])
+      fixture.chapters.commit(fixture.chapterOneId, firstRevisionId)
+      const [firstChangeSet] = readChangeSetRows(fixture.sqlite)
+      const [firstItem] = readImpactItemRows(fixture.sqlite)
+      expect(firstChangeSet).toMatchObject({ status: 'ready' })
+      expect(firstItem).toMatchObject({
+        target_id: fixture.chapterTwoId,
+        status: 'pending'
+      })
+
+      const beforeSecondLedger = fixture.projectLedgerVersion()
+      const secondRevisionId = startAnalyzedRevision(fixture, fixture.chapterTwoId, [])
+      const view = fixture.chapters.commit(fixture.chapterTwoId, secondRevisionId)
+
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: secondRevisionId,
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeSecondLedger + 1
+      })
+      expect(fixture.projectLedgerVersion()).toBe(beforeSecondLedger + 1)
+
+      const items = readImpactItemRows(fixture.sqlite)
+      expect(items).toHaveLength(1)
+      expect(items[0]).toMatchObject({
+        id: firstItem!.id,
+        status: 'applied',
+        resolution_reason: '章节已重新定稿'
+      })
+      expect(items[0]!.resolved_at).not.toBeNull()
+      expect(readImpactEvidenceRows(fixture.sqlite)).toHaveLength(3)
+
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(2)
+      const updatedFirst = changeSets.find((row) => row.id === firstChangeSet!.id)!
+      expect(updatedFirst.status).toBe('applied')
+      expect(updatedFirst.applied_at).not.toBeNull()
+      const secondChangeSet = changeSets.find((row) => row.id !== firstChangeSet!.id)!
+      expect(secondChangeSet).toMatchObject({
+        scope: 'chapter',
+        target_id: fixture.chapterTwoId,
+        base_revision_id: fixture.chapterTwoCanonRevisionId,
+        new_revision_id: secondRevisionId,
+        status: 'applied',
+        summary: '第2章修订：移除 1 条、变更 0 条、新增 0 条事实，未影响下游章节'
+      })
+      expect(secondChangeSet.applied_at).not.toBeNull()
+
+      const chapters = readChapterConsistencyRows(fixture.sqlite)
+      expect(chapters.find((row) => row.id === fixture.chapterTwoId)).toMatchObject({
+        status: 'canon',
+        canon_revision_id: secondRevisionId,
+        consistency_status: 'ok',
+        stale_since: null,
+        verified_ledger_version: beforeSecondLedger + 1
+      })
+      expect(chapters.find((row) => row.id === fixture.chapterOneId)).toMatchObject({
+        consistency_status: 'ok',
+        stale_since: null
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rebuilds rule dependencies on a first commit without creating a change set', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const ids = candidateEntityIds(fixture)
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates: [
+          makeFactCandidate(ids.hero, 'has_ability', { value: '灵视' }),
+          makeFactCandidate(ids.hero, 'uses_ability', {
+            value: '灵视',
+            quote: '钟声的结尾'
+          })
+        ]
+      })
+      const beforeLedger = fixture.projectLedgerVersion()
+      const view = fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: fixture.revisionId,
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger + 1)
+      expect(readChangeSetRows(fixture.sqlite)).toEqual([])
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(readImpactEvidenceRows(fixture.sqlite)).toEqual([])
+
+      const facts = readFactRows(fixture.sqlite)
+      const hasAbility = facts.find((row) => row.predicate === 'has_ability')!
+      const usesAbility = facts.find((row) => row.predicate === 'uses_ability')!
+      expect(hasAbility.status).toBe('active')
+      expect(usesAbility.status).toBe('active')
+      expect(readDependencyRows(fixture.sqlite)).toEqual([
+        expect.objectContaining({
+          from_fact_id: usesAbility.id,
+          to_fact_id: hasAbility.id,
+          relation: 'requires',
+          confidence: 1,
+          source: 'rule',
+          status: 'active'
+        })
+      ])
+      expect(
+        readChapterConsistencyRows(fixture.sqlite).every(
+          (row) => row.consistency_status === 'ok' && row.stale_since === null
+        )
+      ).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rolls back all new tables, dependencies, stale marks, and ledger version on a late failure', () => {
+    const fixture = createDependencyFixture()
+    try {
+      const hero = entityIdByName(fixture.sqlite, '林昼')
+      const revisionId = startAnalyzedRevision(fixture, fixture.chapterOneId, [
+        makeFactCandidate(hero, 'has_ability', { value: '预知' })
+      ])
+      fixture.sqlite.exec(
+        "CREATE TRIGGER fail_commit_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END"
+      )
+      const beforeFacts = readFactRows(fixture.sqlite)
+      const beforeDeps = readDependencyRows(fixture.sqlite)
+      const beforeChapters = readChapterConsistencyRows(fixture.sqlite)
+      const beforeLedger = fixture.projectLedgerVersion()
+      const beforeCandidates = readCandidateRows(fixture.sqlite)
+      const beforeRevisions = readChapterRevisionRows(fixture.sqlite, fixture.chapterOneId)
+      const beforeSummaries = readChapterSummaryRows(fixture.sqlite, fixture.chapterOneId)
+
+      expect(() => fixture.chapters.commit(fixture.chapterOneId, revisionId)).toThrow(
+        /injected commit failure/
+      )
+
+      expect(readFactRows(fixture.sqlite)).toEqual(beforeFacts)
+      expect(readDependencyRows(fixture.sqlite)).toEqual(beforeDeps)
+      expect(readChapterConsistencyRows(fixture.sqlite)).toEqual(beforeChapters)
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger)
+      expect(readChangeSetRows(fixture.sqlite)).toEqual([])
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(readImpactEvidenceRows(fixture.sqlite)).toEqual([])
+      expect(readCandidateRows(fixture.sqlite)).toEqual(beforeCandidates)
+      expect(readChapterRevisionRows(fixture.sqlite, fixture.chapterOneId)).toEqual(
+        beforeRevisions
+      )
+      expect(readChapterSummaryRows(fixture.sqlite, fixture.chapterOneId)).toEqual(
+        beforeSummaries
+      )
+      expect(countTableRows(fixture.sqlite, 'events')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'knowledge')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'foreshadows')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'foreshadow_links')).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('reports malformed candidate JSON as a typed error on a revision commit and rolls back', () => {
+    const fixture = createDependencyFixture()
+    try {
+      const hero = entityIdByName(fixture.sqlite, '林昼')
+      const revisionId = startAnalyzedRevision(fixture, fixture.chapterOneId, [
+        makeFactCandidate(hero, 'has_ability', { value: '预知' })
+      ])
+      // Raw invalid JSON would make Drizzle's JSON-mode mapper throw a generic
+      // SyntaxError; commit must map it to the author-facing typed error.
+      fixture.sqlite
+        .prepare<[string, string]>(
+          'UPDATE fact_candidates SET payload_json = ? WHERE revision_id = ?'
+        )
+        .run('{broken json', revisionId)
+      const beforeFacts = readFactRows(fixture.sqlite)
+      const beforeDeps = readDependencyRows(fixture.sqlite)
+      const beforeChapters = readChapterConsistencyRows(fixture.sqlite)
+      const beforeLedger = fixture.projectLedgerVersion()
+      const beforeCandidates = readCandidateRows(fixture.sqlite)
+
+      const error = captureAppError(() =>
+        fixture.chapters.commit(fixture.chapterOneId, revisionId)
+      )
+      expect(error).toBeInstanceOf(AppError)
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('抽取候选数据损坏，请重新分析')
+
+      expect(readFactRows(fixture.sqlite)).toEqual(beforeFacts)
+      expect(readDependencyRows(fixture.sqlite)).toEqual(beforeDeps)
+      expect(readChapterConsistencyRows(fixture.sqlite)).toEqual(beforeChapters)
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger)
+      expect(readCandidateRows(fixture.sqlite)).toEqual(beforeCandidates)
+      expect(readChangeSetRows(fixture.sqlite)).toEqual([])
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(readImpactEvidenceRows(fixture.sqlite)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('keeps the commit gate closed on open L0 blockers during a revision commit', () => {
+    const fixture = createDependencyFixture()
+    try {
+      const hero = entityIdByName(fixture.sqlite, '林昼')
+      const started = fixture.chapters.startRevision(fixture.chapterOneId)
+      const revisionId = started.revision!.id
+      makeAnalysisReady(fixture.sqlite, fixture.chapterOneId, revisionId, {
+        candidates: [makeFactCandidate(hero, 'has_ability', { value: '预知' })],
+        issues: [makeL0Issue({ severity: 'blocker', dedupKey: 'l0:revision-blocker' })]
+      })
+      const beforeLedger = fixture.projectLedgerVersion()
+      const beforeFacts = readFactRows(fixture.sqlite)
+      const beforeDeps = readDependencyRows(fixture.sqlite)
+      const beforeChapters = readChapterConsistencyRows(fixture.sqlite)
+      const beforeCandidates = readCandidateRows(fixture.sqlite)
+
+      const error = captureAppError(() =>
+        fixture.chapters.commit(fixture.chapterOneId, revisionId)
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('本章存在未解决的硬冲突')
+
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger)
+      expect(readFactRows(fixture.sqlite)).toEqual(beforeFacts)
+      expect(readDependencyRows(fixture.sqlite)).toEqual(beforeDeps)
+      expect(readChapterConsistencyRows(fixture.sqlite)).toEqual(beforeChapters)
+      expect(readCandidateRows(fixture.sqlite)).toEqual(beforeCandidates)
+      expect(readChangeSetRows(fixture.sqlite)).toEqual([])
+      expect(readImpactItemRows(fixture.sqlite)).toEqual([])
+      expect(fixture.chapters.get(fixture.chapterOneId).chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: fixture.chapterOneCanonRevisionId
+      })
+      expect(
+        beforeCandidates
+          .filter((row) => row.revision_id === revisionId)
+          .every((row) => row.status === 'pending')
+      ).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('marks pending impacts applied on a first commit and clears the stale mark', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const inserted = insertChangeSetInTx(
+        fixture.sqlite,
+        {
+          scope: 'chapter',
+          targetId: 'earlier-chapter',
+          baseRevisionId: null,
+          newRevisionId: null,
+          summary: '先前修订。',
+          items: [
+            {
+              targetType: 'chapter',
+              targetId: fixture.chapterId,
+              targetChapterId: fixture.chapterId,
+              targetChapterOrder: 1,
+              targetChapterTitle: '第一章 雨夜',
+              severity: 'blocker',
+              reason: '先前影响。',
+              suggestedFix: '重新定稿。',
+              autoFixable: true,
+              evidence: []
+            }
+          ]
+        },
+        nowIso()
+      )
+      expect(
+        readChapterConsistencyRows(fixture.sqlite).find(
+          (row) => row.id === fixture.chapterId
+        )
+      ).toMatchObject({ consistency_status: 'stale' })
+
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId)
+      const beforeLedger = fixture.projectLedgerVersion()
+      const view = fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      expect(view.chapter).toMatchObject({
+        status: 'canon',
+        consistencyStatus: 'ok',
+        staleSince: null,
+        verifiedLedgerVersion: beforeLedger + 1
+      })
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(1)
+      expect(changeSets[0]).toMatchObject({
+        id: inserted.changeSetId,
+        status: 'applied'
+      })
+      expect(changeSets[0]!.applied_at).not.toBeNull()
+      const items = readImpactItemRows(fixture.sqlite)
+      expect(items).toHaveLength(1)
+      expect(items[0]).toMatchObject({
+        id: inserted.itemIds[0],
+        status: 'applied',
+        resolution_reason: '章节已重新定稿'
+      })
+      expect(items[0]!.resolved_at).not.toBeNull()
+      expect(
+        readChapterConsistencyRows(fixture.sqlite).find(
+          (row) => row.id === fixture.chapterId
+        )
+      ).toMatchObject({
+        consistency_status: 'ok',
+        stale_since: null,
+        verified_ledger_version: beforeLedger + 1
+      })
     } finally {
       dispose(fixture)
     }

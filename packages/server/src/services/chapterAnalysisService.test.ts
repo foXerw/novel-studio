@@ -726,4 +726,106 @@ describe('ChapterAnalysisService.analyze', () => {
       dispose(fixture)
     }
   })
+
+  it('analyzes a revision against the state strictly before its chapter', async () => {
+    const fixture = createFixture()
+    try {
+      const firstExtraction = makeExtraction(fixture.ids)
+      firstExtraction.facts = [
+        {
+          subjectId: fixture.ids.hero,
+          predicate: 'has_ability',
+          objectId: null,
+          value: '灵视',
+          validFromTick: 10,
+          validToTick: 20,
+          timePrecision: 'exact',
+          narrativeMode: 'reality',
+          truthStatus: 'true',
+          quote: '林昼在钟楼下听见影说话',
+          confidence: 0.92
+        }
+      ]
+      firstExtraction.foreshadows = [
+        {
+          action: 'plant',
+          title: '断裂的剑',
+          description: '断剑伏笔。',
+          relatedEntityIds: [],
+          dueByChapterOrder: null,
+          quote: '他握紧青铜钥匙',
+          confidence: 0.9
+        }
+      ]
+      const firstProvider = new FakeAiProvider()
+      firstProvider.enqueue(firstExtraction)
+      await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: firstProvider,
+        model: 'test-model'
+      })
+      fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      const revisionId = started.revision!.id
+      const revisionExtraction: ChapterExtraction = {
+        facts: [
+          {
+            subjectId: fixture.ids.hero,
+            predicate: 'uses_ability',
+            objectId: null,
+            value: '灵视',
+            validFromTick: 12,
+            validToTick: 13,
+            timePrecision: 'exact',
+            narrativeMode: 'reality',
+            truthStatus: 'true',
+            quote: '林昼在钟楼下听见影说话',
+            confidence: 0.92
+          }
+        ],
+        events: [],
+        knowledge: [],
+        foreshadows: [
+          {
+            action: 'payoff',
+            title: '断裂的剑',
+            description: '断剑回收。',
+            relatedEntityIds: [],
+            dueByChapterOrder: null,
+            quote: '他握紧青铜钥匙',
+            confidence: 0.9
+          }
+        ],
+        chapterTime: { label: '雨夜', startTick: 12, endTick: 13 }
+      }
+      const revisionProvider = new FakeAiProvider()
+      revisionProvider.enqueue(revisionExtraction)
+      const result = await fixture.analysis.analyze({
+        chapterId: fixture.chapterId,
+        revisionId,
+        provider: revisionProvider,
+        model: 'test-model'
+      })
+
+      expect(result.status).toBe('ready')
+      expect(result.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            severity: 'blocker',
+            title: '使用了未掌握的能力',
+            dedupKey: `l0:ability:${fixture.ids.hero}`
+          }),
+          expect.objectContaining({
+            severity: 'blocker',
+            title: '伏笔回收缺少埋设',
+            dedupKey: 'l0:foreshadow:断裂的剑'
+          })
+        ])
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
 })

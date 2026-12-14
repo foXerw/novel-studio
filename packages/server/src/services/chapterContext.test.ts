@@ -1053,17 +1053,25 @@ describe('ChapterContextService state slice', () => {
     expect(preview.sections.some((section) => section.id === 'world-state')).toBe(false)
   })
 
-  it('excludes facts revealed after the target chapter', () => {
+  it('previews state strictly before the target chapter, excluding its own and later facts', () => {
     const fixture = createContextFixture()
-    const [, chapterTwo, chapterThree] = fixture.chapterIds
+    const [chapterOne, chapterTwo, chapterThree] = fixture.chapterIds
     const hero = entityIdByName(fixture.sqlite, '少年')
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'status',
+      value: '踏入城门',
+      quote: '前一章揭示的事实。'
+    })
     seedFact(fixture.sqlite, {
       chapterId: chapterTwo!,
       order: 2,
       subjectId: hero,
       predicate: 'status',
       value: '踏入城门',
-      quote: '目标章揭示的事实。'
+      quote: '本章旧事实。'
     })
     seedFact(fixture.sqlite, {
       chapterId: chapterThree!,
@@ -1077,7 +1085,8 @@ describe('ChapterContextService state slice', () => {
     const preview = fixture.context.preview(chapterTwo!)
     const worldState = preview.sections.find((section) => section.id === 'world-state')
 
-    expect(worldState?.content).toContain('目标章揭示的事实。')
+    expect(worldState?.content).toContain('前一章揭示的事实。')
+    expect(worldState?.content).not.toContain('本章旧事实。')
     expect(worldState?.content).not.toContain('更晚章节揭示的事实。')
   })
 
@@ -1264,5 +1273,74 @@ describe('ChapterContextService state slice', () => {
     for (const id of ['world-state', 'claims', 'knowledge', 'foreshadows']) {
       expect(ids).not.toContain(id)
     }
+  })
+
+  it('previews a revision against state strictly before its chapter', () => {
+    const fixture = createContextFixture()
+    const [chapterOne, chapterTwo] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    const shadow = entityIdByName(fixture.sqlite, '影子')
+    const secondDraft = fixture.chapters.createDraft(
+      chapterTwo!,
+      { content: '第二章正文。', summary: '第二章摘要。' },
+      draftMeta
+    )
+    markAnalysisReady(fixture.sqlite, chapterTwo!, secondDraft.revision!.id)
+    fixture.chapters.commit(chapterTwo!, secondDraft.revision!.id)
+    const started = fixture.chapters.startRevision(chapterTwo!)
+    expect(started.revision).toMatchObject({ status: 'draft' })
+
+    seedFact(fixture.sqlite, {
+      chapterId: chapterOne!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'has_ability',
+      value: '听见影子说话',
+      quote: '前一章事实。'
+    })
+    seedFact(fixture.sqlite, {
+      chapterId: chapterTwo!,
+      order: 2,
+      subjectId: hero,
+      predicate: 'uses_ability',
+      value: '听见影子说话',
+      quote: '本章旧事实。'
+    })
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      targetId: shadow,
+      learnedInChapterId: chapterOne!,
+      learnedInOrder: 1,
+      quote: '前一章认知。'
+    })
+    seedKnowledge(fixture.sqlite, {
+      characterId: hero,
+      targetId: shadow,
+      learnedInChapterId: chapterTwo!,
+      learnedInOrder: 2,
+      quote: '本章旧认知。'
+    })
+    seedForeshadow(fixture.sqlite, {
+      title: '前一章伏笔',
+      plantedChapterId: chapterOne!,
+      quote: '前一章伏笔引文。'
+    })
+    seedForeshadow(fixture.sqlite, {
+      title: '本章旧伏笔',
+      plantedChapterId: chapterTwo!,
+      quote: '本章旧伏笔引文。'
+    })
+
+    const preview = fixture.context.preview(chapterTwo!)
+    const worldState = preview.sections.find((section) => section.id === 'world-state')
+    const knowledge = preview.sections.find((section) => section.id === 'knowledge')
+    const foreshadows = preview.sections.find((section) => section.id === 'foreshadows')
+
+    expect(worldState?.content).toContain('前一章事实。')
+    expect(worldState?.content).not.toContain('本章旧事实。')
+    expect(knowledge?.content).toContain('前一章认知。')
+    expect(knowledge?.content).not.toContain('本章旧认知。')
+    expect(foreshadows?.content).toContain('前一章伏笔')
+    expect(foreshadows?.content).not.toContain('本章旧伏笔')
   })
 })

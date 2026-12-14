@@ -41,8 +41,9 @@ function errorMessage(error: unknown): string {
  * moves `running` → `ready`, or `running` → `error` with the extraction run
  * failed and the message stored. Candidates/L0 rows are replaced per revision
  * by the Task 2 repository, so re-analysis supersedes prior pending work. The
- * prior state slice is always built at the chapter order with `storyTick=null`
- * because a draft's story time is only committed with Canon.
+ * prior state slice is always built strictly before the chapter (`order - 1`)
+ * with `storyTick=null` because a draft's story time is only committed with
+ * Canon; a revision therefore never sees its own previous canon rows.
  */
 export class ChapterAnalysisService {
   private readonly chapters: ChapterRepository
@@ -81,7 +82,7 @@ export class ChapterAnalysisService {
         throw new AppError('BLUEPRINT_NOT_READY', '尚未生成故事蓝图')
       }
 
-      const prior = this.consistency.stateSlice(view.chapter.order, null)
+      const prior = this.consistency.stateSlice(view.chapter.order - 1, null)
       // Start the run before the provider call so any failure is attributable.
       runId = this.consistency.startExtractionRun({
         chapterId,

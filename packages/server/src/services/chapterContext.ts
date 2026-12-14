@@ -468,11 +468,11 @@ function applyBudget(
 
 /**
  * Assembles the read-only, budgeted context preview for one chapter from the
- * approved blueprint plus canon sources: the chapter-N state slice (world
- * facts, claims/beliefs, character knowledge, open foreshadows), prior `active`
- * chapter summaries, and the nearest earlier canon chapter's ending. Draft
- * revisions, pending candidates, and staged draft summaries never enter the
- * preview, and nothing is written or materialized.
+ * approved blueprint plus canon sources: the state slice strictly before
+ * chapter N (world facts, claims/beliefs, character knowledge, open
+ * foreshadows), prior `active` chapter summaries, and the nearest earlier canon
+ * chapter's ending. Draft revisions, pending candidates, and staged draft
+ * summaries never enter the preview, and nothing is written or materialized.
  */
 export class ChapterContextService {
   private readonly blueprint: BlueprintRepository
@@ -532,12 +532,14 @@ export class ChapterContextService {
 
     sections.push(makeSection('anchors', LABELS.anchors, formatAnchors(blueprint.anchors)))
 
-    // The state slice is evaluated at the target chapter's narrative order and
-    // its opening story tick. A chapter without a recorded story time passes
-    // null, which leaves the slice unbounded in time.
+    // The state slice is evaluated strictly before the target chapter's
+    // narrative order (order - 1) and its opening story tick, so a revision is
+    // generated against state prior to its chapter (normal drafts have no own
+    // rows). A chapter without a recorded story time passes null, which leaves
+    // the slice unbounded in time.
     const storyTime = this.chapters.getStoryTime(view.chapter.id)
     const storyTick = storyTime?.startTick ?? null
-    const stateSlice = this.consistency.stateSlice(view.chapter.order, storyTick)
+    const stateSlice = this.consistency.stateSlice(view.chapter.order - 1, storyTick)
     sections.push(...formatStateSections(stateSlice, buildStateFormatContext(blueprint)))
 
     // Only active summaries (canon chapters) reach this list. The repository
