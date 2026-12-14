@@ -4,7 +4,8 @@ import {
   type AnchorRow,
   type ChapterContextPreview,
   type ChapterPlan,
-  type EntityRow
+  type EntityRow,
+  type StyleProfileView
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
@@ -43,6 +44,27 @@ function makeAnchor(overrides: Partial<AnchorRow> = {}): AnchorRow {
     hardness: 'must',
     status: 'planned',
     approvedAt: TIMESTAMP,
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+function makeStyleProfile(overrides: Partial<StyleProfileView> = {}): StyleProfileView {
+  return {
+    id: 'style-1',
+    scope: 'project',
+    entityId: null,
+    name: '冷峻克制',
+    pov: '第一人称',
+    tense: '过去时',
+    narrativeDistance: '贴身限制视角',
+    tone: '克制',
+    sentenceRhythm: '长短句交替',
+    vocabulary: '多用动词',
+    dialogueStyle: '简短有力',
+    bannedPhrases: ['仿佛', '似乎'],
+    sampleText: '雨落在铁皮屋顶上，像谁在数着心跳。',
     createdAt: TIMESTAMP,
     updatedAt: TIMESTAMP,
     ...overrides
@@ -214,6 +236,84 @@ describe('buildL1ReviewPrompt', () => {
     expect(prompt).toContain('无已批准锚点')
     expect(prompt).toContain('无近章摘要')
   })
+
+  it('renders the style profile section before the rubric when provided', () => {
+    const prompt = buildL1ReviewPrompt({
+      chapter: { order: 3, title: '第三章 钟楼', content },
+      plan,
+      anchors: [makeAnchor()],
+      entities,
+      stateSlice,
+      recentSummaries,
+      rubric: L1_REVIEW_RUBRIC,
+      styleProfile: makeStyleProfile()
+    })
+
+    expect(prompt).toContain(
+      [
+        '## 文风档案与禁用表达',
+        '视角：第一人称',
+        '时态：过去时',
+        '叙述距离：贴身限制视角',
+        '语气：克制',
+        '句长节奏：长短句交替',
+        '用词偏好：多用动词',
+        '对话风格：简短有力',
+        '禁用表达：仿佛、似乎',
+        '风格样章：雨落在铁皮屋顶上，像谁在数着心跳。'
+      ].join('\n')
+    )
+    expect(prompt.indexOf('## 近章摘要')).toBeLessThan(
+      prompt.indexOf('## 文风档案与禁用表达')
+    )
+    expect(prompt.indexOf('## 文风档案与禁用表达')).toBeLessThan(
+      prompt.indexOf('## 审阅标准')
+    )
+    expect(prompt).toContain(L1_REVIEW_RUBRIC)
+  })
+
+  it('omits the style profile section when absent or null and omits empty fields', () => {
+    const baseInput = {
+      chapter: { order: 1, title: '第一章', content: '空章节。' },
+      plan: { id: 'plan-1', title: '第一章', summary: '', beats: [] },
+      anchors: [],
+      entities: [],
+      stateSlice: {
+        chapterOrder: 1,
+        storyTick: null,
+        worldFacts: [],
+        claims: [],
+        knowledge: [],
+        foreshadows: []
+      },
+      recentSummaries: [],
+      rubric: L1_REVIEW_RUBRIC
+    }
+
+    expect(buildL1ReviewPrompt(baseInput)).not.toContain('## 文风档案与禁用表达')
+    expect(buildL1ReviewPrompt({ ...baseInput, styleProfile: null })).not.toContain(
+      '## 文风档案与禁用表达'
+    )
+
+    const partial = buildL1ReviewPrompt({
+      ...baseInput,
+      styleProfile: makeStyleProfile({
+        pov: '第三人称',
+        tense: '',
+        narrativeDistance: '',
+        tone: '',
+        sentenceRhythm: '',
+        vocabulary: '',
+        dialogueStyle: '',
+        bannedPhrases: [],
+        sampleText: ''
+      })
+    })
+    expect(partial).toContain('## 文风档案与禁用表达\n视角：第三人称')
+    expect(partial).not.toContain('时态：')
+    expect(partial).not.toContain('禁用表达：')
+    expect(partial).not.toContain('风格样章：')
+  })
 })
 
 describe('L1_REVIEW_SYSTEM', () => {
@@ -245,6 +345,12 @@ describe('L1_REVIEW_SYSTEM', () => {
     expect(L1_REVIEW_SYSTEM).toContain('不阻断定稿')
     expect(L1_REVIEW_SYSTEM).toContain('只输出 JSON')
     expect(L1_REVIEW_SYSTEM).toContain('中文')
+  })
+
+  it('instructs the model to check the style profile and banned expressions when present', () => {
+    expect(L1_REVIEW_SYSTEM).toContain('文风档案')
+    expect(L1_REVIEW_SYSTEM).toContain('禁用表达')
+    expect(L1_REVIEW_SYSTEM).toContain('一致')
   })
 
   it('documents every hard and soft rubric dimension', () => {

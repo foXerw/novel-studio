@@ -27,6 +27,7 @@ import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { StyleProfileRepository } from '../repositories/styleProfileRepository'
 import { ChapterReviewService } from './chapterReviewService'
 
 const CHAPTER_CONTENT = '雨夜，林昼在钟楼下听见影说话。他握紧青铜钥匙。'
@@ -664,6 +665,86 @@ describe('ChapterReviewService.run', () => {
       expect(request.prompt).toContain(L1_REVIEW_RUBRIC)
       expect(request.prompt).toContain('第一章摘要：林昼在雨夜听见影说话。')
       expect(request.prompt).toContain('进入无光之城')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('passes the saved style profile into the L1 review prompt', async () => {
+    const fixture = createFixture()
+    try {
+      const styleProfiles = new StyleProfileRepository(fixture.projectSqlite)
+      const saved = styleProfiles.save({
+        name: '冷峻克制',
+        pov: '第一人称',
+        tense: '过去时',
+        narrativeDistance: '贴身限制视角',
+        tone: '克制',
+        sentenceRhythm: '长短句交替',
+        vocabulary: '多用动词',
+        dialogueStyle: '简短有力',
+        bannedPhrases: ['仿佛', '似乎'],
+        sampleText: '雨落在铁皮屋顶上，像谁在数着心跳。'
+      })
+      const service = new ChapterReviewService({
+        projectId: fixture.projectId,
+        chapters: fixture.chapters,
+        blueprints: fixture.blueprints,
+        consistency: fixture.consistency,
+        usage: fixture.usage,
+        styleProfiles
+      })
+      const provider = makeProvider([])
+
+      await service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'review-model'
+      })
+
+      const prompt = provider.calls[0]!.prompt
+      expect(prompt).toContain('## 文风档案与禁用表达')
+      expect(prompt).toContain(`视角：${saved.pov}`)
+      expect(prompt).toContain('禁用表达：仿佛、似乎')
+      expect(prompt).toContain(`风格样章：${saved.sampleText}`)
+      expect(prompt.indexOf('## 文风档案与禁用表达')).toBeLessThan(
+        prompt.indexOf('## 审阅标准')
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('omits the style profile section when no repository is provided or no profile is saved', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = makeProvider([])
+      await fixture.service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'review-model'
+      })
+      expect(provider.calls[0]!.prompt).not.toContain('## 文风档案与禁用表达')
+
+      const styleProfiles = new StyleProfileRepository(fixture.projectSqlite)
+      const service = new ChapterReviewService({
+        projectId: fixture.projectId,
+        chapters: fixture.chapters,
+        blueprints: fixture.blueprints,
+        consistency: fixture.consistency,
+        usage: fixture.usage,
+        styleProfiles
+      })
+      const providerWithoutProfile = makeProvider([])
+      await service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: providerWithoutProfile,
+        model: 'review-model'
+      })
+      expect(providerWithoutProfile.calls[0]!.prompt).not.toContain('## 文风档案与禁用表达')
     } finally {
       dispose(fixture)
     }

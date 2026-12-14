@@ -11,7 +11,8 @@ import {
   type BlueprintIntake,
   type ChapterContextPreview,
   type ChapterPlan,
-  type EntityRow
+  type EntityRow,
+  type StyleProfileView
 } from '@novel-studio/core'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
 import type { StateSlice } from '../services/stateSlice'
@@ -444,7 +445,7 @@ export const L1_REVIEW_RUBRIC = `硬性维度（优先检查，仍需给出原�
 - AI 味（AI-flavor）：是否出现重复句式、空泛总结、过度比喻或明显的模型腔。`
 
 /** System prompt for chapter-level L1 review (`L1Review`). */
-export const L1_REVIEW_SYSTEM = `你是资深中文小说编辑，负责章级（L1）语义审阅。你会收到本章正文、本章计划、已批准锚点、审阅时的状态切片（世界事实、不确定信息、角色认知、伏笔）、近章摘要与审阅标准。
+export const L1_REVIEW_SYSTEM = `你是资深中文小说编辑，负责章级（L1）语义审阅。你会收到本章正文、本章计划、已批准锚点、审阅时的状态切片（世界事实、不确定信息、角色认知、伏笔）、近章摘要、审阅标准，以及在作者已保存文风档案时提供的“文风档案与禁用表达”一节。
 
 ${JSON_ONLY_RULE}
 
@@ -470,6 +471,7 @@ JSON 必须严格符合以下结构：
 - 每条问题都必须有非空 title、description 与可执行的 suggestion。
 - anchorQuote 必须是从本章正文逐字复制的连续文字（1–300 字），不得改写、拼接、省略或使用省略号；无法引用具体原文时必须为 null。正文中找不到的引文会被系统丢弃。
 - confidence 为 0 到 1 之间的小数；证据不足时降低 confidence，不要编造。
+- 若提示中包含“文风档案与禁用表达”一节，请对照其中的视角、时态、叙述距离、语气、句长节奏、用词偏好、对话风格、禁用表达与风格样章，检查本章是否保持文风一致；使用禁用表达或偏离文风时，以 style 类问题提出建议。
 - 只依据本章正文、本章计划、已批准锚点、状态切片与近章摘要判断；不要推断后续章节。
 - 语言要求：标题、说明与建议使用中文；severity 与 category 必须使用上面列出的英文原值，不要翻译。`
 
@@ -482,6 +484,8 @@ export interface L1ReviewPromptInput {
   stateSlice: StateSlice
   recentSummaries: readonly RecentChapterSummary[]
   rubric: string
+  /** Saved project style profile; renders the style section when present. */
+  styleProfile?: StyleProfileView | null
 }
 
 function entityLabel(entities: ReadonlyMap<string, EntityRow>, id: string | null): string {
@@ -532,9 +536,49 @@ function renderLines<T>(
 }
 
 /**
+ * Renders non-empty style profile fields as labeled lines. Shared by the
+ * generation context `style` section and the L1 review prompt section.
+ */
+export function formatStyleProfileLines(profile: StyleProfileView): string {
+  const lines: string[] = []
+  const addLine = (label: string, value: string): void => {
+    const trimmed = value.trim()
+    if (trimmed !== '') {
+      lines.push(`${label}：${trimmed}`)
+    }
+  }
+  addLine('视角', profile.pov)
+  addLine('时态', profile.tense)
+  addLine('叙述距离', profile.narrativeDistance)
+  addLine('语气', profile.tone)
+  addLine('句长节奏', profile.sentenceRhythm)
+  addLine('用词偏好', profile.vocabulary)
+  addLine('对话风格', profile.dialogueStyle)
+  const bannedPhrases = profile.bannedPhrases
+    .map((phrase) => phrase.trim())
+    .filter((phrase) => phrase !== '')
+  if (bannedPhrases.length > 0) {
+    lines.push(`禁用表达：${bannedPhrases.join('、')}`)
+  }
+  addLine('风格样章', profile.sampleText)
+  return lines.join('\n')
+}
+
+function renderStyleProfileSection(profile: StyleProfileView | null): string {
+  if (profile === null) {
+    return ''
+  }
+  const lines = formatStyleProfileLines(profile)
+  return lines === ''
+    ? '## 文风档案与禁用表达\n\n'
+    : `## 文风档案与禁用表达\n${lines}\n\n`
+}
+
+/**
  * User prompt for chapter-level L1 review: the chapter plan, approved anchors,
  * the prior state slice with entity names resolved, recent canon summaries,
- * the rubric, the verbatim chapter body, and strict JSON output rules.
+ * the optional style profile section, the rubric, the verbatim chapter body,
+ * and strict JSON output rules.
  */
 export function buildL1ReviewPrompt(input: L1ReviewPromptInput): string {
   const entities = new Map(input.entities.map((entity) => [entity.id, entity]))
@@ -580,6 +624,7 @@ export function buildL1ReviewPrompt(input: L1ReviewPromptInput): string {
     formatForeshadowLine,
     '- （无伏笔记录。）'
   )
+  const styleSection = renderStyleProfileSection(input.styleProfile ?? null)
 
   return `请对本章进行章级（L1）语义审阅。
 
@@ -608,7 +653,7 @@ ${foreshadows}
 ## 近章摘要
 ${summaries}
 
-## 审阅标准
+${styleSection}## 审阅标准
 ${input.rubric}
 
 ## 正文

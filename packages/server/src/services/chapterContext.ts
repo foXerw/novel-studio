@@ -15,12 +15,14 @@ import {
   type TruthStatus
 } from '@novel-studio/core'
 import { estimateTokens } from '../ai/tokens'
+import { formatStyleProfileLines } from '../ai/prompts'
 import type { ForeshadowImportance } from '../db/projectSchema'
 import type { BlueprintRepository } from '../repositories/blueprintRepository'
 import type {
   ChapterRepository,
   ConsistencyRepository,
-  RecentChapterSummary
+  RecentChapterSummary,
+  StyleProfileRepository
 } from '../repositories'
 import type {
   ActiveKnowledgeStatus,
@@ -46,6 +48,7 @@ const LABELS = {
   bible: 'Bible 设定',
   entities: '实体',
   anchors: '锚点',
+  style: '文风档案',
   currentBody: '本章现有正文',
   exceptions: '作者声明例外',
   worldState: '世界状态',
@@ -126,6 +129,8 @@ export interface ChapterContextDeps {
   chapters: ChapterRepository
   /** Read-only committed ledger used to build the chapter-N state slice. */
   consistency: ConsistencyRepository
+  /** Optional project style profile source; omitted in flows without one. */
+  styleProfiles?: StyleProfileRepository
   /** Included-token ceiling; defaults to 12000. */
   budgetTokens?: number
 }
@@ -442,11 +447,11 @@ function summaryLabel(summary: RecentChapterSummary): string {
 
 /**
  * Applies the documented drop order: oldest summary sections first, then
- * `entities`, `bible`, `previous-ending`, `claims`, and finally `world-state`.
- * `story`, `chapter-plan`, `anchors`, `current-body`, `exceptions`,
- * `knowledge`, `foreshadows`, and `instruction` are never dropped. Each
- * dropped section's label is recorded; if the mandatory remainder still
- * exceeds budget, `预算仍超出` is appended.
+ * `entities`, `style`, `bible`, `previous-ending`, `claims`, and finally
+ * `world-state`. `story`, `chapter-plan`, `anchors`, `current-body`,
+ * `exceptions`, `knowledge`, `foreshadows`, and `instruction` are never
+ * dropped. Each dropped section's label is recorded; if the mandatory
+ * remainder still exceeds budget, `预算仍超出` is appended.
  */
 function applyBudget(
   sections: ChapterContextSection[],
@@ -463,6 +468,7 @@ function applyBudget(
   const droppable = [
     ...sections.filter((section) => section.id.startsWith('summary:')),
     ...sections.filter((section) => section.id === 'entities'),
+    ...sections.filter((section) => section.id === 'style'),
     ...sections.filter((section) => section.id === 'bible'),
     ...sections.filter((section) => section.id === 'previous-ending'),
     ...sections.filter((section) => section.id === 'claims'),
@@ -498,12 +504,14 @@ export class ChapterContextService {
   private readonly blueprint: BlueprintRepository
   private readonly chapters: ChapterRepository
   private readonly consistency: ConsistencyRepository
+  private readonly styleProfiles: StyleProfileRepository | undefined
   private readonly budgetTokens: number
 
   constructor(deps: ChapterContextDeps) {
     this.blueprint = deps.blueprint
     this.chapters = deps.chapters
     this.consistency = deps.consistency
+    this.styleProfiles = deps.styleProfiles
     this.budgetTokens = deps.budgetTokens ?? DEFAULT_CONTEXT_BUDGET_TOKENS
   }
 
@@ -582,6 +590,14 @@ export class ChapterContextService {
 
     sections.push(makeSection('anchors', LABELS.anchors, formatAnchors(blueprint.anchors)))
 
+    const styleProfile = this.styleProfiles?.get() ?? null
+    if (styleProfile !== null) {
+      const styleContent = formatStyleProfileLines(styleProfile)
+      if (styleContent !== '') {
+        sections.push(makeSection('style', LABELS.style, styleContent))
+      }
+    }
+
     if (includeCurrentBody) {
       const canonBody = this.currentCanonBody(view)
       if (canonBody !== null) {
@@ -590,7 +606,7 @@ export class ChapterContextService {
     }
 
     // Active author exceptions (book-scoped everywhere, chapter-scoped to their
-    // chapter) sit right after anchors and are never dropped by applyBudget.
+    // chapter) sit after anchors/style and are never dropped by applyBudget.
     const exceptions = this.consistency.listActiveExceptionsForChapter(view.chapter.id)
     if (exceptions.length > 0) {
       sections.push(makeSection('exceptions', LABELS.exceptions, formatExceptions(exceptions)))

@@ -8,6 +8,7 @@ import {
   type BlueprintDraft,
   type FactPredicate,
   type NarrativeMode,
+  type StyleProfileInput,
   type TruthStatus
 } from '@novel-studio/core'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -17,6 +18,7 @@ import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { StyleProfileRepository } from '../repositories/styleProfileRepository'
 import { ChapterContextService } from './chapterContext'
 
 const draftMeta = {
@@ -41,6 +43,8 @@ interface ContextFixtureOptions {
   blueprintStatus?: 'approved' | 'proposed' | 'missing'
   /** Extra chapter plan items appended after the default three. */
   extraChapters?: number
+  /** Saved into the fixture's project style profile before context is built. */
+  styleProfile?: StyleProfileInput
 }
 
 interface ContextFixture {
@@ -49,6 +53,7 @@ interface ContextFixture {
   blueprint: BlueprintRepository
   chapters: ChapterRepository
   consistency: ConsistencyRepository
+  styleProfiles: StyleProfileRepository
   context: ChapterContextService
   /** Materialized chapter ids in narrative order. */
   chapterIds: string[]
@@ -498,6 +503,7 @@ function createContextFixture(options: ContextFixtureOptions = {}): ContextFixtu
     const blueprint = new BlueprintRepository(sqlite)
     const chapters = new ChapterRepository(sqlite)
     const consistency = new ConsistencyRepository(sqlite)
+    const styleProfiles = new StyleProfileRepository(sqlite)
     let chapterIds: string[] = []
 
     if (options.blueprintStatus !== 'missing') {
@@ -533,16 +539,22 @@ function createContextFixture(options: ContextFixtureOptions = {}): ContextFixtu
       )
     }
 
+    if (options.styleProfile !== undefined) {
+      styleProfiles.save(options.styleProfile)
+    }
+
     const fixture: ContextFixture = {
       dir,
       sqlite,
       blueprint,
       chapters,
       consistency,
+      styleProfiles,
       context: new ChapterContextService({
         blueprint,
         chapters,
         consistency,
+        styleProfiles,
         budgetTokens: options.budgetTokens
       }),
       chapterIds
@@ -1553,5 +1565,152 @@ describe('ChapterContextService.previewForRepair', () => {
     expect(repair.droppedFor).not.toContain('本章现有正文')
     expect(repair.sections.find((section) => section.id === 'entities')?.included).toBe(false)
     expect(repair.sections.find((section) => section.id === 'bible')?.included).toBe(false)
+  })
+})
+
+describe('ChapterContextService style profile', () => {
+  const styleProfileInput: StyleProfileInput = {
+    name: '冷峻克制',
+    pov: '第一人称',
+    tense: '过去时',
+    narrativeDistance: '贴身限制视角',
+    tone: '克制',
+    sentenceRhythm: '长短句交替',
+    vocabulary: '多用动词',
+    dialogueStyle: '简短有力',
+    bannedPhrases: ['仿佛', '似乎'],
+    sampleText: '雨落在铁皮屋顶上，像谁在数着心跳。'
+  }
+
+  it('adds the style section after anchors and before exceptions with all field lines', () => {
+    const fixture = createContextFixture({ styleProfile: styleProfileInput })
+    const [first, second] = fixture.chapterIds
+    seedException(fixture.sqlite, {
+      chapterId: second!,
+      scope: 'chapter',
+      reason: '本章例外'
+    })
+
+    const preview = fixture.context.preview(second!)
+    const section = preview.sections.find((candidate) => candidate.id === 'style')
+    expect(section).toMatchObject({
+      id: 'style',
+      label: '文风档案',
+      included: true,
+      content: [
+        '视角：第一人称',
+        '时态：过去时',
+        '叙述距离：贴身限制视角',
+        '语气：克制',
+        '句长节奏：长短句交替',
+        '用词偏好：多用动词',
+        '对话风格：简短有力',
+        '禁用表达：仿佛、似乎',
+        '风格样章：雨落在铁皮屋顶上，像谁在数着心跳。'
+      ].join('\n')
+    })
+    expect(section?.estimatedTokens).toBe(estimateTokens(section!.content))
+
+    const ids = preview.sections.map((candidate) => candidate.id)
+    expect(ids.indexOf('anchors')).toBeLessThan(ids.indexOf('style'))
+    expect(ids.indexOf('style')).toBeLessThan(ids.indexOf('exceptions'))
+    expect(ids.indexOf('style')).toBeLessThan(ids.indexOf(`summary:${first}`))
+  })
+
+  it('omits empty style fields and skips the section when no profile renders content', () => {
+    const partial = createContextFixture({
+      styleProfile: {
+        ...styleProfileInput,
+        name: '仅部分字段',
+        pov: '第一人称',
+        tense: '',
+        narrativeDistance: '',
+        tone: '',
+        sentenceRhythm: '',
+        vocabulary: '',
+        dialogueStyle: '',
+        bannedPhrases: ['仿佛', '  ', '似乎'],
+        sampleText: ''
+      }
+    })
+    const partialSection = partial.context
+      .preview(partial.chapterIds[1]!)
+      .sections.find((candidate) => candidate.id === 'style')
+    expect(partialSection?.content).toBe('视角：第一人称\n禁用表达：仿佛、似乎')
+    expect(partialSection?.content).not.toContain('时态：')
+    expect(partialSection?.content).not.toContain('风格样章：')
+
+    const noProfile = createContextFixture()
+    const noProfilePreview = noProfile.context.preview(noProfile.chapterIds[1]!)
+    expect(noProfilePreview.sections.some((candidate) => candidate.id === 'style')).toBe(false)
+    expect(JSON.stringify(noProfilePreview)).not.toContain('文风档案')
+
+    const emptyProfile = createContextFixture({
+      styleProfile: {
+        ...styleProfileInput,
+        name: '空档案',
+        pov: '',
+        tense: '',
+        narrativeDistance: '',
+        tone: '',
+        sentenceRhythm: '',
+        vocabulary: '',
+        dialogueStyle: '',
+        bannedPhrases: [],
+        sampleText: ''
+      }
+    })
+    const emptyPreview = emptyProfile.context.preview(emptyProfile.chapterIds[1]!)
+    expect(emptyPreview.sections.some((candidate) => candidate.id === 'style')).toBe(false)
+  })
+
+  it('drops style after entities and before Bible under budget pressure', () => {
+    const fixture = createContextFixture({
+      styleProfile: {
+        ...styleProfileInput,
+        sampleText: '风格样章内容，用来提高文风段落长度。'.repeat(30)
+      },
+      longSummaries: true,
+      longEntities: true,
+      longBible: true
+    })
+    const chapterId = fixture.chapterIds[1]!
+    const full = fixture.context.preview(chapterId)
+    const summary = full.sections.find((section) => section.id.startsWith('summary:'))!
+    const entities = full.sections.find((section) => section.id === 'entities')!
+    const style = full.sections.find((section) => section.id === 'style')!
+    const budget =
+      full.totalEstimatedTokens -
+      summary.estimatedTokens -
+      entities.estimatedTokens -
+      style.estimatedTokens
+
+    const tightened = new ChapterContextService({
+      blueprint: fixture.blueprint,
+      chapters: fixture.chapters,
+      consistency: fixture.consistency,
+      styleProfiles: fixture.styleProfiles,
+      budgetTokens: budget
+    })
+    const preview = tightened.preview(chapterId)
+
+    expect(preview.droppedFor).toEqual([summary.label, '实体', '文风档案'])
+    expect(preview.sections.find((section) => section.id === 'style')?.included).toBe(false)
+    expect(preview.sections.find((section) => section.id === 'bible')?.included).toBe(true)
+    expect(preview.totalEstimatedTokens).toBe(budget)
+
+    const strict = new ChapterContextService({
+      blueprint: fixture.blueprint,
+      chapters: fixture.chapters,
+      consistency: fixture.consistency,
+      styleProfiles: fixture.styleProfiles,
+      budgetTokens: 1
+    })
+    const strictPreview = strict.preview(chapterId)
+    const dropped = strictPreview.droppedFor
+    expect(dropped.indexOf('实体')).toBeLessThan(dropped.indexOf('文风档案'))
+    expect(dropped.indexOf('文风档案')).toBeLessThan(dropped.indexOf('Bible 设定'))
+    expect(strictPreview.sections.find((section) => section.id === 'style')?.included).toBe(false)
+    expect(strictPreview.sections.find((section) => section.id === 'bible')?.included).toBe(false)
   })
 })

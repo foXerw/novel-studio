@@ -21,6 +21,7 @@ import type {
   ConsistencyRepository,
   L1ReviewIssueInput
 } from '../repositories/consistencyRepository'
+import type { StyleProfileRepository } from '../repositories/styleProfileRepository'
 
 /** One L1 review attempt against the chapter's current revision. */
 export interface ChapterReviewRunInput {
@@ -43,6 +44,8 @@ export interface ChapterReviewServiceDeps {
   blueprints: BlueprintRepository
   consistency: ConsistencyRepository
   usage: UsageRepository
+  /** Optional project style profile source for the L1 prompt. */
+  styleProfiles?: StyleProfileRepository
 }
 
 function errorMessage(error: unknown): string {
@@ -78,6 +81,7 @@ export class ChapterReviewService {
   private readonly blueprints: BlueprintRepository
   private readonly consistency: ConsistencyRepository
   private readonly usage: UsageRepository
+  private readonly styleProfiles: StyleProfileRepository | undefined
 
   constructor(deps: ChapterReviewServiceDeps) {
     this.projectId = deps.projectId
@@ -85,6 +89,7 @@ export class ChapterReviewService {
     this.blueprints = deps.blueprints
     this.consistency = deps.consistency
     this.usage = deps.usage
+    this.styleProfiles = deps.styleProfiles
   }
 
   async run(input: ChapterReviewRunInput): Promise<ChapterReviewView> {
@@ -121,7 +126,8 @@ export class ChapterReviewService {
       // leak into its advisory review; the heading still uses chapter.order.
       stateSlice: this.consistency.stateSlice(chapterView.chapter.order - 1, null),
       recentSummaries: this.chapters.listRecentSummaries(3, chapterView.chapter.order),
-      rubric: L1_REVIEW_RUBRIC
+      rubric: L1_REVIEW_RUBRIC,
+      styleProfile: this.styleProfiles?.get() ?? null
     })
 
     let runId: string | null = null
