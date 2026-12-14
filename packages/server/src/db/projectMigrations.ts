@@ -4,6 +4,7 @@ import consistencySql from './migrations/project/003_consistency.sql?raw'
 import reviewSql from './migrations/project/004_review.sql?raw'
 import reviewPromptVersionSql from './migrations/project/005_review_prompt_version.sql?raw'
 import revisionSql from './migrations/project/006_revision.sql?raw'
+import qualitySql from './migrations/project/007_quality.sql?raw'
 import { applyMigrationList, type SqlMigration } from './migrate'
 import type { SqliteDatabase } from './sqlite'
 
@@ -25,7 +26,8 @@ export const PROJECT_MIGRATIONS: readonly SqlMigration[] = [
     sql: reviewPromptVersionSql,
     name: '005_review_prompt_version.sql'
   },
-  { version: 6, description: 'revision', sql: revisionSql, name: '006_revision.sql' }
+  { version: 6, description: 'revision', sql: revisionSql, name: '006_revision.sql' },
+  { version: 7, description: 'quality', sql: qualitySql, name: '007_quality.sql' }
 ]
 
 /** Applies the bundled project DB migrations to `db` (forward-only, idempotent). */

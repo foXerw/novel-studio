@@ -22,7 +22,8 @@ import {
   planRevisions,
   project,
   reviewIssues,
-  reviewRuns
+  reviewRuns,
+  styleProfiles
 } from './projectSchema'
 import { openSqlite, type SqliteDatabase } from './sqlite'
 
@@ -96,6 +97,7 @@ const PROJECT_TABLES = [
   'review_issues',
   'review_runs',
   'schema_migrations',
+  'style_profiles',
   'summaries',
   'volumes'
 ]
@@ -122,6 +124,8 @@ const V6_REVISION_TABLES = [
   'impact_items'
 ]
 
+const V7_QUALITY_TABLES = ['style_profiles']
+
 function columnNames(db: SqliteDatabase, table: string): string[] {
   return db
     .prepare<[], { name: string }>(`PRAGMA table_info(${table})`)
@@ -139,16 +143,17 @@ function indexNames(db: SqliteDatabase): string[] {
 }
 
 describe('applyProjectMigrations', () => {
-  it('creates exactly the v6 project tables from bundled SQL', () => {
+  it('creates exactly the v7 project tables from bundled SQL', () => {
     const fixture = createFixture()
     try {
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V3_CONSISTENCY_TABLES))
       expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V6_REVISION_TABLES))
+      expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V7_QUALITY_TABLES))
 
       // The migration SQL is imported as a string by Vite (`?raw`), not read from
       // a filesystem path that would be missing under electron-vite's `out/`.
-      expect(PROJECT_MIGRATIONS).toHaveLength(6)
+      expect(PROJECT_MIGRATIONS).toHaveLength(7)
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE entities')
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE jobs')
       expect(PROJECT_MIGRATIONS[0]!.sql).not.toContain('CREATE TABLE chapters')
@@ -207,21 +212,37 @@ describe('applyProjectMigrations', () => {
       expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE consistency_exceptions')
       expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE fact_overrides')
       expect(PROJECT_MIGRATIONS[5]!.sql).not.toContain('ALTER TABLE')
+      expect(PROJECT_MIGRATIONS[6]).toMatchObject({
+        version: 7,
+        description: 'quality',
+        name: '007_quality.sql'
+      })
+      // v7 is forward-only and adds one table without altering earlier ones.
+      expect(PROJECT_MIGRATIONS[6]!.sql).toContain('CREATE TABLE style_profiles')
+      expect(PROJECT_MIGRATIONS[6]!.sql).toContain(
+        'CREATE UNIQUE INDEX uq_style_profiles_project'
+      )
+      expect(PROJECT_MIGRATIONS[6]!.sql).toContain(
+        'CREATE INDEX idx_style_profiles_entity'
+      )
+      expect(PROJECT_MIGRATIONS[6]!.sql).not.toContain('ALTER TABLE')
 
       const rows = migrationRows(fixture.sqlite)
-      expect(rows).toHaveLength(6)
+      expect(rows).toHaveLength(7)
       expect(rows[0]).toMatchObject({ version: 1, description: 'init' })
       expect(rows[1]).toMatchObject({ version: 2, description: 'chapters' })
       expect(rows[2]).toMatchObject({ version: 3, description: 'consistency' })
       expect(rows[3]).toMatchObject({ version: 4, description: 'review' })
       expect(rows[4]).toMatchObject({ version: 5, description: 'review prompt version' })
       expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
+      expect(rows[6]).toMatchObject({ version: 7, description: 'quality' })
       expect(Number.isFinite(Date.parse(rows[0]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[1]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[2]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[3]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[4]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[5]!.applied_at))).toBe(true)
+      expect(Number.isFinite(Date.parse(rows[6]!.applied_at))).toBe(true)
     } finally {
       dispose(fixture)
     }
@@ -1065,7 +1086,154 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('migrates v1 to v6 with chapter, volume, revision, summary, and consistency tables', () => {
+  it('creates the v7 style_profiles table with the documented columns', () => {
+    const fixture = createFixture()
+    try {
+      expect(columnNames(fixture.sqlite, 'style_profiles')).toEqual([
+        'id',
+        'scope',
+        'entity_id',
+        'name',
+        'pov',
+        'tense',
+        'narrative_distance',
+        'tone',
+        'sentence_rhythm',
+        'vocabulary',
+        'dialogue_style',
+        'banned_phrases_json',
+        'sample_text',
+        'created_at',
+        'updated_at'
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('adds the documented v7 quality indexes', () => {
+    const fixture = createFixture()
+    try {
+      expect(indexNames(fixture.sqlite)).toEqual(
+        expect.arrayContaining(['uq_style_profiles_project', 'idx_style_profiles_entity'])
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('enforces v7 style profile defaults, scope checks, and the single project profile', () => {
+    const fixture = createFixture()
+    try {
+      const now = nowIso()
+      const insertDefault = fixture.sqlite.prepare<
+        [string, string, string, string]
+      >(
+        `INSERT INTO style_profiles (id, name, created_at, updated_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      insertDefault.run('style-default', '默认文风', now, now)
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            {
+              scope: string
+              entity_id: string | null
+              pov: string | null
+              banned_phrases_json: string
+              sample_text: string | null
+            }
+          >(
+            `SELECT scope, entity_id, pov, banned_phrases_json, sample_text
+             FROM style_profiles WHERE id = ?`
+          )
+          .get('style-default')
+      ).toEqual({
+        scope: 'project',
+        entity_id: null,
+        pov: null,
+        banned_phrases_json: '[]',
+        sample_text: null
+      })
+
+      // Only one project-scoped profile is allowed.
+      expect(() => insertDefault.run('style-second', '第二份', now, now)).toThrow(/UNIQUE/)
+
+      const insertCharacter = fixture.sqlite.prepare<
+        [string, string, string, string, string]
+      >(
+        `INSERT INTO style_profiles (id, scope, entity_id, name, created_at, updated_at)
+         VALUES (?, 'character', ?, ?, ?, ?)`
+      )
+      expect(() =>
+        insertCharacter.run('style-char-1', 'entity-1', '林澈口吻', now, now)
+      ).not.toThrow()
+      expect(() =>
+        insertCharacter.run('style-char-2', 'entity-2', '旧船口吻', now, now)
+      ).not.toThrow()
+
+      expect(() =>
+        fixture.sqlite
+          .prepare<[string, string, string, string, string]>(
+            `INSERT INTO style_profiles (id, scope, name, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)`
+          )
+          .run('style-bad-scope', 'book', '坏作用域', now, now)
+      ).toThrow(/CHECK/)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('mirrors the v7 style profile table in the Drizzle schema', () => {
+    const fixture = createFixture()
+    try {
+      const now = nowIso()
+      fixture.db
+        .insert(styleProfiles)
+        .values({
+          id: 'style-1',
+          scope: 'project',
+          entityId: null,
+          name: '冷峻克制',
+          pov: '第三人称限知',
+          tense: '过去时',
+          narrativeDistance: '中距',
+          tone: '冷峻',
+          sentenceRhythm: '短句为主',
+          vocabulary: '朴实',
+          dialogueStyle: '简洁',
+          bannedPhrasesJson: ['仿佛', '似乎'],
+          sampleText: '雨停了。',
+          createdAt: now,
+          updatedAt: now
+        })
+        .run()
+
+      expect(
+        fixture.db
+          .select({
+            scope: styleProfiles.scope,
+            name: styleProfiles.name,
+            bannedPhrasesJson: styleProfiles.bannedPhrasesJson,
+            sampleText: styleProfiles.sampleText
+          })
+          .from(styleProfiles)
+          .where(eq(styleProfiles.id, 'style-1'))
+          .get()
+      ).toEqual({
+        scope: 'project',
+        name: '冷峻克制',
+        bannedPhrasesJson: ['仿佛', '似乎'],
+        sampleText: '雨停了。'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('migrates v1 to v7 with chapter, volume, revision, summary, and consistency tables', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v2-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1097,7 +1265,7 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 6 })
+      ).toEqual({ version: 7 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -1137,14 +1305,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 6 })
+      ).toEqual({ version: 7 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v2 database to v6 without losing data', () => {
+  it('upgrades an existing v2 database to v7 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v3-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1188,14 +1356,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 6 })
+      ).toEqual({ version: 7 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v3 database to v6 without losing data', () => {
+  it('upgrades an existing v3 database to v7 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v4-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1219,7 +1387,7 @@ describe('applyProjectMigrations', () => {
 
       applyProjectMigrations(db)
 
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6])
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
       expect(
         db
           .prepare<
@@ -1249,7 +1417,7 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('upgrades an existing v5 database to v6 without losing data', () => {
+  it('upgrades an existing v5 database to v7 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v6-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1284,10 +1452,16 @@ describe('applyProjectMigrations', () => {
       applyProjectMigrations(db)
 
       const rows = migrationRows(db)
-      expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6])
+      expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
       expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
+      expect(rows[6]).toMatchObject({ version: 7, description: 'quality' })
       expect(tableNames(db)).toEqual(PROJECT_TABLES)
       for (const table of V6_REVISION_TABLES) {
+        expect(
+          db.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()
+        ).toEqual({ count: 0 })
+      }
+      for (const table of V7_QUALITY_TABLES) {
         expect(
           db.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()
         ).toEqual({ count: 0 })
@@ -1326,6 +1500,14 @@ describe('applyProjectMigrations', () => {
       expect(
         db.prepare('SELECT status, summary FROM change_sets WHERE id = ?').get('cs-1')
       ).toEqual({ status: 'ready', summary: '升级后的变更' })
+
+      // New v7 tables are writable after the upgrade.
+      db.prepare<[string, string, string, string]>(
+        'INSERT INTO style_profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)'
+      ).run('style-1', '升级后的文风', now, now)
+      expect(
+        db.prepare('SELECT scope, name FROM style_profiles WHERE id = ?').get('style-1')
+      ).toEqual({ scope: 'project', name: '升级后的文风' })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -1339,7 +1521,7 @@ describe('applyProjectMigrations', () => {
       applyProjectMigrations(db)
       db.prepare<[number, string, string]>(
         'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
-      ).run(7, 'future', nowIso())
+      ).run(8, 'future', nowIso())
 
       let error: unknown
       try {
@@ -1350,8 +1532,8 @@ describe('applyProjectMigrations', () => {
 
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect((error as AppError).message).toContain('版本 7')
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+      expect((error as AppError).message).toContain('版本 8')
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -1597,7 +1779,7 @@ describe('applyProjectMigrations', () => {
         .run()
 
       expect(() => applyProjectMigrations(fixture.sqlite)).not.toThrow()
-      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6])
+      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(fixture.db.select().from(entities).all()).toHaveLength(1)
     } finally {
@@ -1868,15 +2050,15 @@ describe('applyProjectMigrations', () => {
           'project'
         )
 
-      apply(7, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
+      apply(8, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
       expect(tableNames(fixture.sqlite)).toContain('bundled_ok')
 
       expect(() =>
-        apply(8, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
-      ).toThrow(/008_test\.sql/)
+        apply(9, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
+      ).toThrow(/009_test\.sql/)
       expect(tableNames(fixture.sqlite)).not.toContain('bundled_bad')
       expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([
-        1, 2, 3, 4, 5, 6, 7
+        1, 2, 3, 4, 5, 6, 7, 8
       ])
     } finally {
       dispose(fixture)

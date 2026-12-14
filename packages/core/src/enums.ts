@@ -162,9 +162,13 @@ export type L0Severity = (typeof L0_SEVERITIES)[number]
 export const REVIEW_LAYERS = ['L0', 'L1', 'L2', 'L3'] as const
 export type ReviewLayer = (typeof REVIEW_LAYERS)[number]
 
-/** Issue layers the M4 review panel can show; L2/L3 are deferred. */
-export const REVIEW_ISSUE_LAYERS = ['L0', 'L1'] as const
+/** Issue layers persisted by review runs and shown by chapter/inbox panels. */
+export const REVIEW_ISSUE_LAYERS = ['L0', 'L1', 'L2', 'L3'] as const
 export type ReviewIssueLayer = (typeof REVIEW_ISSUE_LAYERS)[number]
+
+/** Scopes a review run can target; M6 adds volume and book long reviews. */
+export const REVIEW_SCOPES = ['chapter', 'volume', 'arc', 'book'] as const
+export type ReviewScope = (typeof REVIEW_SCOPES)[number]
 
 export const REVIEW_RUN_STATUSES = ['queued', 'running', 'done', 'error', 'cancelled'] as const
 export type ReviewRunStatus = (typeof REVIEW_RUN_STATUSES)[number]
@@ -309,3 +313,16 @@ export type ConsistencyExceptionTargetType = (typeof CONSISTENCY_EXCEPTION_TARGE
 
 export const CONSISTENCY_EXCEPTION_SCOPES = ['chapter', 'volume', 'arc', 'book'] as const
 export type ConsistencyExceptionScope = (typeof CONSISTENCY_EXCEPTION_SCOPES)[number]
+
+// ---------------------------------------------------------------------------
+// Style profiles, review inbox, and exports (M6)
+// ---------------------------------------------------------------------------
+
+export const STYLE_PROFILE_SCOPES = ['project', 'character'] as const
+export type StyleProfileScope = (typeof STYLE_PROFILE_SCOPES)[number]
+
+export const EXPORT_FORMATS = ['markdown', 'json', 'docx', 'epub', 'pdf'] as const
+export type ExportFormat = (typeof EXPORT_FORMATS)[number]
+
+export const EXPORT_RECORD_STATUSES = ['running', 'done', 'error'] as const
+export type ExportRecordStatus = (typeof EXPORT_RECORD_STATUSES)[number]

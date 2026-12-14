@@ -18,6 +18,8 @@ import type {
   DraftBibleKind,
   EntityStatus,
   EntityType,
+  ExportFormat,
+  ExportRecordStatus,
   FactOverrideAction,
   FactOverrideScope,
   FactOverrideStatus,
@@ -45,6 +47,8 @@ import type {
   ReviewLayer,
   ReviewPreset,
   ReviewRunStatus,
+  ReviewScope,
+  StyleProfileScope,
   TruthStatus,
   UsageFeature
 } from './enums'
@@ -702,6 +706,139 @@ export interface FactCorrectionRequest {
   patch?: FactOverridePayload
   assertion?: FactOverridePayload
   reason: string
+}
+
+// ---------------------------------------------------------------------------
+// Style profiles, review inbox, and exports (M6)
+// ---------------------------------------------------------------------------
+
+/** Advisory issue returned by the L2 volume or L3 book review model. */
+export interface LongReviewIssuePayload {
+  severity: L1Severity
+  category: L1Category
+  title: string
+  description: string
+  suggestion: string
+  chapterOrder: number | null
+  confidence: number
+}
+
+/** Strict structured-output contract for one volume-level L2 review call. */
+export interface L2Review {
+  issues: LongReviewIssuePayload[]
+}
+
+/** Strict structured-output contract for one book-level L3 review call. */
+export interface L3Review {
+  issues: LongReviewIssuePayload[]
+}
+
+/** Persisted project-wide style profile prepared for the renderer. */
+export interface StyleProfileView {
+  id: string
+  scope: StyleProfileScope
+  entityId: string | null
+  name: string
+  pov: string
+  tense: string
+  narrativeDistance: string
+  tone: string
+  sentenceRhythm: string
+  vocabulary: string
+  dialogueStyle: string
+  bannedPhrases: string[]
+  sampleText: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** Input for saving a style profile; validated with `StyleProfileInputSchema`. */
+export interface StyleProfileInput {
+  name: string
+  pov: string
+  tense: string
+  narrativeDistance: string
+  tone: string
+  sentenceRhythm: string
+  vocabulary: string
+  dialogueStyle: string
+  bannedPhrases: string[]
+  sampleText: string
+}
+
+/** Project review inbox issue row joined with chapter/volume context. */
+export interface ProjectReviewIssueView {
+  id: string
+  runId: string
+  layer: ReviewLayer
+  severity: ReviewIssueSeverity
+  category: ReviewIssueCategory
+  title: string
+  description: string
+  suggestion: string
+  anchorQuote: string | null
+  status: ReviewIssueStatus
+  dedupKey: string
+  resolutionReason: string | null
+  exceptionId: string | null
+  exceptionScope: ConsistencyExceptionScope | null
+  createdAt: string
+  chapterId: string | null
+  chapterTitle: string | null
+  volumeId: string | null
+  volumeTitle: string | null
+}
+
+/** Project review inbox L2/L3 run row with its resolved scope target. */
+export interface ProjectReviewRunView {
+  id: string
+  layer: ReviewLayer
+  scope: ReviewScope
+  targetId: string
+  targetTitle: string | null
+  status: ReviewRunStatus
+  model: string | null
+  promptVersionId: string | null
+  inputTokens: number
+  outputTokens: number
+  createdAt: string
+  finishedAt: string | null
+}
+
+/** Volume entry with canon chapter counts for long-review controls. */
+export interface ReviewInboxVolumeView {
+  id: string
+  title: string
+  order: number
+  canonChapterCount: number
+}
+
+/** Project-wide review inbox read model spanning L0-L3. */
+export interface ReviewInboxView {
+  issues: ProjectReviewIssueView[]
+  runs: ProjectReviewRunView[]
+  volumes: ReviewInboxVolumeView[]
+  staleChapterCount: number
+}
+
+/** Result of a successful canon snapshot export. */
+export interface ExportResultView {
+  id: string
+  format: ExportFormat
+  path: string
+  status: 'done'
+  createdAt: string
+}
+
+/** Persisted export attempt in `library.db.exports`. */
+export interface ExportRecordView {
+  id: string
+  projectId: string
+  format: ExportFormat
+  path: string
+  status: ExportRecordStatus
+  error: string | null
+  createdAt: string
 }
 
 /** Input for saving an AI provider. The plaintext key never leaves the main process. */

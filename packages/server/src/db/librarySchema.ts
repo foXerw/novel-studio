@@ -1,13 +1,14 @@
-import { USAGE_FEATURES } from '@novel-studio/core'
+import { EXPORT_FORMATS, EXPORT_RECORD_STATUSES, USAGE_FEATURES } from '@novel-studio/core'
 import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 
 /**
- * Drizzle mirror of the M1 `library.db` tables created by
- * `migrations/library/001_init.sql` (see `docs/02-data-model.md` §2).
+ * Drizzle mirror of the `library.db` tables created by
+ * `migrations/library/001_init.sql` (M1) and `002_exports.sql` (M6); see
+ * `docs/02-data-model.md` §2.
  *
  * The SQL migrations own the physical schema; these definitions provide typed
- * query building. `series`, `editor_sessions`, `templates`, and `exports` are
- * deferred to M2.
+ * query building. `series`, `editor_sessions`, and `templates` are deferred to
+ * later milestones.
  */
 
 const PROJECT_STATUSES = ['active', 'archived', 'trash'] as const
@@ -93,6 +94,25 @@ export const backups = sqliteTable('backups', {
   createdAt: text('created_at').notNull()
 })
 
+export const exportRecords = sqliteTable(
+  'exports',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    format: text('format', { enum: EXPORT_FORMATS }).notNull(),
+    path: text('path').notNull(),
+    status: text('status', { enum: EXPORT_RECORD_STATUSES }).notNull(),
+    error: text('error'),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [
+    index('idx_exports_project_id').on(table.projectId),
+    index('idx_exports_created_at').on(table.createdAt)
+  ]
+)
+
 export const schemaMigrations = sqliteTable('schema_migrations', {
   version: integer('version').primaryKey(),
   description: text('description').notNull(),
@@ -105,6 +125,7 @@ export const librarySchema = {
   aiProviders,
   usageLedger,
   backups,
+  exportRecords,
   schemaMigrations
 }
 

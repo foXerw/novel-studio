@@ -17,6 +17,8 @@ import type {
   ChapterView,
   ConsistencyOverview,
   ExtractionCandidate,
+  ExportRecordView,
+  ExportResultView,
   FactCorrectionRequest,
   FactOverridePayload,
   FactOverrideView,
@@ -26,10 +28,19 @@ import type {
   L0Issue,
   L1IssuePayload,
   L1Review,
+  L2Review,
+  L3Review,
+  LongReviewIssuePayload,
   ProjectCreateInput,
+  ProjectReviewIssueView,
+  ProjectReviewRunView,
+  ReviewInboxView,
+  ReviewInboxVolumeView,
   ReviewIssueView,
   ReviewRunView,
   StaleChapterView,
+  StyleProfileInput,
+  StyleProfileView,
   UsageSummary
 } from './types'
 import {
@@ -49,6 +60,8 @@ import {
   ChapterViewSchema,
   ConsistencyOverviewSchema,
   DraftPlanItemSchema,
+  ExportRecordViewSchema,
+  ExportResultViewSchema,
   ExtractionCandidateSchema,
   FactCorrectionRequestSchema,
   FactOverridePayloadSchema,
@@ -59,12 +72,28 @@ import {
   L0IssueSchema,
   L1IssuePayloadSchema,
   L1ReviewSchema,
+  L2ReviewSchema,
+  L3ReviewSchema,
+  LongReviewIssuePayloadSchema,
   ProjectCreateInputSchema,
+  ProjectReviewIssueViewSchema,
+  ProjectReviewRunViewSchema,
+  ReviewInboxViewSchema,
+  ReviewInboxVolumeViewSchema,
   ReviewIssueViewSchema,
   ReviewRunViewSchema,
   StaleChapterViewSchema,
+  StyleProfileInputSchema,
+  StyleProfileViewSchema,
   UsageSummarySchema
 } from './schemas'
+import {
+  EXPORT_FORMATS,
+  EXPORT_RECORD_STATUSES,
+  REVIEW_ISSUE_LAYERS,
+  REVIEW_SCOPES,
+  STYLE_PROFILE_SCOPES
+} from './enums'
 
 const validProject: ProjectCreateInput = {
   title: '星海拾荒者',
@@ -880,9 +909,14 @@ describe('ReviewIssueViewSchema', () => {
     expect(ReviewIssueViewSchema.parse(l0Blocker)).toEqual(l0Blocker)
   })
 
-  it('rejects deferred L2 layers', () => {
+  it('accepts L2 and L3 issue layers after M6 widening', () => {
+    for (const layer of ['L2', 'L3'] as const) {
+      expect(
+        ReviewIssueViewSchema.parse({ ...validReviewIssueView, layer }).layer
+      ).toBe(layer)
+    }
     expect(
-      ReviewIssueViewSchema.safeParse({ ...validReviewIssueView, layer: 'L2' }).success
+      ReviewIssueViewSchema.safeParse({ ...validReviewIssueView, layer: 'L4' }).success
     ).toBe(false)
   })
 
@@ -1400,5 +1434,498 @@ describe('AiSettingsInputSchema', () => {
         provider: { ...validAiSettings.provider, apiKey: '' }
       }).success
     ).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Long-form review, style profile, inbox, and export contracts (M6)
+// ---------------------------------------------------------------------------
+
+const validLongIssue: LongReviewIssuePayload = {
+  severity: 'medium',
+  category: 'pacing',
+  title: '第二卷中段节奏松散',
+  description: '中段连续三章缺少推进主线的事件。',
+  suggestion: '合并日常章节，提前引入反派线索。',
+  chapterOrder: 12,
+  confidence: 0.68
+}
+
+const validStyleProfileInput: StyleProfileInput = {
+  name: '冷峻克制',
+  pov: '第三人称限知',
+  tense: '过去时',
+  narrativeDistance: '中距',
+  tone: '冷峻克制',
+  sentenceRhythm: '短句为主，段末留白',
+  vocabulary: '口语与书面语平衡',
+  dialogueStyle: '少用副词，对话推进剧情',
+  bannedPhrases: ['仿佛', '不禁'],
+  sampleText: '雨停在半空。'
+}
+
+const validStyleProfileView: StyleProfileView = {
+  id: 'style-1',
+  scope: 'project',
+  entityId: null,
+  name: validStyleProfileInput.name,
+  pov: validStyleProfileInput.pov,
+  tense: validStyleProfileInput.tense,
+  narrativeDistance: validStyleProfileInput.narrativeDistance,
+  tone: validStyleProfileInput.tone,
+  sentenceRhythm: validStyleProfileInput.sentenceRhythm,
+  vocabulary: validStyleProfileInput.vocabulary,
+  dialogueStyle: validStyleProfileInput.dialogueStyle,
+  bannedPhrases: validStyleProfileInput.bannedPhrases,
+  sampleText: validStyleProfileInput.sampleText,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z'
+}
+
+const validProjectReviewIssue: ProjectReviewIssueView = {
+  id: 'issue-1',
+  runId: 'run-l2',
+  layer: 'L2',
+  severity: 'medium',
+  category: 'pacing',
+  title: '第二卷中段节奏松散',
+  description: '中段连续三章缺少推进主线的事件。',
+  suggestion: '合并日常章节，提前引入反派线索。',
+  anchorQuote: null,
+  status: 'open',
+  dedupKey: 'l2:volume-2:pacing:第二卷中段节奏松散',
+  resolutionReason: null,
+  exceptionId: null,
+  exceptionScope: null,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  chapterId: 'chapter-12',
+  chapterTitle: '第十二章 雪线',
+  volumeId: 'volume-2',
+  volumeTitle: '第二卷 归途'
+}
+
+const validProjectReviewRun: ProjectReviewRunView = {
+  id: 'run-l2',
+  layer: 'L2',
+  scope: 'volume',
+  targetId: 'volume-2',
+  targetTitle: '第二卷 归途',
+  status: 'done',
+  model: 'test-model',
+  promptVersionId: 'volume.reviewL2.v1',
+  inputTokens: 12000,
+  outputTokens: 800,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  finishedAt: '2026-01-01T00:00:05.000Z'
+}
+
+const validInboxVolume: ReviewInboxVolumeView = {
+  id: 'volume-2',
+  title: '第二卷 归途',
+  order: 2,
+  canonChapterCount: 3
+}
+
+const validReviewInbox: ReviewInboxView = {
+  issues: [validProjectReviewIssue],
+  runs: [validProjectReviewRun],
+  volumes: [validInboxVolume],
+  staleChapterCount: 1
+}
+
+const validExportResult: ExportResultView = {
+  id: 'export-1',
+  format: 'markdown',
+  path: '/tmp/project/exports/export-1',
+  status: 'done',
+  createdAt: '2026-01-01T00:00:00.000Z'
+}
+
+const validExportRecord: ExportRecordView = {
+  id: 'export-1',
+  projectId: 'project-1',
+  format: 'json',
+  path: '/tmp/project/exports/export-1',
+  status: 'running',
+  error: null,
+  createdAt: '2026-01-01T00:00:00.000Z'
+}
+
+describe('M6 enums', () => {
+  it('widens issue layers to L0-L3 and defines review, style, and export enums', () => {
+    expect(REVIEW_ISSUE_LAYERS).toEqual(['L0', 'L1', 'L2', 'L3'])
+    expect(REVIEW_SCOPES).toEqual(['chapter', 'volume', 'arc', 'book'])
+    expect(STYLE_PROFILE_SCOPES).toEqual(['project', 'character'])
+    expect(EXPORT_FORMATS).toEqual(['markdown', 'json', 'docx', 'epub', 'pdf'])
+    expect(EXPORT_RECORD_STATUSES).toEqual(['running', 'done', 'error'])
+  })
+})
+
+describe('LongReviewIssuePayloadSchema', () => {
+  it('accepts a valid issue and a null chapter order', () => {
+    expect(LongReviewIssuePayloadSchema.parse(validLongIssue)).toEqual(validLongIssue)
+    expect(
+      LongReviewIssuePayloadSchema.parse({ ...validLongIssue, chapterOrder: null })
+    ).toEqual({ ...validLongIssue, chapterOrder: null })
+  })
+
+  it('rejects blocker severity, safety category, and empty titles', () => {
+    expect(
+      LongReviewIssuePayloadSchema.safeParse({ ...validLongIssue, severity: 'blocker' }).success
+    ).toBe(false)
+    expect(
+      LongReviewIssuePayloadSchema.safeParse({ ...validLongIssue, category: 'safety' }).success
+    ).toBe(false)
+    expect(
+      LongReviewIssuePayloadSchema.safeParse({ ...validLongIssue, title: '' }).success
+    ).toBe(false)
+  })
+
+  it('requires a positive integer chapter order or null and a 0..1 confidence', () => {
+    for (const chapterOrder of [0, -1, 1.5, '12']) {
+      expect(
+        LongReviewIssuePayloadSchema.safeParse({ ...validLongIssue, chapterOrder }).success
+      ).toBe(false)
+    }
+    for (const confidence of [-0.1, 1.1]) {
+      expect(
+        LongReviewIssuePayloadSchema.safeParse({ ...validLongIssue, confidence }).success
+      ).toBe(false)
+    }
+    expect(
+      LongReviewIssuePayloadSchema.safeParse({ ...validLongIssue, confidence: 1 }).success
+    ).toBe(true)
+  })
+
+  it('rejects unknown fields', () => {
+    expect(
+      LongReviewIssuePayloadSchema.safeParse({ ...validLongIssue, anchorQuote: '引文' }).success
+    ).toBe(false)
+  })
+})
+
+describe('L2ReviewSchema and L3ReviewSchema', () => {
+  it('accept an issues array and reject unknown top-level fields', () => {
+    const validL2: L2Review = { issues: [validLongIssue] }
+    const validL3: L3Review = { issues: [validLongIssue] }
+    expect(L2ReviewSchema.parse(validL2)).toEqual(validL2)
+    expect(L3ReviewSchema.parse(validL3)).toEqual(validL3)
+    expect(L2ReviewSchema.safeParse({ ...validL2, model: 'extra' }).success).toBe(false)
+    expect(L3ReviewSchema.safeParse({ ...validL3, summary: 'extra' }).success).toBe(false)
+  })
+
+  it('reject invalid nested issues', () => {
+    expect(
+      L2ReviewSchema.safeParse({ issues: [{ ...validLongIssue, severity: 'blocker' }] }).success
+    ).toBe(false)
+    expect(
+      L3ReviewSchema.safeParse({ issues: [{ ...validLongIssue, chapterOrder: 0 }] }).success
+    ).toBe(false)
+  })
+})
+
+describe('StyleProfileInputSchema', () => {
+  it('accepts a valid input and trims the name', () => {
+    expect(StyleProfileInputSchema.parse(validStyleProfileInput)).toEqual(validStyleProfileInput)
+    expect(
+      StyleProfileInputSchema.parse({ ...validStyleProfileInput, name: '  冷峻克制  ' }).name
+    ).toBe('冷峻克制')
+  })
+
+  it('requires a non-blank name of at most 100 characters', () => {
+    for (const name of ['', '   ', '长'.repeat(101)]) {
+      expect(
+        StyleProfileInputSchema.safeParse({ ...validStyleProfileInput, name }).success
+      ).toBe(false)
+    }
+    expect(
+      StyleProfileInputSchema.safeParse({ ...validStyleProfileInput, name: '长'.repeat(100) })
+        .success
+    ).toBe(true)
+  })
+
+  it('caps every text field at 500 characters', () => {
+    const textFields = [
+      'pov',
+      'tense',
+      'narrativeDistance',
+      'tone',
+      'sentenceRhythm',
+      'vocabulary',
+      'dialogueStyle'
+    ] as const
+    for (const field of textFields) {
+      expect(
+        StyleProfileInputSchema.safeParse({
+          ...validStyleProfileInput,
+          [field]: '长'.repeat(500)
+        }).success
+      ).toBe(true)
+      expect(
+        StyleProfileInputSchema.safeParse({
+          ...validStyleProfileInput,
+          [field]: '长'.repeat(501)
+        }).success
+      ).toBe(false)
+    }
+  })
+
+  it('caps banned phrases at 50 items of 100 characters each', () => {
+    expect(
+      StyleProfileInputSchema.safeParse({
+        ...validStyleProfileInput,
+        bannedPhrases: Array.from({ length: 50 }, (_, index) => `短语${index}`)
+      }).success
+    ).toBe(true)
+    expect(
+      StyleProfileInputSchema.safeParse({
+        ...validStyleProfileInput,
+        bannedPhrases: Array.from({ length: 51 }, (_, index) => `短语${index}`)
+      }).success
+    ).toBe(false)
+    expect(
+      StyleProfileInputSchema.safeParse({
+        ...validStyleProfileInput,
+        bannedPhrases: ['长'.repeat(100)]
+      }).success
+    ).toBe(true)
+    expect(
+      StyleProfileInputSchema.safeParse({
+        ...validStyleProfileInput,
+        bannedPhrases: ['长'.repeat(101)]
+      }).success
+    ).toBe(false)
+  })
+
+  it('caps sampleText at 4000 characters and rejects unknown fields', () => {
+    expect(
+      StyleProfileInputSchema.safeParse({
+        ...validStyleProfileInput,
+        sampleText: '长'.repeat(4000)
+      }).success
+    ).toBe(true)
+    expect(
+      StyleProfileInputSchema.safeParse({
+        ...validStyleProfileInput,
+        sampleText: '长'.repeat(4001)
+      }).success
+    ).toBe(false)
+    expect(
+      StyleProfileInputSchema.safeParse({ ...validStyleProfileInput, scope: 'project' }).success
+    ).toBe(false)
+  })
+})
+
+describe('StyleProfileViewSchema', () => {
+  it('accepts project and character scoped views', () => {
+    expect(StyleProfileViewSchema.parse(validStyleProfileView)).toEqual(validStyleProfileView)
+    const characterView: StyleProfileView = {
+      ...validStyleProfileView,
+      id: 'style-2',
+      scope: 'character',
+      entityId: 'entity-1',
+      name: '林澈口吻'
+    }
+    expect(StyleProfileViewSchema.parse(characterView)).toEqual(characterView)
+  })
+
+  it('rejects invalid scope, bannedPhrases, and unknown fields', () => {
+    expect(
+      StyleProfileViewSchema.safeParse({ ...validStyleProfileView, scope: 'book' }).success
+    ).toBe(false)
+    expect(
+      StyleProfileViewSchema.safeParse({ ...validStyleProfileView, bannedPhrases: '仿佛' }).success
+    ).toBe(false)
+    expect(
+      StyleProfileViewSchema.safeParse({ ...validStyleProfileView, extra: true }).success
+    ).toBe(false)
+  })
+})
+
+describe('ProjectReviewIssueViewSchema', () => {
+  it('accepts an L2 issue and an L0 blocker with exception linkage', () => {
+    expect(ProjectReviewIssueViewSchema.parse(validProjectReviewIssue)).toEqual(
+      validProjectReviewIssue
+    )
+    const exceptionIssue: ProjectReviewIssueView = {
+      ...validProjectReviewIssue,
+      id: 'issue-l0',
+      layer: 'L0',
+      severity: 'blocker',
+      category: 'consistency',
+      status: 'exception',
+      resolutionReason: '作者声明例外',
+      exceptionId: 'exception-1',
+      exceptionScope: 'chapter',
+      chapterId: null,
+      chapterTitle: null,
+      volumeId: null,
+      volumeTitle: null
+    }
+    expect(ProjectReviewIssueViewSchema.parse(exceptionIssue)).toEqual(exceptionIssue)
+  })
+
+  it('rejects invalid enums, non-string fields, and unknown fields', () => {
+    const invalidFields: Array<Record<string, unknown>> = [
+      { layer: 'L4' },
+      { severity: 'fatal' },
+      { category: 'nonsense' },
+      { status: 'pending' },
+      { exceptionScope: 'project' },
+      { chapterId: 12 },
+      { title: '' },
+      { extra: true }
+    ]
+    for (const patch of invalidFields) {
+      expect(
+        ProjectReviewIssueViewSchema.safeParse({ ...validProjectReviewIssue, ...patch }).success
+      ).toBe(false)
+    }
+  })
+})
+
+describe('ProjectReviewRunViewSchema', () => {
+  it('accepts L2 volume and L3 book runs with nullable fields', () => {
+    expect(ProjectReviewRunViewSchema.parse(validProjectReviewRun)).toEqual(
+      validProjectReviewRun
+    )
+    const queuedBookRun: ProjectReviewRunView = {
+      ...validProjectReviewRun,
+      id: 'run-l3',
+      layer: 'L3',
+      scope: 'book',
+      targetId: 'project-1',
+      targetTitle: '星海拾荒者',
+      status: 'queued',
+      model: null,
+      promptVersionId: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      finishedAt: null
+    }
+    expect(ProjectReviewRunViewSchema.parse(queuedBookRun)).toEqual(queuedBookRun)
+  })
+
+  it('rejects bad enums, negative or non-integer tokens, and unknown fields', () => {
+    const invalidFields: Array<Record<string, unknown>> = [
+      { layer: 'L4' },
+      { scope: 'project' },
+      { status: 'ok' },
+      { inputTokens: -1 },
+      { outputTokens: 1.5 },
+      { targetId: '' },
+      { extra: true }
+    ]
+    for (const patch of invalidFields) {
+      expect(
+        ProjectReviewRunViewSchema.safeParse({ ...validProjectReviewRun, ...patch }).success
+      ).toBe(false)
+    }
+  })
+})
+
+describe('ReviewInboxViewSchema', () => {
+  it('accepts empty and populated inboxes', () => {
+    expect(ReviewInboxViewSchema.parse(validReviewInbox)).toEqual(validReviewInbox)
+    const empty: ReviewInboxView = {
+      issues: [],
+      runs: [],
+      volumes: [],
+      staleChapterCount: 0
+    }
+    expect(ReviewInboxViewSchema.parse(empty)).toEqual(empty)
+  })
+
+  it('rejects negative counts, missing fields, and bad nested rows', () => {
+    expect(
+      ReviewInboxViewSchema.safeParse({ ...validReviewInbox, staleChapterCount: -1 }).success
+    ).toBe(false)
+    expect(
+      ReviewInboxViewSchema.safeParse({ ...validReviewInbox, staleChapterCount: 1.5 }).success
+    ).toBe(false)
+    const missingVolumes: Partial<ReviewInboxView> = { ...validReviewInbox }
+    delete missingVolumes.volumes
+    expect(ReviewInboxViewSchema.safeParse(missingVolumes).success).toBe(false)
+    expect(
+      ReviewInboxViewSchema.safeParse({
+        ...validReviewInbox,
+        volumes: [{ ...validInboxVolume, canonChapterCount: -1 }]
+      }).success
+    ).toBe(false)
+    expect(
+      ReviewInboxViewSchema.safeParse({
+        ...validReviewInbox,
+        issues: [{ ...validProjectReviewIssue, layer: 'L4' }]
+      }).success
+    ).toBe(false)
+    expect(ReviewInboxViewSchema.safeParse({ ...validReviewInbox, extra: true }).success).toBe(
+      false
+    )
+  })
+
+  it('validates volume rows independently', () => {
+    expect(ReviewInboxVolumeViewSchema.parse(validInboxVolume)).toEqual(validInboxVolume)
+    expect(
+      ReviewInboxVolumeViewSchema.safeParse({ ...validInboxVolume, order: 0 }).success
+    ).toBe(true)
+    expect(
+      ReviewInboxVolumeViewSchema.safeParse({ ...validInboxVolume, order: -1 }).success
+    ).toBe(false)
+    expect(
+      ReviewInboxVolumeViewSchema.safeParse({ ...validInboxVolume, title: '' }).success
+    ).toBe(false)
+  })
+})
+
+describe('ExportResultViewSchema', () => {
+  it('accepts a completed snapshot result', () => {
+    expect(ExportResultViewSchema.parse(validExportResult)).toEqual(validExportResult)
+  })
+
+  it('rejects non-done statuses, unsupported formats, and unknown fields', () => {
+    const invalidFields: Array<Record<string, unknown>> = [
+      { status: 'running' },
+      { status: 'error' },
+      { format: 'html' },
+      { path: '' },
+      { id: '' },
+      { extra: true }
+    ]
+    for (const patch of invalidFields) {
+      expect(
+        ExportResultViewSchema.safeParse({ ...validExportResult, ...patch }).success
+      ).toBe(false)
+    }
+  })
+})
+
+describe('ExportRecordViewSchema', () => {
+  it('accepts running, done, and error records', () => {
+    expect(ExportRecordViewSchema.parse(validExportRecord)).toEqual(validExportRecord)
+    for (const status of ['done', 'error'] as const) {
+      const record: ExportRecordView = {
+        ...validExportRecord,
+        status,
+        error: status === 'error' ? '磁盘已满' : null
+      }
+      expect(ExportRecordViewSchema.parse(record)).toEqual(record)
+    }
+  })
+
+  it('rejects invalid enums, missing error, and unknown fields', () => {
+    const invalidFields: Array<Record<string, unknown>> = [
+      { status: 'pending' },
+      { format: 'html' },
+      { projectId: '' },
+      { extra: true }
+    ]
+    for (const patch of invalidFields) {
+      expect(
+        ExportRecordViewSchema.safeParse({ ...validExportRecord, ...patch }).success
+      ).toBe(false)
+    }
+    const missingError: Partial<ExportRecordView> = { ...validExportRecord }
+    delete missingError.error
+    expect(ExportRecordViewSchema.safeParse(missingError).success).toBe(false)
   })
 })

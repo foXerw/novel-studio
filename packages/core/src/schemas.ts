@@ -20,6 +20,8 @@ import {
   DRAFT_BIBLE_KINDS,
   ENTITY_STATUSES,
   ENTITY_TYPES,
+  EXPORT_FORMATS,
+  EXPORT_RECORD_STATUSES,
   FACT_DEPENDENCY_RELATIONS,
   FACT_DEPENDENCY_SOURCES,
   FACT_DEPENDENCY_STATUSES,
@@ -50,6 +52,8 @@ import {
   REVIEW_LAYERS,
   REVIEW_PRESETS,
   REVIEW_RUN_STATUSES,
+  REVIEW_SCOPES,
+  STYLE_PROFILE_SCOPES,
   SUMMARY_STATUSES,
   TRUTH_STATUSES,
   USAGE_FEATURES
@@ -91,6 +95,8 @@ import type {
   ExtractedForeshadow,
   ExtractedKnowledge,
   ExtractionCandidate,
+  ExportRecordView,
+  ExportResultView,
   FactCorrectionRequest,
   FactOverridePayload,
   FactOverrideView,
@@ -103,14 +109,23 @@ import type {
   L0Issue,
   L1IssuePayload,
   L1Review,
+  L2Review,
+  L3Review,
+  LongReviewIssuePayload,
   PlanItemRow,
   ProjectCreateInput,
   ProjectManifest,
+  ProjectReviewIssueView,
+  ProjectReviewRunView,
   ProjectSummary,
+  ReviewInboxView,
+  ReviewInboxVolumeView,
   ReviewIssueView,
   ReviewRunView,
   StaleChapterView,
   StoryContract,
+  StyleProfileInput,
+  StyleProfileView,
   UsageFeatureSummary,
   UsageSummary
 } from './types'
@@ -150,6 +165,10 @@ export const L0SeveritySchema = z.enum(L0_SEVERITIES)
 export const ReviewLayerSchema = z.enum(REVIEW_LAYERS)
 export const ReviewIssueLayerSchema = z.enum(REVIEW_ISSUE_LAYERS)
 export const ReviewRunStatusSchema = z.enum(REVIEW_RUN_STATUSES)
+export const ReviewScopeSchema = z.enum(REVIEW_SCOPES)
+export const StyleProfileScopeSchema = z.enum(STYLE_PROFILE_SCOPES)
+export const ExportFormatSchema = z.enum(EXPORT_FORMATS)
+export const ExportRecordStatusSchema = z.enum(EXPORT_RECORD_STATUSES)
 export const ReviewIssueSeveritySchema = z.enum(REVIEW_ISSUE_SEVERITIES)
 export const ReviewIssueCategorySchema = z.enum(REVIEW_ISSUE_CATEGORIES)
 export const ReviewIssueStatusSchema = z.enum(REVIEW_ISSUE_STATUSES)
@@ -1059,6 +1078,153 @@ export const FactCorrectionRequestSchema: z.ZodType<FactCorrectionRequest> = z
       })
     }
   })
+
+// ---------------------------------------------------------------------------
+// Style profiles, review inbox, and exports (M6)
+// ---------------------------------------------------------------------------
+
+/** Strict L2/L3 model-output contract: advisory issues with an optional chapter order. */
+export const LongReviewIssuePayloadSchema: z.ZodType<LongReviewIssuePayload> = z
+  .object({
+    severity: L1SeveritySchema,
+    category: L1CategorySchema,
+    title: z.string().min(1),
+    description: z.string(),
+    suggestion: z.string(),
+    chapterOrder: z.number().int().positive().nullable(),
+    confidence: z.number().min(0).max(1)
+  })
+  .strict()
+
+export const L2ReviewSchema: z.ZodType<L2Review> = z
+  .object({
+    issues: z.array(LongReviewIssuePayloadSchema)
+  })
+  .strict()
+
+export const L3ReviewSchema: z.ZodType<L3Review> = z
+  .object({
+    issues: z.array(LongReviewIssuePayloadSchema)
+  })
+  .strict()
+
+const StyleProfileTextSchema = z.string().max(500)
+
+export const StyleProfileInputSchema: z.ZodType<StyleProfileInput> = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    pov: StyleProfileTextSchema,
+    tense: StyleProfileTextSchema,
+    narrativeDistance: StyleProfileTextSchema,
+    tone: StyleProfileTextSchema,
+    sentenceRhythm: StyleProfileTextSchema,
+    vocabulary: StyleProfileTextSchema,
+    dialogueStyle: StyleProfileTextSchema,
+    bannedPhrases: z.array(z.string().max(100)).max(50),
+    sampleText: z.string().max(4000)
+  })
+  .strict()
+
+export const StyleProfileViewSchema: z.ZodType<StyleProfileView> = z
+  .object({
+    id: ExtractionIdSchema,
+    scope: StyleProfileScopeSchema,
+    entityId: ExtractionIdSchema.nullable(),
+    name: z.string().min(1),
+    pov: z.string(),
+    tense: z.string(),
+    narrativeDistance: z.string(),
+    tone: z.string(),
+    sentenceRhythm: z.string(),
+    vocabulary: z.string(),
+    dialogueStyle: z.string(),
+    bannedPhrases: z.array(z.string()),
+    sampleText: z.string(),
+    createdAt: z.string(),
+    updatedAt: z.string()
+  })
+  .strict()
+
+export const ProjectReviewIssueViewSchema: z.ZodType<ProjectReviewIssueView> = z
+  .object({
+    id: ExtractionIdSchema,
+    runId: ExtractionIdSchema,
+    layer: ReviewLayerSchema,
+    severity: ReviewIssueSeveritySchema,
+    category: ReviewIssueCategorySchema,
+    title: z.string().min(1),
+    description: z.string(),
+    suggestion: z.string(),
+    anchorQuote: z.string().nullable(),
+    status: ReviewIssueStatusSchema,
+    dedupKey: z.string(),
+    resolutionReason: z.string().nullable(),
+    exceptionId: ExtractionIdSchema.nullable(),
+    exceptionScope: ConsistencyExceptionScopeSchema.nullable(),
+    createdAt: z.string(),
+    chapterId: ExtractionIdSchema.nullable(),
+    chapterTitle: z.string().nullable(),
+    volumeId: ExtractionIdSchema.nullable(),
+    volumeTitle: z.string().nullable()
+  })
+  .strict()
+
+export const ProjectReviewRunViewSchema: z.ZodType<ProjectReviewRunView> = z
+  .object({
+    id: ExtractionIdSchema,
+    layer: ReviewLayerSchema,
+    scope: ReviewScopeSchema,
+    targetId: ExtractionIdSchema,
+    targetTitle: z.string().nullable(),
+    status: ReviewRunStatusSchema,
+    model: z.string().nullable(),
+    promptVersionId: z.string().nullable(),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    createdAt: z.string(),
+    finishedAt: z.string().nullable()
+  })
+  .strict()
+
+export const ReviewInboxVolumeViewSchema: z.ZodType<ReviewInboxVolumeView> = z
+  .object({
+    id: ExtractionIdSchema,
+    title: z.string().min(1),
+    order: z.number().int().nonnegative(),
+    canonChapterCount: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const ReviewInboxViewSchema: z.ZodType<ReviewInboxView> = z
+  .object({
+    issues: z.array(ProjectReviewIssueViewSchema),
+    runs: z.array(ProjectReviewRunViewSchema),
+    volumes: z.array(ReviewInboxVolumeViewSchema),
+    staleChapterCount: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const ExportResultViewSchema: z.ZodType<ExportResultView> = z
+  .object({
+    id: ExtractionIdSchema,
+    format: ExportFormatSchema,
+    path: z.string().min(1),
+    status: z.literal('done'),
+    createdAt: z.string()
+  })
+  .strict()
+
+export const ExportRecordViewSchema: z.ZodType<ExportRecordView> = z
+  .object({
+    id: ExtractionIdSchema,
+    projectId: ExtractionIdSchema,
+    format: ExportFormatSchema,
+    path: z.string().min(1),
+    status: ExportRecordStatusSchema,
+    error: z.string().nullable(),
+    createdAt: z.string()
+  })
+  .strict()
 
 // ---------------------------------------------------------------------------
 // AI settings

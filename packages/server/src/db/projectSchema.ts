@@ -42,6 +42,7 @@ import {
   REVIEW_LAYERS,
   REVIEW_PRESETS,
   REVIEW_RUN_STATUSES,
+  STYLE_PROFILE_SCOPES,
   SUMMARY_SCOPES,
   SUMMARY_STATUSES,
   TRUTH_STATUSES,
@@ -63,14 +64,14 @@ import {
  * Drizzle mirror of the `project.db` tables created by
  * `migrations/project/001_init.sql` (M1), `002_chapters.sql` (M2),
  * `003_consistency.sql` (M3), `004_review.sql` (M4),
- * `005_review_prompt_version.sql` (M4), and `006_revision.sql` (M5); see
+ * `005_review_prompt_version.sql` (M4), `006_revision.sql` (M5), and
+ * `007_quality.sql` (M6); see
  * `docs/02-data-model.md` §3.2, §4.1, §4.2, §4.3, §4.4, §4.5, §4.6, §4.7, §4.8.
  *
  * The SQL migration owns the physical schema; these definitions provide typed
  * query building. `schema_migrations` is created by the migration runner and is
  * intentionally not mirrored here. `arcs`, `scenes`, `fact_corrections`,
- * `style_profiles`, `job_events`, and the M6 Bible/plan/anchor link tables
- * remain deferred.
+ * `job_events`, and the M7+ Bible/plan/anchor link tables remain deferred.
  */
 
 export const ENTITY_ALIAS_KINDS = ['name', 'nickname', 'title', 'pronoun', 'other'] as const
@@ -839,6 +840,40 @@ export const factOverrides = sqliteTable(
   ]
 )
 
+// ---------------------------------------------------------------------------
+// Style profiles (M6, migration 007)
+// ---------------------------------------------------------------------------
+
+/** Persistent project/character style profile; M6 stores one project-scoped row (§4.2). */
+export const styleProfiles = sqliteTable(
+  'style_profiles',
+  {
+    id: text('id').primaryKey(),
+    scope: text('scope', { enum: STYLE_PROFILE_SCOPES }).notNull().default('project'),
+    entityId: text('entity_id'),
+    name: text('name').notNull(),
+    pov: text('pov'),
+    tense: text('tense'),
+    narrativeDistance: text('narrative_distance'),
+    tone: text('tone'),
+    sentenceRhythm: text('sentence_rhythm'),
+    vocabulary: text('vocabulary'),
+    dialogueStyle: text('dialogue_style'),
+    bannedPhrasesJson: text('banned_phrases_json', { mode: 'json' })
+      .$type<string[]>()
+      .notNull(),
+    sampleText: text('sample_text'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('uq_style_profiles_project')
+      .on(table.scope)
+      .where(sql`${table.scope} = 'project'`),
+    index('idx_style_profiles_entity').on(table.entityId)
+  ]
+)
+
 export const jobs = sqliteTable(
   'jobs',
   {
@@ -911,6 +946,7 @@ export const projectSchema = {
   impactEvidence,
   consistencyExceptions,
   factOverrides,
+  styleProfiles,
   jobs,
   auditLog
 }
