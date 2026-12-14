@@ -8,6 +8,7 @@ import {
   type ChapterContextSection,
   type ChapterPlan,
   type ChapterView,
+  type ConsistencyExceptionScope,
   type EntityRow,
   type FactPredicate,
   type NarrativeMode,
@@ -45,6 +46,7 @@ const LABELS = {
   bible: 'Bible 设定',
   entities: '实体',
   anchors: '锚点',
+  exceptions: '作者声明例外',
   worldState: '世界状态',
   claims: '声称与信念',
   knowledge: '角色认知',
@@ -224,6 +226,19 @@ function formatAnchors(anchors: AnchorRow[]): string {
       return description === '' ? header : `${header}\n${description}`
     })
     .join('\n\n')
+}
+
+function exceptionScopeLabel(scope: ConsistencyExceptionScope): string {
+  return scope === 'book' ? '全书' : '本章'
+}
+
+/** Renders active author-declared exceptions as one line each with scope. */
+function formatExceptions(
+  exceptions: readonly { reason: string; scope: ConsistencyExceptionScope }[]
+): string {
+  return exceptions
+    .map((exception) => `- ${exception.reason}（范围：${exceptionScopeLabel(exception.scope)}）`)
+    .join('\n')
 }
 
 /** Lookup tables derived from the blueprint, used to render state-slice rows. */
@@ -427,9 +442,10 @@ function summaryLabel(summary: RecentChapterSummary): string {
 /**
  * Applies the documented drop order: oldest summary sections first, then
  * `entities`, `bible`, `previous-ending`, `claims`, and finally `world-state`.
- * `story`, `chapter-plan`, `anchors`, `knowledge`, `foreshadows`, and
- * `instruction` are never dropped. Each dropped section's label is recorded; if
- * the mandatory remainder still exceeds budget, `预算仍超出` is appended.
+ * `story`, `chapter-plan`, `anchors`, `exceptions`, `knowledge`,
+ * `foreshadows`, and `instruction` are never dropped. Each dropped section's
+ * label is recorded; if the mandatory remainder still exceeds budget,
+ * `预算仍超出` is appended.
  */
 function applyBudget(
   sections: ChapterContextSection[],
@@ -470,9 +486,11 @@ function applyBudget(
  * Assembles the read-only, budgeted context preview for one chapter from the
  * approved blueprint plus canon sources: the state slice strictly before
  * chapter N (world facts, claims/beliefs, character knowledge, open
- * foreshadows), prior `active` chapter summaries, and the nearest earlier canon
- * chapter's ending. Draft revisions, pending candidates, and staged draft
- * summaries never enter the preview, and nothing is written or materialized.
+ * foreshadows), active author-declared exceptions (book-scoped or scoped to
+ * this chapter), prior `active` chapter summaries, and the nearest earlier
+ * canon chapter's ending. Draft revisions, pending candidates, revoked
+ * exceptions, and staged draft summaries never enter the preview, and nothing
+ * is written or materialized.
  */
 export class ChapterContextService {
   private readonly blueprint: BlueprintRepository
@@ -531,6 +549,13 @@ export class ChapterContextService {
     }
 
     sections.push(makeSection('anchors', LABELS.anchors, formatAnchors(blueprint.anchors)))
+
+    // Active author exceptions (book-scoped everywhere, chapter-scoped to their
+    // chapter) sit right after anchors and are never dropped by applyBudget.
+    const exceptions = this.consistency.listActiveExceptionsForChapter(view.chapter.id)
+    if (exceptions.length > 0) {
+      sections.push(makeSection('exceptions', LABELS.exceptions, formatExceptions(exceptions)))
+    }
 
     // The state slice is evaluated strictly before the target chapter's
     // narrative order (order - 1) and its opening story tick, so a revision is

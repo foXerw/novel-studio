@@ -2630,6 +2630,78 @@ describe('ChapterRepository.commit analysis gate', () => {
       dispose(fixture)
     }
   })
+
+  it('allows commit when the open L0 blocker is covered by an active exception', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const ids = candidateEntityIds(fixture)
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates: [mixedConfidenceCandidates(ids)[0]!],
+        issues: [makeL0Issue({ severity: 'blocker', dedupKey: 'l0:blocker' })]
+      })
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      const issue = consistency.listReviewIssues(fixture.chapterId, fixture.revisionId)[0]!
+      consistency.createExceptionForIssue({
+        issueId: issue.id,
+        reason: '作者确认保留',
+        scope: 'chapter'
+      })
+
+      const view = fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      expect(view.chapter.status).toBe('canon')
+      expect(countTableRows(fixture.sqlite, 'facts')).toBe(1)
+      expect(
+        consistency
+          .listReviewIssues(fixture.chapterId, fixture.revisionId)
+          .find((candidate) => candidate.id === issue.id)
+      ).toMatchObject({
+        status: 'exception',
+        resolutionReason: '作者确认保留',
+        exceptionScope: 'chapter'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('re-blocks commit after the exception covering an open L0 blocker is revoked', () => {
+    const fixture = createDraftFixture({ analyze: false })
+    try {
+      const ids = candidateEntityIds(fixture)
+      makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId, {
+        candidates: [mixedConfidenceCandidates(ids)[0]!],
+        issues: [makeL0Issue({ severity: 'blocker', dedupKey: 'l0:blocker' })]
+      })
+      const consistency = new ConsistencyRepository(fixture.sqlite)
+      const issue = consistency.listReviewIssues(fixture.chapterId, fixture.revisionId)[0]!
+      const exceptionId = consistency.createExceptionForIssue({
+        issueId: issue.id,
+        reason: '临时例外',
+        scope: 'book'
+      })
+      consistency.revokeException(exceptionId)
+
+      const error = captureAppError(() =>
+        fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('本章存在未解决的硬冲突')
+      expect(fixture.chapters.get(fixture.chapterId).chapter.status).toBe('drafting')
+      expect(countTableRows(fixture.sqlite, 'facts')).toBe(0)
+      expect(
+        consistency
+          .listReviewIssues(fixture.chapterId, fixture.revisionId)
+          .find((candidate) => candidate.id === issue.id)
+      ).toMatchObject({
+        status: 'open',
+        resolutionReason: null,
+        exceptionId: null,
+        exceptionScope: null
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
 })
 
 describe('ChapterRepository.commit candidate application', () => {

@@ -1,7 +1,9 @@
 import {
   AppError,
+  CONSISTENCY_EXCEPTION_SCOPES,
   L1ReviewSchema,
   type ChapterReviewView,
+  type ConsistencyExceptionScope,
   type L1IssuePayload
 } from '@novel-studio/core'
 import {
@@ -114,8 +116,10 @@ export class ChapterReviewService {
       // Only approved anchors inform the review.
       anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null),
       entities: blueprint.entities,
-      // R12: M4 renders the full prior state slice without a review token budget.
-      stateSlice: this.consistency.stateSlice(chapterView.chapter.order, null),
+      // R12/R15: the full prior state slice is evaluated strictly before the
+      // review chapter (order - 1), so a revision's own old canon rows never
+      // leak into its advisory review; the heading still uses chapter.order.
+      stateSlice: this.consistency.stateSlice(chapterView.chapter.order - 1, null),
       recentSummaries: this.chapters.listRecentSummaries(3, chapterView.chapter.order),
       rubric: L1_REVIEW_RUBRIC
     })
@@ -267,10 +271,52 @@ export class ChapterReviewService {
       throw new AppError('INVALID_INPUT', '只能驳回未处理的问题')
     }
     if (issue.layer === 'L0' && issue.severity === 'blocker') {
-      throw new AppError('INVALID_INPUT', 'L0 硬冲突不能驳回，请修复或走 M5 例外流程')
+      throw new AppError('INVALID_INPUT', 'L0 硬冲突不能驳回，请修复或标为例外')
     }
 
     this.consistency.dismissReviewIssue(issueId, trimmed)
     return this.getView(issue.chapterId)
+  }
+
+  /**
+   * Marks one open L0 blocker as an author-declared exception with a required
+   * trimmed reason and scope. The exception unblocks Canon commit while active;
+   * `revokeException` later reopens the issue and restores the gate.
+   */
+  addException(
+    issueId: string,
+    reason: string,
+    scope: ConsistencyExceptionScope
+  ): ChapterReviewView {
+    const trimmed = reason.trim()
+    if (trimmed === '') {
+      throw new AppError('INVALID_INPUT', '例外理由不能为空')
+    }
+    if (!CONSISTENCY_EXCEPTION_SCOPES.includes(scope)) {
+      throw new AppError('INVALID_INPUT', '无效的例外范围')
+    }
+
+    const issue = this.consistency.getReviewIssue(issueId)
+    if (issue === null) {
+      throw new AppError('NOT_FOUND', '问题不存在')
+    }
+    if (issue.status !== 'open') {
+      throw new AppError('INVALID_INPUT', '只能处理未处理的问题')
+    }
+    if (!(issue.layer === 'L0' && issue.severity === 'blocker')) {
+      throw new AppError('INVALID_INPUT', '只有阻断定稿的 L0 硬冲突可以标为例外')
+    }
+
+    this.consistency.createExceptionForIssue({ issueId, reason: trimmed, scope })
+    return this.getView(issue.chapterId)
+  }
+
+  /**
+   * Revokes a previously created exception, reopening the linked issue(s) in
+   * the same transaction, and returns the updated chapter review view.
+   */
+  revokeException(exceptionId: string): ChapterReviewView {
+    const { chapterId } = this.consistency.revokeException(exceptionId)
+    return this.getView(chapterId)
   }
 }

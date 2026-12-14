@@ -1698,7 +1698,7 @@ describe('createIpcHandlers', () => {
       ok: false,
       error: {
         code: 'INVALID_INPUT',
-        message: 'L0 硬冲突不能驳回，请修复或走 M5 例外流程'
+        message: 'L0 硬冲突不能驳回，请修复或标为例外'
       }
     })
 

@@ -427,6 +427,56 @@ function seedPendingFactCandidate(
     )
 }
 
+interface SeedExceptionOptions {
+  chapterId: string
+  scope: 'chapter' | 'volume' | 'arc' | 'book'
+  reason: string
+  revoked?: boolean
+}
+
+/**
+ * Inserts one L0 blocker issue plus its consistency exception for a chapter's
+ * review run, mirroring what `ChapterReviewService.addException` writes.
+ */
+function seedException(
+  sqlite: SqliteDatabase,
+  options: SeedExceptionOptions
+): { exceptionId: string; issueId: string } {
+  const now = nowIso()
+  const runId = newId()
+  sqlite
+    .prepare<[string, string, string, string, string]>(
+      `INSERT INTO review_runs (
+         id, scope, target_id, revision_id, layer, status, started_at, finished_at, created_at
+       ) VALUES (?, 'chapter', ?, NULL, 'L0', 'done', ?, ?, ?)`
+    )
+    .run(runId, options.chapterId, now, now, now)
+  const issueId = newId()
+  sqlite
+    .prepare<[string, string, string, string]>(
+      `INSERT INTO review_issues (
+         id, run_id, severity, category, title, status, created_at, updated_at
+       ) VALUES (?, ?, 'blocker', 'consistency', 'L0 硬冲突', 'exception', ?, ?)`
+    )
+    .run(issueId, runId, now, now)
+  const exceptionId = newId()
+  sqlite
+    .prepare<[string, string, string, string, string, string | null]>(
+      `INSERT INTO consistency_exceptions (
+         id, target_type, target_id, reason, scope, created_by, created_at, revoked_at
+       ) VALUES (?, 'issue', ?, ?, ?, 'user', ?, ?)`
+    )
+    .run(
+      exceptionId,
+      issueId,
+      options.reason,
+      options.scope,
+      now,
+      options.revoked === true ? now : null
+    )
+  return { exceptionId, issueId }
+}
+
 /**
  * Real file-backed project database driven through the real blueprint/chapter
  * repositories. The approved blueprint always carries one must anchor (needed
@@ -1342,5 +1392,127 @@ describe('ChapterContextService state slice', () => {
     expect(knowledge?.content).not.toContain('本章旧认知。')
     expect(foreshadows?.content).toContain('前一章伏笔')
     expect(foreshadows?.content).not.toContain('本章旧伏笔')
+  })
+})
+
+describe('ChapterContextService exceptions', () => {
+  it('includes chapter-scoped exceptions only for the target chapter', () => {
+    const fixture = createContextFixture()
+    const [first, second, third] = fixture.chapterIds
+    seedException(fixture.sqlite, {
+      chapterId: second!,
+      scope: 'chapter',
+      reason: '第二章允许旧设定'
+    })
+
+    expect(
+      fixture.context.preview(first!).sections.some((section) => section.id === 'exceptions')
+    ).toBe(false)
+    expect(
+      fixture.context.preview(second!).sections.find((section) => section.id === 'exceptions')
+    ).toMatchObject({
+      id: 'exceptions',
+      label: '作者声明例外',
+      content: '- 第二章允许旧设定（范围：本章）'
+    })
+    expect(
+      fixture.context.preview(third!).sections.some((section) => section.id === 'exceptions')
+    ).toBe(false)
+  })
+
+  it('applies book-scoped exceptions to every chapter', () => {
+    const fixture = createContextFixture()
+    const [first, second, third] = fixture.chapterIds
+    seedException(fixture.sqlite, {
+      chapterId: second!,
+      scope: 'book',
+      reason: '全书通用例外'
+    })
+
+    for (const chapterId of [first!, second!, third!]) {
+      expect(
+        fixture.context.preview(chapterId).sections.find((section) => section.id === 'exceptions')
+      ).toMatchObject({
+        label: '作者声明例外',
+        content: '- 全书通用例外（范围：全书）',
+        included: true
+      })
+    }
+  })
+
+  it('excludes revoked exceptions and scopes without chapter mapping', () => {
+    const fixture = createContextFixture()
+    const second = fixture.chapterIds[1]!
+    seedException(fixture.sqlite, {
+      chapterId: second,
+      scope: 'chapter',
+      reason: '已撤销例外',
+      revoked: true
+    })
+    seedException(fixture.sqlite, {
+      chapterId: second,
+      scope: 'volume',
+      reason: '卷范围例外'
+    })
+    seedException(fixture.sqlite, {
+      chapterId: second,
+      scope: 'arc',
+      reason: '弧范围例外'
+    })
+
+    const preview = fixture.context.preview(second)
+    expect(preview.sections.some((section) => section.id === 'exceptions')).toBe(false)
+    expect(JSON.stringify(preview)).not.toContain('已撤销例外')
+  })
+
+  it('places exceptions after anchors and before state sections with scope labels', () => {
+    const fixture = createContextFixture()
+    const [first, second, third] = fixture.chapterIds
+    const hero = entityIdByName(fixture.sqlite, '少年')
+    seedFact(fixture.sqlite, {
+      chapterId: first!,
+      order: 1,
+      subjectId: hero,
+      predicate: 'has_ability',
+      value: '听见影子说话'
+    })
+    seedException(fixture.sqlite, {
+      chapterId: second!,
+      scope: 'chapter',
+      reason: '本章例外'
+    })
+    seedException(fixture.sqlite, {
+      chapterId: third!,
+      scope: 'book',
+      reason: '全书例外'
+    })
+
+    const preview = fixture.context.preview(second!)
+    const ids = preview.sections.map((section) => section.id)
+    const exceptions = preview.sections.find((section) => section.id === 'exceptions')!
+
+    expect(exceptions).toMatchObject({
+      label: '作者声明例外',
+      content: '- 本章例外（范围：本章）\n- 全书例外（范围：全书）'
+    })
+    expect(ids.indexOf('exceptions')).toBe(ids.indexOf('anchors') + 1)
+    expect(ids.indexOf('exceptions')).toBeLessThan(ids.indexOf('world-state'))
+    expect(exceptions.estimatedTokens).toBe(estimateTokens(exceptions.content))
+  })
+
+  it('never drops the exceptions section for budget reasons', () => {
+    const fixture = createContextFixture({ budgetTokens: 1 })
+    const second = fixture.chapterIds[1]!
+    seedException(fixture.sqlite, {
+      chapterId: second,
+      scope: 'chapter',
+      reason: '即使预算不足也不能丢弃的作者例外'
+    })
+
+    const preview = fixture.context.preview(second)
+    const exceptions = preview.sections.find((section) => section.id === 'exceptions')!
+    expect(exceptions.included).toBe(true)
+    expect(preview.droppedFor).not.toContain('作者声明例外')
+    expect(preview.droppedFor).toContain('预算仍超出')
   })
 })

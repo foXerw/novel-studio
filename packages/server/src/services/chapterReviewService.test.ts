@@ -7,6 +7,7 @@ import {
   nowIso,
   type BlueprintDraft,
   type ChapterContextPreview,
+  type ConsistencyExceptionScope,
   type ExtractedFact,
   type L1IssuePayload
 } from '@novel-studio/core'
@@ -472,6 +473,60 @@ function insertCandidate(fixture: ReviewFixture): string {
       now
     )
   return candidateId
+}
+
+/** Inserts one committed fact and its reveal for the L1 prior-state slice tests. */
+function insertCommittedFact(
+  fixture: ReviewFixture,
+  input: { chapterId: string; order: number; value: string }
+): void {
+  const now = nowIso()
+  const factId = newId()
+  fixture.projectSqlite
+    .prepare<[string, string, string, string, number, string, string, string]>(
+      `INSERT INTO facts (
+         id, subject_id, predicate, value_json, revealed_in_chapter_id, revealed_in_order,
+         asserted_in_chapter_id, narrative_mode, truth_status, confidence, status, created_at,
+         updated_at
+       ) VALUES (?, ?, 'has_ability', ?, ?, ?, ?, 'reality', 'true', 0.9, 'active', ?, ?)`
+    )
+    .run(
+      factId,
+      fixture.ids.hero,
+      JSON.stringify(input.value),
+      input.chapterId,
+      input.order,
+      input.chapterId,
+      now,
+      now
+    )
+  fixture.projectSqlite
+    .prepare<[string, string, string, number, string]>(
+      `INSERT INTO fact_reveals (
+         id, fact_id, chapter_id, "order", truth_status, narrative_mode, created_at
+       ) VALUES (?, ?, ?, ?, 'true', 'reality', ?)`
+    )
+    .run(newId(), factId, input.chapterId, input.order, now)
+}
+
+interface ExceptionRow {
+  id: string
+  target_type: string
+  target_id: string
+  reason: string
+  scope: string
+  created_by: string
+  created_at: string
+  revoked_at: string | null
+}
+
+function exceptionRows(fixture: ReviewFixture): ExceptionRow[] {
+  return fixture.projectSqlite
+    .prepare<[], ExceptionRow>(
+      `SELECT id, target_type, target_id, reason, scope, created_by, created_at, revoked_at
+       FROM consistency_exceptions ORDER BY rowid`
+    )
+    .all()
 }
 
 function recordFixtureUsage(
@@ -1200,6 +1255,41 @@ describe('ChapterReviewService revision scoping', () => {
       dispose(fixture)
     }
   })
+
+  it('excludes own-chapter committed facts from the L1 prior-state slice (R15)', async () => {
+    const fixture = createFixture()
+    try {
+      const chapterOrder = fixture.chapters.get(fixture.chapterId).chapter.order
+      expect(chapterOrder).toBe(2)
+      insertCommittedFact(fixture, {
+        chapterId: fixture.chapterOneId,
+        order: 1,
+        value: '前章已确认事实'
+      })
+      insertCommittedFact(fixture, {
+        chapterId: fixture.chapterId,
+        order: chapterOrder,
+        value: '本章旧定稿事实'
+      })
+
+      const provider = makeProvider([makeIssue()])
+      await fixture.service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'review-model'
+      })
+
+      const prompt = provider.calls[0]!.prompt
+      // The chapter heading keeps the real chapter order, not order - 1.
+      expect(prompt).toContain('第 2 章：第二章 无光之城')
+      expect(prompt).toContain('状态切片（第 1 章之前）')
+      expect(prompt).toContain('前章已确认事实')
+      expect(prompt).not.toContain('本章旧定稿事实')
+    } finally {
+      dispose(fixture)
+    }
+  })
 })
 
 describe('ChapterReviewService.dismissIssue', () => {
@@ -1248,7 +1338,7 @@ describe('ChapterReviewService.dismissIssue', () => {
     }
   })
 
-  it('rejects dismissing an L0 blocker with the exact M5 guidance', () => {
+  it('rejects dismissing an L0 blocker with the exception guidance', () => {
     const fixture = createFixture()
     try {
       insertL0RunWithIssues(fixture, [{ severity: 'blocker', title: 'L0 硬冲突' }])
@@ -1263,7 +1353,7 @@ describe('ChapterReviewService.dismissIssue', () => {
       expectAppError(
         error,
         'INVALID_INPUT',
-        'L0 硬冲突不能驳回，请修复或走 M5 例外流程'
+        'L0 硬冲突不能驳回，请修复或标为例外'
       )
       expect(fixture.service.getView(fixture.chapterId).issues[0]?.status).toBe('open')
     } finally {
@@ -1283,6 +1373,177 @@ describe('ChapterReviewService.dismissIssue', () => {
         status: 'dismissed',
         resolutionReason: '已确认可接受'
       })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterReviewService.addException and revokeException', () => {
+  it('marks an open L0 blocker as a scoped exception with a trimmed reason', () => {
+    const fixture = createFixture()
+    try {
+      insertL0RunWithIssues(fixture, [{ severity: 'blocker', title: 'L0 硬冲突' }])
+      const issue = fixture.service.getView(fixture.chapterId).issues[0]!
+
+      const view = fixture.service.addException(issue.id, '  尊重旧设定  ', 'chapter')
+      const updated = view.issues.find((candidate) => candidate.id === issue.id)!
+      expect(updated).toMatchObject({
+        layer: 'L0',
+        severity: 'blocker',
+        status: 'exception',
+        resolutionReason: '尊重旧设定',
+        exceptionScope: 'chapter'
+      })
+      expect(updated.exceptionId).toEqual(expect.any(String))
+
+      const rows = exceptionRows(fixture)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        id: updated.exceptionId,
+        target_type: 'issue',
+        target_id: issue.id,
+        reason: '尊重旧设定',
+        scope: 'chapter',
+        created_by: 'user',
+        revoked_at: null
+      })
+      expect(Number.isFinite(Date.parse(rows[0]!.created_at))).toBe(true)
+      expect(fixture.consistency.listActiveExceptionsForChapter(fixture.chapterId)).toEqual([
+        { id: updated.exceptionId, reason: '尊重旧设定', scope: 'chapter' }
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('validates the reason, scope, issue existence, and open status', () => {
+    const fixture = createFixture()
+    try {
+      const empty = (() => {
+        try {
+          fixture.service.addException('missing-issue', '   ', 'chapter')
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(empty, 'INVALID_INPUT', '例外理由不能为空')
+
+      const badScope = (() => {
+        try {
+          fixture.service.addException(
+            'missing-issue',
+            '理由',
+            'galaxy' as ConsistencyExceptionScope
+          )
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(badScope, 'INVALID_INPUT', '无效的例外范围')
+
+      const unknown = (() => {
+        try {
+          fixture.service.addException('missing-issue', '理由', 'book')
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(unknown, 'NOT_FOUND', '问题不存在')
+
+      insertL0RunWithIssues(fixture, [{ severity: 'blocker', title: 'L0 硬冲突' }])
+      const issue = fixture.service.getView(fixture.chapterId).issues[0]!
+      fixture.service.addException(issue.id, '作者确认', 'book')
+
+      const nonOpen = (() => {
+        try {
+          fixture.service.addException(issue.id, '再次声明', 'chapter')
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(nonOpen, 'INVALID_INPUT', '只能处理未处理的问题')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects marking non-blocker L0 issues and L1 issues as exceptions', async () => {
+    const fixture = createFixture()
+    try {
+      insertL0RunWithIssues(fixture, [{ severity: 'high', title: 'L0 警告' }])
+      const warning = fixture.service
+        .getView(fixture.chapterId)
+        .issues.find((issue) => issue.title === 'L0 警告')!
+      const l0Error = (() => {
+        try {
+          fixture.service.addException(warning.id, '理由', 'chapter')
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(l0Error, 'INVALID_INPUT', '只有阻断定稿的 L0 硬冲突可以标为例外')
+
+      // Clear the open L0 warning so it cannot confuse the L1 lookup.
+      fixture.service.dismissIssue(warning.id, '已确认')
+      const view = await fixture.service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: makeProvider([makeIssue({ severity: 'high' })]),
+        model: 'review-model'
+      })
+      const l1Issue = view.issues.find((issue) => issue.layer === 'L1')!
+      const l1Error = (() => {
+        try {
+          fixture.service.addException(l1Issue.id, '理由', 'chapter')
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(l1Error, 'INVALID_INPUT', '只有阻断定稿的 L0 硬冲突可以标为例外')
+      expect(exceptionRows(fixture)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('revokes an exception, reopens the issue, and rejects repeat or unknown revokes', () => {
+    const fixture = createFixture()
+    try {
+      insertL0RunWithIssues(fixture, [{ severity: 'blocker', title: 'L0 硬冲突' }])
+      const issue = fixture.service.getView(fixture.chapterId).issues[0]!
+      const added = fixture.service.addException(issue.id, '临时例外', 'chapter')
+      const exceptionId = added.issues.find((candidate) => candidate.id === issue.id)!
+        .exceptionId!
+
+      const revoked = fixture.service.revokeException(exceptionId)
+      expect(revoked.issues.find((candidate) => candidate.id === issue.id)).toMatchObject({
+        status: 'open',
+        resolutionReason: null,
+        exceptionId: null,
+        exceptionScope: null
+      })
+      const row = exceptionRows(fixture)[0]!
+      expect(row.revoked_at).toEqual(expect.any(String))
+      expect(fixture.consistency.listActiveExceptionsForChapter(fixture.chapterId)).toEqual([])
+
+      const repeat = (() => {
+        try {
+          fixture.service.revokeException(exceptionId)
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(repeat, 'INVALID_INPUT', '例外已撤销')
+
+      const unknown = (() => {
+        try {
+          fixture.service.revokeException('missing-exception')
+        } catch (error) {
+          return error
+        }
+      })()
+      expectAppError(unknown, 'NOT_FOUND', '例外不存在')
     } finally {
       dispose(fixture)
     }

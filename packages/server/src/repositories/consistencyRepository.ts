@@ -10,6 +10,7 @@ import {
   type ChapterAnalysisView,
   type ChapterStatus,
   type ChapterTime,
+  type ConsistencyExceptionScope,
   type ExtractedEvent,
   type ExtractedFact,
   type ExtractedForeshadow,
@@ -23,12 +24,13 @@ import {
   type ReviewIssueView,
   type ReviewRunView
 } from '@novel-studio/core'
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { alias } from 'drizzle-orm/sqlite-core'
 import {
   chapters,
   chapterRevisions,
+  consistencyExceptions,
   extractionRuns,
   factCandidates,
   factReveals,
@@ -134,6 +136,20 @@ export interface ReviewIssueRef {
   layer: ReviewIssueLayer
   severity: ReviewIssueSeverity
   status: ReviewIssueStatus
+}
+
+/** Input for marking one open L0 blocker as an author exception. */
+export interface CreateIssueExceptionInput {
+  issueId: string
+  reason: string
+  scope: ConsistencyExceptionScope
+}
+
+/** One active exception note injected into chapter generation context. */
+export interface ActiveExceptionNote {
+  id: string
+  reason: string
+  scope: ConsistencyExceptionScope
 }
 
 interface CandidateRowBase {
@@ -865,6 +881,8 @@ export class ConsistencyRepository {
   /**
    * Every persisted L0/L1 issue for one chapter revision, all statuses: open
    * findings first, then severity blocker→info, then insertion order.
+   * `exceptionId`/`exceptionScope` are resolved from the linked active or
+   * revoked exception row, and are null when the issue has never been excepted.
    */
   listReviewIssues(chapterId: string, revisionId: string): ReviewIssueView[] {
     return this.db
@@ -881,10 +899,16 @@ export class ConsistencyRepository {
         status: reviewIssues.status,
         dedupKey: reviewIssues.dedupKey,
         resolutionReason: reviewIssues.resolutionReason,
+        exceptionId: reviewIssues.exceptionId,
+        exceptionScope: consistencyExceptions.scope,
         createdAt: reviewIssues.createdAt
       })
       .from(reviewIssues)
       .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+      .leftJoin(
+        consistencyExceptions,
+        eq(consistencyExceptions.id, reviewIssues.exceptionId)
+      )
       .where(
         and(
           eq(reviewRuns.targetId, chapterId),
@@ -911,8 +935,8 @@ export class ConsistencyRepository {
         status: row.status,
         dedupKey: row.dedupKey ?? '',
         resolutionReason: row.resolutionReason,
-        exceptionId: null,
-        exceptionScope: null,
+        exceptionId: row.exceptionId,
+        exceptionScope: row.exceptionId === null ? null : (row.exceptionScope ?? null),
         createdAt: row.createdAt
       }))
   }
@@ -952,6 +976,175 @@ export class ConsistencyRepository {
       .set({ status: 'dismissed', resolutionReason: reason, updatedAt: nowIso() })
       .where(eq(reviewIssues.id, issueId))
       .run()
+  }
+
+  /**
+   * Creates one exception for an open issue and marks the issue `exception` in
+   * one transaction. The row is bound to an `issue` target; the service owns
+   * reason/scope/L0-blocker validation. Returns the new exception id.
+   */
+  createExceptionForIssue(input: CreateIssueExceptionInput): string {
+    const id = newId()
+    const now = nowIso()
+    this.db.transaction((tx) => {
+      const issue = tx
+        .select({ id: reviewIssues.id, status: reviewIssues.status })
+        .from(reviewIssues)
+        .where(eq(reviewIssues.id, input.issueId))
+        .get()
+      if (issue === undefined) {
+        // Foreign-key failure would surface as SQLITE_CONSTRAINT; keep the
+        // repository's failure typed instead.
+        throw new AppError('NOT_FOUND', '问题不存在')
+      }
+      if (issue.status !== 'open') {
+        throw new AppError('INVALID_INPUT', '只能处理未处理的问题')
+      }
+
+      tx.insert(consistencyExceptions)
+        .values({
+          id,
+          targetType: 'issue',
+          targetId: input.issueId,
+          reason: input.reason,
+          scope: input.scope,
+          createdBy: 'user',
+          createdAt: now,
+          revokedAt: null
+        })
+        .run()
+      const updated = tx
+        .update(reviewIssues)
+        .set({
+          status: 'exception',
+          exceptionId: id,
+          resolutionReason: input.reason,
+          updatedAt: now
+        })
+        .where(and(eq(reviewIssues.id, input.issueId), eq(reviewIssues.status, 'open')))
+        .run()
+      if (updated.changes === 0) {
+        throw new AppError('INVALID_INPUT', '只能处理未处理的问题')
+      }
+    })
+    return id
+  }
+
+  /**
+   * Revokes one exception and reopens every issue it covers (`open`, clearing
+   * `exception_id` and `resolution_reason`) in one transaction. Returns the
+   * linked issue run's chapter id so the caller can rebuild its review view.
+   */
+  revokeException(exceptionId: string): { chapterId: string } {
+    const now = nowIso()
+    return this.db.transaction((tx) => {
+      const exception = tx
+        .select({
+          id: consistencyExceptions.id,
+          targetType: consistencyExceptions.targetType,
+          targetId: consistencyExceptions.targetId,
+          revokedAt: consistencyExceptions.revokedAt
+        })
+        .from(consistencyExceptions)
+        .where(eq(consistencyExceptions.id, exceptionId))
+        .get()
+      if (exception === undefined) {
+        throw new AppError('NOT_FOUND', '例外不存在')
+      }
+      if (exception.revokedAt !== null) {
+        throw new AppError('INVALID_INPUT', '例外已撤销')
+      }
+
+      const linked = tx
+        .select({ id: reviewIssues.id, chapterId: reviewRuns.targetId })
+        .from(reviewIssues)
+        .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+        .where(
+          and(
+            eq(reviewIssues.exceptionId, exceptionId),
+            eq(reviewIssues.status, 'exception')
+          )
+        )
+        .all()
+
+      let chapterId: string | undefined = linked[0]?.chapterId
+      if (chapterId === undefined && exception.targetType === 'issue') {
+        const target = tx
+          .select({ chapterId: reviewRuns.targetId })
+          .from(reviewIssues)
+          .innerJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+          .where(eq(reviewIssues.id, exception.targetId))
+          .get()
+        chapterId = target?.chapterId
+      }
+      if (chapterId === undefined) {
+        throw new AppError('NOT_FOUND', '问题不存在')
+      }
+
+      tx.update(consistencyExceptions)
+        .set({ revokedAt: now })
+        .where(eq(consistencyExceptions.id, exceptionId))
+        .run()
+      if (linked.length > 0) {
+        tx.update(reviewIssues)
+          .set({
+            status: 'open',
+            exceptionId: null,
+            resolutionReason: null,
+            updatedAt: now
+          })
+          .where(
+            and(
+              inArray(
+                reviewIssues.id,
+                linked.map((row) => row.id)
+              ),
+              eq(reviewIssues.status, 'exception')
+            )
+          )
+          .run()
+      }
+
+      return { chapterId }
+    })
+  }
+
+  /**
+   * Active exception notes relevant to one chapter's generation context:
+   * book-scoped exceptions apply everywhere, chapter-scoped exceptions apply to
+   * the chapter targeted by their issue's run. Revoked rows, orphaned issue
+   * links, and scopes without chapter mapping (volume/arc in M5) are excluded.
+   */
+  listActiveExceptionsForChapter(chapterId: string): ActiveExceptionNote[] {
+    return this.db
+      .select({
+        id: consistencyExceptions.id,
+        reason: consistencyExceptions.reason,
+        scope: consistencyExceptions.scope
+      })
+      .from(consistencyExceptions)
+      .leftJoin(
+        reviewIssues,
+        and(
+          eq(consistencyExceptions.targetType, 'issue'),
+          eq(reviewIssues.id, consistencyExceptions.targetId)
+        )
+      )
+      .leftJoin(reviewRuns, eq(reviewRuns.id, reviewIssues.runId))
+      .where(
+        and(
+          isNull(consistencyExceptions.revokedAt),
+          or(
+            eq(consistencyExceptions.scope, 'book'),
+            and(
+              eq(consistencyExceptions.scope, 'chapter'),
+              eq(reviewRuns.targetId, chapterId)
+            )
+          )
+        )
+      )
+      .orderBy(consistencyExceptions.createdAt, sql`consistency_exceptions.rowid asc`)
+      .all()
   }
 
   /**

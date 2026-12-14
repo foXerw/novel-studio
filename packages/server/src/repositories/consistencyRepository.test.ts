@@ -2107,3 +2107,206 @@ describe('ConsistencyRepository candidate views and resolution', () => {
     }
   })
 })
+
+function seedBlockerIssue(
+  fixture: Fixture,
+  chapterId: string,
+  revisionId: string,
+  title = '能力冲突'
+): string {
+  fixture.repo.saveL0Run(chapterId, revisionId, [
+    blockerIssue({ title, dedupKey: `l0:${chapterId}:${revisionId}` })
+  ])
+  const issue = fixture.repo
+    .listReviewIssues(chapterId, revisionId)
+    .find((candidate) => candidate.status === 'open')
+  if (issue === undefined) {
+    throw new Error('测试夹具缺少 L0 blocker')
+  }
+  return issue.id
+}
+
+describe('ConsistencyRepository review exceptions', () => {
+  it('creates an issue exception and maps exception fields onto review issues', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      fixture.repo.saveL0Run('chapter-1', 'revision-1', [
+        blockerIssue(),
+        blockerIssue({ severity: 'high', dedupKey: 'l0:warning', title: 'L0 警告' })
+      ])
+      const issues = fixture.repo.listReviewIssues('chapter-1', 'revision-1')
+      const blocker = issues.find((issue) => issue.severity === 'blocker')!
+      const warning = issues.find((issue) => issue.severity === 'high')!
+
+      const exceptionId = fixture.repo.createExceptionForIssue({
+        issueId: blocker.id,
+        reason: '作者确认旧设定优先',
+        scope: 'chapter'
+      })
+
+      const raw = fixture.sqlite
+        .prepare<
+          [string],
+          {
+            id: string
+            target_type: string
+            target_id: string
+            reason: string
+            scope: string
+            created_by: string
+            created_at: string
+            revoked_at: string | null
+          }
+        >(
+          `SELECT id, target_type, target_id, reason, scope, created_by, created_at, revoked_at
+           FROM consistency_exceptions WHERE id = ?`
+        )
+        .get(exceptionId)
+      expect(raw).toMatchObject({
+        id: exceptionId,
+        target_type: 'issue',
+        target_id: blocker.id,
+        reason: '作者确认旧设定优先',
+        scope: 'chapter',
+        created_by: 'user',
+        revoked_at: null
+      })
+      expect(Number.isFinite(Date.parse(raw!.created_at))).toBe(true)
+
+      const mapped = fixture.repo
+        .listReviewIssues('chapter-1', 'revision-1')
+        .find((issue) => issue.id === blocker.id)
+      expect(mapped).toMatchObject({
+        status: 'exception',
+        resolutionReason: '作者确认旧设定优先',
+        exceptionId,
+        exceptionScope: 'chapter'
+      })
+      const mappedWarning = fixture.repo
+        .listReviewIssues('chapter-1', 'revision-1')
+        .find((issue) => issue.id === warning.id)
+      expect(mappedWarning).toMatchObject({
+        status: 'open',
+        resolutionReason: null,
+        exceptionId: null,
+        exceptionScope: null
+      })
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-1')).toEqual([
+        { id: exceptionId, reason: '作者确认旧设定优先', scope: 'chapter' }
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('revokes an exception, reopens its issue, and rejects repeat or unknown revokes', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      const issueId = seedBlockerIssue(fixture, 'chapter-1', 'revision-1')
+      const exceptionId = fixture.repo.createExceptionForIssue({
+        issueId,
+        reason: '临时例外',
+        scope: 'book'
+      })
+
+      expect(fixture.repo.revokeException(exceptionId)).toEqual({ chapterId: 'chapter-1' })
+
+      const raw = fixture.sqlite
+        .prepare<[string], { revoked_at: string | null }>(
+          'SELECT revoked_at FROM consistency_exceptions WHERE id = ?'
+        )
+        .get(exceptionId)
+      expect(raw?.revoked_at).toEqual(expect.any(String))
+
+      const reopened = fixture.repo
+        .listReviewIssues('chapter-1', 'revision-1')
+        .find((issue) => issue.id === issueId)
+      expect(reopened).toMatchObject({
+        status: 'open',
+        resolutionReason: null,
+        exceptionId: null,
+        exceptionScope: null
+      })
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-1')).toEqual([])
+
+      const repeat = captureAppError(() => fixture.repo.revokeException(exceptionId))
+      expect(repeat.code).toBe('INVALID_INPUT')
+      expect(repeat.message).toBe('例外已撤销')
+
+      const unknown = captureAppError(() => fixture.repo.revokeException('missing-exception'))
+      expect(unknown.code).toBe('NOT_FOUND')
+      expect(unknown.message).toBe('例外不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('lists active chapter-scoped exceptions for their chapter and book-scoped for all chapters', () => {
+    const fixture = createFixture()
+    try {
+      insertChapter(fixture.sqlite, 'chapter-1', 1)
+      insertChapter(fixture.sqlite, 'chapter-2', 2)
+      insertChapter(fixture.sqlite, 'chapter-3', 3)
+      insertRevision(fixture.sqlite, 'revision-1', 'chapter-1')
+      insertRevision(fixture.sqlite, 'revision-2', 'chapter-2')
+      insertRevision(fixture.sqlite, 'revision-3', 'chapter-3')
+
+      const firstIssue = seedBlockerIssue(fixture, 'chapter-1', 'revision-1')
+      const secondIssue = seedBlockerIssue(fixture, 'chapter-2', 'revision-2')
+      const thirdIssue = seedBlockerIssue(fixture, 'chapter-3', 'revision-3')
+
+      const firstId = fixture.repo.createExceptionForIssue({
+        issueId: firstIssue,
+        reason: '第一章例外',
+        scope: 'chapter'
+      })
+      const bookId = fixture.repo.createExceptionForIssue({
+        issueId: secondIssue,
+        reason: '全书例外',
+        scope: 'book'
+      })
+      const thirdId = fixture.repo.createExceptionForIssue({
+        issueId: thirdIssue,
+        reason: '第三章例外',
+        scope: 'chapter'
+      })
+
+      // A revoked exception never reaches any chapter's context.
+      insertRevision(fixture.sqlite, 'revision-1b', 'chapter-1', 2)
+      const revokedIssue = seedBlockerIssue(fixture, 'chapter-1', 'revision-1b')
+      const revokedId = fixture.repo.createExceptionForIssue({
+        issueId: revokedIssue,
+        reason: '已撤销例外',
+        scope: 'book'
+      })
+      fixture.repo.revokeException(revokedId)
+
+      // Volume scope has no mapping in M5 and is excluded.
+      insertRevision(fixture.sqlite, 'revision-1c', 'chapter-1', 3)
+      const volumeIssue = seedBlockerIssue(fixture, 'chapter-1', 'revision-1c')
+      fixture.repo.createExceptionForIssue({
+        issueId: volumeIssue,
+        reason: '卷例外',
+        scope: 'volume'
+      })
+
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-1')).toEqual([
+        { id: firstId, reason: '第一章例外', scope: 'chapter' },
+        { id: bookId, reason: '全书例外', scope: 'book' }
+      ])
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-2')).toEqual([
+        { id: bookId, reason: '全书例外', scope: 'book' }
+      ])
+      expect(fixture.repo.listActiveExceptionsForChapter('chapter-3')).toEqual([
+        { id: bookId, reason: '全书例外', scope: 'book' },
+        { id: thirdId, reason: '第三章例外', scope: 'chapter' }
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
