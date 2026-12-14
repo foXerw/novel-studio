@@ -25,6 +25,9 @@ export const PROMPT_VERSIONS = { intake: 1, blueprint: 1 } as const
 /** Prompt version recorded on every AI-generated chapter draft. */
 export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v1'
 
+/** Prompt version recorded on every AI-generated impact repair draft. */
+export const REPAIR_PROMPT_VERSION_ID = 'chapter.repair.v1'
+
 /** Prompt version recorded on every chapter extraction run. */
 export const EXTRACTION_PROMPT_VERSION_ID = 'chapter.extract.v1'
 
@@ -155,6 +158,24 @@ JSON 必须严格符合以下结构：
 - summary 为本章摘要，长度为 150–250 个中文字符。
 - 正文与摘要必须使用中文叙事，不要输出 Markdown 标题、列表或任何解释文字。
 - 必须严格服从已批准的本章计划（标题、摘要与节拍）、锚点与 Bible 设定：不得偏离节拍，不得违背设定，不得提前写出后续章节才会发生的事。`
+
+/** System prompt for minimal impact-driven chapter repair drafts (`ChapterDraft`). */
+export const REPAIR_SYSTEM = `你是资深中文小说作者与连续性修订编辑。你会收到上游修订造成的章节一致性影响说明（位于“作者指令”一节），以及本章已批准的规划、故事核心、Bible 设定、实体、锚点、状态切片、近章摘要与本章现有正文。请据此对本章做最小幅度修订，消除所指出的一致性问题。
+
+${JSON_ONLY_RULE}
+
+JSON 必须严格符合以下结构：
+{
+  "content": "修订后的本章正文（中文字符串，不能为空）",
+  "summary": "修订后的本章摘要（中文字符串，不能为空）"
+}
+
+要求：
+- content 为修订后的完整本章正文，长度为 2500–3500 个中文字符。
+- summary 为修订后的本章摘要，长度为 150–250 个中文字符。
+- 只做解决该一致性影响所需的最小修改：保留本章计划（标题、摘要与节拍）、已批准锚点、Bible 设定与上下文事实，不重写与影响无关的段落，不新增未计划的重大情节。
+- 必须直接回应“作者指令”中的修复目标、建议与证据，消除与上游事实或伏笔的矛盾；不得提前写出后续章节才会发生的事。
+- 正文与摘要必须使用中文叙事，不要输出 Markdown 标题、列表或任何解释文字。`
 
 /** Enum values the model may emit, rendered from the core enums. */
 const EXTRACTION_ENUM_LINES = [

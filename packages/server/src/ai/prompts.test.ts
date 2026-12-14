@@ -2,6 +2,7 @@ import {
   L1_CATEGORIES,
   L1_SEVERITIES,
   type AnchorRow,
+  type ChapterContextPreview,
   type ChapterPlan,
   type EntityRow
 } from '@novel-studio/core'
@@ -12,6 +13,9 @@ import {
   L1_REVIEW_PROMPT_VERSION_ID,
   L1_REVIEW_RUBRIC,
   L1_REVIEW_SYSTEM,
+  REPAIR_PROMPT_VERSION_ID,
+  REPAIR_SYSTEM,
+  buildChapterPrompt,
   buildL1ReviewPrompt
 } from './prompts'
 
@@ -262,5 +266,59 @@ describe('L1_REVIEW_SYSTEM', () => {
     ]) {
       expect(L1_REVIEW_RUBRIC).toContain(dimension)
     }
+  })
+})
+
+describe('REPAIR_SYSTEM', () => {
+  it('defines the repair prompt version and strict minimal-revision JSON contract', () => {
+    expect(REPAIR_PROMPT_VERSION_ID).toBe('chapter.repair.v1')
+
+    expect(REPAIR_SYSTEM).toContain('content')
+    expect(REPAIR_SYSTEM).toContain('summary')
+    expect(REPAIR_SYSTEM).toContain('2500–3500')
+    expect(REPAIR_SYSTEM).toContain('150–250')
+    expect(REPAIR_SYSTEM).toContain('只输出 JSON')
+    expect(REPAIR_SYSTEM).toContain('中文')
+    expect(REPAIR_SYSTEM).toContain('最小')
+    expect(REPAIR_SYSTEM).toContain('影响')
+    expect(REPAIR_SYSTEM).toContain('锚点')
+    expect(REPAIR_SYSTEM).toContain('Bible')
+    expect(REPAIR_SYSTEM).toContain('作者指令')
+  })
+
+  it('reuses buildChapterPrompt with the impact instruction as a preview section', () => {
+    const preview: ChapterContextPreview = {
+      sections: [
+        {
+          id: 'chapter-plan',
+          label: '本章计划',
+          content: '第一章 雨夜',
+          estimatedTokens: 10,
+          included: true
+        },
+        {
+          id: 'instruction',
+          label: '作者指令',
+          content: '修复目标：上游事实已变更。',
+          estimatedTokens: 10,
+          included: true
+        },
+        {
+          id: 'dropped',
+          label: '被裁剪段落',
+          content: '不应出现',
+          estimatedTokens: 10,
+          included: false
+        }
+      ],
+      totalEstimatedTokens: 30,
+      budgetTokens: 100,
+      droppedFor: ['被裁剪段落']
+    }
+
+    const prompt = buildChapterPrompt(preview)
+    expect(prompt).toContain('## 本章计划\n第一章 雨夜')
+    expect(prompt).toContain('## 作者指令\n修复目标：上游事实已变更。')
+    expect(prompt).not.toContain('不应出现')
   })
 })
