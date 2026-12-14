@@ -7,16 +7,26 @@ import type {
   BibleEntryStatus,
   CandidateKind,
   CandidateStatus,
+  ChangeSetScope,
+  ChangeSetStatus,
   ChapterConsistencyStatus,
   ChapterNarratorType,
   ChapterRevisionSource,
   ChapterRevisionStatus,
   ChapterStatus,
+  ConsistencyExceptionScope,
   DraftBibleKind,
   EntityStatus,
   EntityType,
+  FactOverrideAction,
+  FactOverrideScope,
+  FactOverrideStatus,
   FactPredicate,
   ForeshadowAction,
+  ImpactEvidenceType,
+  ImpactSeverity,
+  ImpactStatus,
+  ImpactTargetType,
   JobStatus,
   KnowledgeStatus,
   L0Category,
@@ -472,6 +482,8 @@ export interface ReviewIssueView {
   status: ReviewIssueStatus
   dedupKey: string
   resolutionReason: string | null
+  exceptionId: string | null
+  exceptionScope: ConsistencyExceptionScope | null
   createdAt: string
 }
 
@@ -526,6 +538,170 @@ export interface ChapterReviewView {
   candidates: CandidateView[]
   context: ChapterContextPreview | null
   usage: UsageSummary
+}
+
+// ---------------------------------------------------------------------------
+// Revision, impact, and fact overrides (M5)
+// ---------------------------------------------------------------------------
+
+/** One evidence row attached to an impact item. */
+export interface ImpactEvidenceView {
+  id: string
+  evidenceType: ImpactEvidenceType
+  evidenceId: string | null
+  quote: string | null
+}
+
+/** One downstream consequence recorded by a revision commit or fact correction. */
+export interface ImpactItemView {
+  id: string
+  changeSetId: string
+  targetType: ImpactTargetType
+  targetId: string
+  targetChapterId: string | null
+  targetChapterTitle: string | null
+  targetChapterStatus: ChapterStatus | null
+  severity: ImpactSeverity
+  reason: string
+  suggestedFix: string
+  autoFixable: boolean
+  status: ImpactStatus
+  resolutionReason: string | null
+  createdAt: string
+  updatedAt: string
+  evidence: ImpactEvidenceView[]
+}
+
+/** One revision/fact-correction change set with per-status impact counts. */
+export interface ChangeSetView {
+  id: string
+  scope: ChangeSetScope
+  targetId: string
+  targetTitle: string | null
+  baseRevisionId: string | null
+  newRevisionId: string | null
+  status: ChangeSetStatus
+  summary: string
+  createdAt: string
+  appliedAt: string | null
+  counts: {
+    total: number
+    pending: number
+    applied: number
+    dismissed: number
+    exception: number
+  }
+}
+
+/** Chapter whose consistency is pending repair after an upstream change. */
+export interface StaleChapterView {
+  chapterId: string
+  order: number
+  title: string
+  staleSince: string | null
+  pendingImpacts: number
+  maxSeverity: ImpactSeverity | null
+}
+
+/** Project-level consistency debt read model. */
+export interface ConsistencyOverview {
+  ledgerVersion: number
+  staleChapters: StaleChapterView[]
+  changeSets: ChangeSetView[]
+  impactItems: ImpactItemView[]
+}
+
+/** Evidence preview written only in-memory before a revision is committed. */
+export interface ImpactPreviewEvidence {
+  evidenceType: ImpactEvidenceType
+  evidenceId: string | null
+  quote: string | null
+}
+
+/** One projected downstream impact; preview writes nothing to the database. */
+export interface ImpactPreviewItem {
+  targetChapterId: string
+  targetChapterTitle: string
+  targetChapterOrder: number
+  severity: ImpactSeverity
+  reason: string
+  suggestedFix: string
+  evidence: ImpactPreviewEvidence[]
+}
+
+/** Pure analysis output for a draft revision, shown before commit. */
+export interface ImpactPreview {
+  chapterId: string
+  revisionId: string
+  summary: string
+  items: ImpactPreviewItem[]
+}
+
+/** One active fact asserted in a chapter, joined with entity names. */
+export interface ChapterFactView {
+  id: string
+  subjectId: string
+  subjectName: string
+  predicate: FactPredicate
+  objectId: string | null
+  objectName: string | null
+  value: string | null
+  truthStatus: TruthStatus
+  narrativeMode: NarrativeMode
+  validFromTick: number | null
+  validToTick: number | null
+  timePrecision: 'exact' | 'approx' | 'unknown'
+  quote: string | null
+  createdAt: string
+}
+
+/** Partial fact payload carried by replace/assert overrides. */
+export interface FactOverridePayload {
+  subjectId?: string
+  predicate?: FactPredicate
+  objectId?: string | null
+  value?: string | null
+  validFromTick?: number | null
+  validToTick?: number | null
+  timePrecision?: 'exact' | 'approx' | 'unknown'
+  truthStatus?: TruthStatus
+  narrativeMode?: NarrativeMode
+}
+
+/** Persisted author override of extracted facts. */
+export interface FactOverrideView {
+  id: string
+  chapterId: string
+  revisionId: string | null
+  targetFactId: string | null
+  matchKey: string
+  action: FactOverrideAction
+  payload: FactOverridePayload | null
+  scope: FactOverrideScope
+  reason: string
+  status: FactOverrideStatus
+  createdAt: string
+  updatedAt: string
+}
+
+/** Facts, overrides, and entity options for the chapter facts panel. */
+export interface ChapterFactsView {
+  chapterId: string
+  canonRevisionId: string | null
+  editable: boolean
+  facts: ChapterFactView[]
+  overrides: FactOverrideView[]
+  entities: { id: string; name: string; type: EntityType }[]
+}
+
+/** Author request to suppress, replace, or assert a fact on a canon chapter. */
+export interface FactCorrectionRequest {
+  chapterId: string
+  action: FactOverrideAction
+  factId?: string
+  patch?: FactOverridePayload
+  assertion?: FactOverridePayload
+  reason: string
 }
 
 /** Input for saving an AI provider. The plaintext key never leaves the main process. */

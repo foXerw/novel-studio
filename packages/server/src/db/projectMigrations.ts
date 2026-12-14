@@ -3,6 +3,7 @@ import chaptersSql from './migrations/project/002_chapters.sql?raw'
 import consistencySql from './migrations/project/003_consistency.sql?raw'
 import reviewSql from './migrations/project/004_review.sql?raw'
 import reviewPromptVersionSql from './migrations/project/005_review_prompt_version.sql?raw'
+import revisionSql from './migrations/project/006_revision.sql?raw'
 import { applyMigrationList, type SqlMigration } from './migrate'
 import type { SqliteDatabase } from './sqlite'
 
@@ -23,7 +24,8 @@ export const PROJECT_MIGRATIONS: readonly SqlMigration[] = [
     description: 'review prompt version',
     sql: reviewPromptVersionSql,
     name: '005_review_prompt_version.sql'
-  }
+  },
+  { version: 6, description: 'revision', sql: revisionSql, name: '006_revision.sql' }
 ]
 
 /** Applies the bundled project DB migrations to `db` (forward-only, idempotent). */

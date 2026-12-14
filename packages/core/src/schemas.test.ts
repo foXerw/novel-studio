@@ -5,20 +5,31 @@ import type {
   BlueprintDraft,
   BlueprintIntake,
   CandidateView,
+  ChangeSetView,
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterDraft,
   ChapterExtraction,
+  ChapterFactView,
+  ChapterFactsView,
   ChapterReviewView,
   ChapterRevisionView,
   ChapterView,
+  ConsistencyOverview,
   ExtractionCandidate,
+  FactCorrectionRequest,
+  FactOverridePayload,
+  FactOverrideView,
+  ImpactEvidenceView,
+  ImpactItemView,
+  ImpactPreview,
   L0Issue,
   L1IssuePayload,
   L1Review,
   ProjectCreateInput,
   ReviewIssueView,
   ReviewRunView,
+  StaleChapterView,
   UsageSummary
 } from './types'
 import {
@@ -27,20 +38,31 @@ import {
   BlueprintDraftSchema,
   BlueprintIntakeSchema,
   CandidateViewSchema,
+  ChangeSetViewSchema,
   ChapterAnalysisViewSchema,
   ChapterContextPreviewSchema,
   ChapterDraftSchema,
   ChapterExtractionSchema,
+  ChapterFactViewSchema,
+  ChapterFactsViewSchema,
   ChapterReviewViewSchema,
   ChapterViewSchema,
+  ConsistencyOverviewSchema,
   DraftPlanItemSchema,
   ExtractionCandidateSchema,
+  FactCorrectionRequestSchema,
+  FactOverridePayloadSchema,
+  FactOverrideViewSchema,
+  ImpactEvidenceViewSchema,
+  ImpactItemViewSchema,
+  ImpactPreviewSchema,
   L0IssueSchema,
   L1IssuePayloadSchema,
   L1ReviewSchema,
   ProjectCreateInputSchema,
   ReviewIssueViewSchema,
   ReviewRunViewSchema,
+  StaleChapterViewSchema,
   UsageSummarySchema
 } from './schemas'
 
@@ -350,7 +372,138 @@ const validReviewIssueView: ReviewIssueView = {
   status: 'open',
   dedupKey: 'l1:chapter-1:pacing:雨水顺着屋檐滴落',
   resolutionReason: null,
+  exceptionId: null,
+  exceptionScope: null,
   createdAt: '2026-01-01T00:00:00.000Z'
+}
+
+const validImpactEvidenceView: ImpactEvidenceView = {
+  id: 'evidence-1',
+  evidenceType: 'fact',
+  evidenceId: 'fact-1',
+  quote: '林澈觉醒了灵视。'
+}
+
+const validImpactItemView: ImpactItemView = {
+  id: 'impact-1',
+  changeSetId: 'change-set-1',
+  targetType: 'chapter',
+  targetId: 'chapter-2',
+  targetChapterId: 'chapter-2',
+  targetChapterTitle: '第二章 灵视',
+  targetChapterStatus: 'canon',
+  severity: 'blocker',
+  reason: '第一章修订移除了灵视能力。',
+  suggestedFix: '修订第二章以移除灵视使用。',
+  autoFixable: true,
+  status: 'pending',
+  resolutionReason: null,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  evidence: [validImpactEvidenceView]
+}
+
+const validChangeSetView: ChangeSetView = {
+  id: 'change-set-1',
+  scope: 'chapter',
+  targetId: 'chapter-1',
+  targetTitle: '第一章 雨夜',
+  baseRevisionId: 'revision-1',
+  newRevisionId: 'revision-2',
+  status: 'ready',
+  summary: '第一章修订影响 1 个下游章节',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  appliedAt: null,
+  counts: { total: 1, pending: 1, applied: 0, dismissed: 0, exception: 0 }
+}
+
+const validStaleChapterView: StaleChapterView = {
+  chapterId: 'chapter-2',
+  order: 2,
+  title: '第二章 灵视',
+  staleSince: '2026-01-01T00:00:00.000Z',
+  pendingImpacts: 1,
+  maxSeverity: 'blocker'
+}
+
+const validConsistencyOverview: ConsistencyOverview = {
+  ledgerVersion: 4,
+  staleChapters: [validStaleChapterView],
+  changeSets: [validChangeSetView],
+  impactItems: [validImpactItemView]
+}
+
+const validImpactPreview: ImpactPreview = {
+  chapterId: 'chapter-1',
+  revisionId: 'revision-2',
+  summary: '第1章修订：移除 1 条、变更 0 条、新增 0 条事实，影响 1 个下游章节',
+  items: [
+    {
+      targetChapterId: 'chapter-2',
+      targetChapterTitle: '第二章 灵视',
+      targetChapterOrder: 2,
+      severity: 'blocker',
+      reason: '第一章修订移除了灵视能力。',
+      suggestedFix: '修订第二章以移除灵视使用。',
+      evidence: [{ evidenceType: 'fact', evidenceId: 'fact-1', quote: '林澈觉醒了灵视。' }]
+    }
+  ]
+}
+
+const validFactOverridePayload: FactOverridePayload = {
+  subjectId: 'entity-1',
+  predicate: 'has_ability',
+  objectId: 'entity-2',
+  value: '灵视',
+  validFromTick: 10,
+  validToTick: null,
+  timePrecision: 'exact',
+  truthStatus: 'true',
+  narrativeMode: 'reality'
+}
+
+const validFactOverrideView: FactOverrideView = {
+  id: 'override-1',
+  chapterId: 'chapter-1',
+  revisionId: null,
+  targetFactId: 'fact-1',
+  matchKey: 'entity-1|has_ability|entity-2|灵视',
+  action: 'replace',
+  payload: { value: '新视' },
+  scope: 'chapter',
+  reason: '统一能力名称',
+  status: 'active',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z'
+}
+
+const validChapterFactView: ChapterFactView = {
+  id: 'fact-1',
+  subjectId: 'entity-1',
+  subjectName: '林澈',
+  predicate: 'has_ability',
+  objectId: 'entity-2',
+  objectName: '灵视',
+  value: null,
+  truthStatus: 'true',
+  narrativeMode: 'reality',
+  validFromTick: 10,
+  validToTick: null,
+  timePrecision: 'exact',
+  quote: '林澈觉醒了灵视。',
+  createdAt: '2026-01-01T00:00:00.000Z'
+}
+
+const validChapterFactsView: ChapterFactsView = {
+  chapterId: 'chapter-1',
+  canonRevisionId: 'revision-1',
+  editable: true,
+  facts: [validChapterFactView],
+  overrides: [validFactOverrideView],
+  entities: [
+    { id: 'entity-1', name: '林澈', type: 'character' },
+    { id: 'entity-2', name: '灵视', type: 'ability' }
+  ]
 }
 
 const validReviewRunView: ReviewRunView = {
@@ -741,6 +894,34 @@ describe('ReviewIssueViewSchema', () => {
     }
     expect(ReviewIssueViewSchema.parse(dismissed)).toEqual(dismissed)
   })
+
+  it('requires and validates exception linkage fields', () => {
+    const withException: ReviewIssueView = {
+      ...validReviewIssueView,
+      id: 'issue-l0-exception',
+      layer: 'L0',
+      severity: 'blocker',
+      category: 'consistency',
+      status: 'exception',
+      resolutionReason: '作者声明例外',
+      exceptionId: 'exception-1',
+      exceptionScope: 'chapter'
+    }
+    expect(ReviewIssueViewSchema.parse(withException)).toEqual(withException)
+    expect(
+      ReviewIssueViewSchema.safeParse({ ...validReviewIssueView, exceptionScope: 'book' }).success
+    ).toBe(true)
+
+    const withoutExceptionId: Partial<ReviewIssueView> = { ...validReviewIssueView }
+    delete withoutExceptionId.exceptionId
+    const withoutExceptionScope: Partial<ReviewIssueView> = { ...validReviewIssueView }
+    delete withoutExceptionScope.exceptionScope
+    expect(ReviewIssueViewSchema.safeParse(withoutExceptionId).success).toBe(false)
+    expect(ReviewIssueViewSchema.safeParse(withoutExceptionScope).success).toBe(false)
+    expect(
+      ReviewIssueViewSchema.safeParse({ ...validReviewIssueView, exceptionScope: 'project' }).success
+    ).toBe(false)
+  })
 })
 
 describe('ReviewRunViewSchema', () => {
@@ -832,6 +1013,337 @@ describe('ChapterReviewViewSchema', () => {
     const withoutUsage: Partial<ChapterReviewView> = { ...validChapterReviewView }
     delete withoutUsage.usage
     expect(ChapterReviewViewSchema.safeParse(withoutUsage).success).toBe(false)
+  })
+})
+
+describe('ImpactEvidenceViewSchema', () => {
+  it('accepts a valid evidence view', () => {
+    expect(ImpactEvidenceViewSchema.parse(validImpactEvidenceView)).toEqual(validImpactEvidenceView)
+  })
+
+  it('accepts null evidence ids and quotes', () => {
+    const chapterEvidence: ImpactEvidenceView = {
+      id: 'evidence-2',
+      evidenceType: 'chapter',
+      evidenceId: null,
+      quote: null
+    }
+    expect(ImpactEvidenceViewSchema.parse(chapterEvidence)).toEqual(chapterEvidence)
+  })
+
+  it('rejects unknown evidence types and fields', () => {
+    expect(
+      ImpactEvidenceViewSchema.safeParse({ ...validImpactEvidenceView, evidenceType: 'entity' })
+        .success
+    ).toBe(false)
+    expect(
+      ImpactEvidenceViewSchema.safeParse({ ...validImpactEvidenceView, extra: 'nope' }).success
+    ).toBe(false)
+  })
+})
+
+describe('ImpactItemViewSchema', () => {
+  it('accepts a full impact item view', () => {
+    expect(ImpactItemViewSchema.parse(validImpactItemView)).toEqual(validImpactItemView)
+  })
+
+  it('accepts null target chapter fields and resolution reason', () => {
+    const factTarget: ImpactItemView = {
+      ...validImpactItemView,
+      targetType: 'fact',
+      targetId: 'fact-1',
+      targetChapterId: null,
+      targetChapterTitle: null,
+      targetChapterStatus: null,
+      status: 'dismissed',
+      resolutionReason: '作者已确认',
+      evidence: []
+    }
+    expect(ImpactItemViewSchema.parse(factTarget)).toEqual(factTarget)
+  })
+
+  it('rejects invalid enums, non-boolean autoFixable, and unknown fields', () => {
+    expect(
+      ImpactItemViewSchema.safeParse({ ...validImpactItemView, severity: 'info' }).success
+    ).toBe(false)
+    expect(
+      ImpactItemViewSchema.safeParse({ ...validImpactItemView, status: 'open' }).success
+    ).toBe(false)
+    expect(
+      ImpactItemViewSchema.safeParse({ ...validImpactItemView, targetType: 'scene' }).success
+    ).toBe(false)
+    expect(
+      ImpactItemViewSchema.safeParse({ ...validImpactItemView, autoFixable: 1 }).success
+    ).toBe(false)
+    expect(
+      ImpactItemViewSchema.safeParse({ ...validImpactItemView, extra: 'nope' }).success
+    ).toBe(false)
+  })
+})
+
+describe('ChangeSetViewSchema', () => {
+  it('accepts a change set with counts', () => {
+    expect(ChangeSetViewSchema.parse(validChangeSetView)).toEqual(validChangeSetView)
+  })
+
+  it('rejects missing or negative counts and bad enums', () => {
+    expect(
+      ChangeSetViewSchema.safeParse({ ...validChangeSetView, counts: undefined }).success
+    ).toBe(false)
+    expect(
+      ChangeSetViewSchema.safeParse({
+        ...validChangeSetView,
+        counts: { total: 1, pending: -1, applied: 0, dismissed: 0, exception: 0 }
+      }).success
+    ).toBe(false)
+    expect(
+      ChangeSetViewSchema.safeParse({ ...validChangeSetView, scope: 'scene' }).success
+    ).toBe(false)
+    expect(
+      ChangeSetViewSchema.safeParse({ ...validChangeSetView, status: 'pending' }).success
+    ).toBe(false)
+  })
+})
+
+describe('StaleChapterViewSchema', () => {
+  it('accepts a stale chapter and a null max severity', () => {
+    expect(StaleChapterViewSchema.parse(validStaleChapterView)).toEqual(validStaleChapterView)
+    expect(
+      StaleChapterViewSchema.parse({ ...validStaleChapterView, maxSeverity: null })
+    ).toMatchObject({ maxSeverity: null })
+  })
+
+  it('rejects negative counts and invalid severities', () => {
+    expect(
+      StaleChapterViewSchema.safeParse({ ...validStaleChapterView, pendingImpacts: -1 }).success
+    ).toBe(false)
+    expect(
+      StaleChapterViewSchema.safeParse({ ...validStaleChapterView, maxSeverity: 'info' }).success
+    ).toBe(false)
+  })
+})
+
+describe('ConsistencyOverviewSchema', () => {
+  it('accepts a full overview', () => {
+    expect(ConsistencyOverviewSchema.parse(validConsistencyOverview)).toEqual(
+      validConsistencyOverview
+    )
+  })
+
+  it('rejects a missing ledger version', () => {
+    const withoutLedger: Partial<ConsistencyOverview> = { ...validConsistencyOverview }
+    delete withoutLedger.ledgerVersion
+    expect(ConsistencyOverviewSchema.safeParse(withoutLedger).success).toBe(false)
+  })
+})
+
+describe('ImpactPreviewSchema', () => {
+  it('accepts a preview with items', () => {
+    expect(ImpactPreviewSchema.parse(validImpactPreview)).toEqual(validImpactPreview)
+  })
+
+  it('rejects invalid severities and unknown fields', () => {
+    const invalidItem = {
+      ...validImpactPreview.items[0]!,
+      severity: 'info'
+    }
+    expect(
+      ImpactPreviewSchema.safeParse({ ...validImpactPreview, items: [invalidItem] }).success
+    ).toBe(false)
+    expect(ImpactPreviewSchema.safeParse({ ...validImpactPreview, extra: 'nope' }).success).toBe(
+      false
+    )
+  })
+})
+
+describe('FactOverridePayloadSchema', () => {
+  it('accepts a full payload and an empty overlay', () => {
+    expect(FactOverridePayloadSchema.parse(validFactOverridePayload)).toEqual(
+      validFactOverridePayload
+    )
+    expect(FactOverridePayloadSchema.parse({})).toEqual({})
+  })
+
+  it('accepts null object, value, and ticks fields', () => {
+    const cleared: FactOverridePayload = {
+      objectId: null,
+      value: null,
+      validFromTick: null,
+      validToTick: null
+    }
+    expect(FactOverridePayloadSchema.parse(cleared)).toEqual(cleared)
+  })
+
+  it('rejects unknown fields and invalid enum values', () => {
+    expect(
+      FactOverridePayloadSchema.safeParse({ ...validFactOverridePayload, quote: 'nope' }).success
+    ).toBe(false)
+    expect(
+      FactOverridePayloadSchema.safeParse({ ...validFactOverridePayload, predicate: 'teleports' })
+        .success
+    ).toBe(false)
+    expect(
+      FactOverridePayloadSchema.safeParse({ ...validFactOverridePayload, timePrecision: 'day' })
+        .success
+    ).toBe(false)
+  })
+})
+
+describe('FactOverrideViewSchema', () => {
+  it('accepts an override view with payload and null payload', () => {
+    expect(FactOverrideViewSchema.parse(validFactOverrideView)).toEqual(validFactOverrideView)
+    const suppressed: FactOverrideView = {
+      ...validFactOverrideView,
+      action: 'suppress',
+      payload: null
+    }
+    expect(FactOverrideViewSchema.parse(suppressed)).toEqual(suppressed)
+  })
+
+  it('rejects invalid action/scope/status and unknown payload fields', () => {
+    expect(
+      FactOverrideViewSchema.safeParse({ ...validFactOverrideView, action: 'delete' }).success
+    ).toBe(false)
+    expect(
+      FactOverrideViewSchema.safeParse({ ...validFactOverrideView, scope: 'book' }).success
+    ).toBe(false)
+    expect(
+      FactOverrideViewSchema.safeParse({ ...validFactOverrideView, status: 'deleted' }).success
+    ).toBe(false)
+    expect(
+      FactOverrideViewSchema.safeParse({
+        ...validFactOverrideView,
+        payload: { unknown: true }
+      }).success
+    ).toBe(false)
+  })
+})
+
+describe('ChapterFactViewSchema', () => {
+  it('accepts a chapter fact view', () => {
+    expect(ChapterFactViewSchema.parse(validChapterFactView)).toEqual(validChapterFactView)
+  })
+
+  it('rejects invalid predicate, truth, narrative mode, precision, and unknown fields', () => {
+    expect(
+      ChapterFactViewSchema.safeParse({ ...validChapterFactView, predicate: 'teleports' }).success
+    ).toBe(false)
+    expect(
+      ChapterFactViewSchema.safeParse({ ...validChapterFactView, truthStatus: 'false' }).success
+    ).toBe(false)
+    expect(
+      ChapterFactViewSchema.safeParse({ ...validChapterFactView, narrativeMode: 'legend' }).success
+    ).toBe(false)
+    expect(
+      ChapterFactViewSchema.safeParse({ ...validChapterFactView, timePrecision: 'day' }).success
+    ).toBe(false)
+    expect(
+      ChapterFactViewSchema.safeParse({ ...validChapterFactView, extra: 'nope' }).success
+    ).toBe(false)
+  })
+})
+
+describe('ChapterFactsViewSchema', () => {
+  it('accepts a chapter facts view', () => {
+    expect(ChapterFactsViewSchema.parse(validChapterFactsView)).toEqual(validChapterFactsView)
+  })
+
+  it('rejects an unknown entity type and non-boolean editable', () => {
+    const badEntity = {
+      ...validChapterFactsView,
+      entities: [{ id: 'entity-1', name: '林澈', type: 'dragon' }]
+    }
+    expect(ChapterFactsViewSchema.safeParse(badEntity).success).toBe(false)
+    expect(
+      ChapterFactsViewSchema.safeParse({ ...validChapterFactsView, editable: 'yes' }).success
+    ).toBe(false)
+  })
+})
+
+describe('FactCorrectionRequestSchema', () => {
+  const suppress: FactCorrectionRequest = {
+    chapterId: 'chapter-1',
+    action: 'suppress',
+    factId: 'fact-1',
+    reason: '重复事实'
+  }
+  const replace: FactCorrectionRequest = {
+    chapterId: 'chapter-1',
+    action: 'replace',
+    factId: 'fact-1',
+    patch: { value: '新视' },
+    reason: '统一名称'
+  }
+  const assert: FactCorrectionRequest = {
+    chapterId: 'chapter-1',
+    action: 'assert',
+    assertion: { subjectId: 'entity-1', predicate: 'has_ability', objectId: 'entity-2' },
+    reason: '补充事实'
+  }
+
+  it('accepts suppress, replace, and assert shapes', () => {
+    expect(FactCorrectionRequestSchema.parse(suppress)).toEqual(suppress)
+    expect(FactCorrectionRequestSchema.parse(replace)).toEqual(replace)
+    expect(FactCorrectionRequestSchema.parse(assert)).toEqual(assert)
+  })
+
+  it('requires factId for suppress and replace, and patch/assertion per action', () => {
+    expect(
+      FactCorrectionRequestSchema.safeParse({
+        chapterId: 'chapter-1',
+        action: 'suppress',
+        reason: '重复'
+      }).success
+    ).toBe(false)
+    expect(
+      FactCorrectionRequestSchema.safeParse({
+        chapterId: 'chapter-1',
+        action: 'replace',
+        patch: { value: '新视' },
+        reason: '统一名称'
+      }).success
+    ).toBe(false)
+    expect(
+      FactCorrectionRequestSchema.safeParse({
+        chapterId: 'chapter-1',
+        action: 'replace',
+        factId: 'fact-1',
+        reason: '统一名称'
+      }).success
+    ).toBe(false)
+    expect(
+      FactCorrectionRequestSchema.safeParse({
+        chapterId: 'chapter-1',
+        action: 'assert',
+        reason: '补充事实'
+      }).success
+    ).toBe(false)
+  })
+
+  it('rejects irrelevant fields for each action and unknown fields', () => {
+    expect(FactCorrectionRequestSchema.safeParse({ ...suppress, patch: { value: '新视' } }).success).toBe(false)
+    expect(
+      FactCorrectionRequestSchema.safeParse({
+        ...suppress,
+        assertion: { subjectId: 'entity-1', predicate: 'has_ability' }
+      }).success
+    ).toBe(false)
+    expect(
+      FactCorrectionRequestSchema.safeParse({
+        ...replace,
+        assertion: { subjectId: 'entity-1', predicate: 'has_ability' }
+      }).success
+    ).toBe(false)
+    expect(
+      FactCorrectionRequestSchema.safeParse({ ...assert, factId: 'fact-1' }).success
+    ).toBe(false)
+    expect(FactCorrectionRequestSchema.safeParse({ ...assert, patch: { value: '新视' } }).success).toBe(
+      false
+    )
+    expect(FactCorrectionRequestSchema.safeParse({ ...suppress, extra: true }).success).toBe(false)
+    expect(FactCorrectionRequestSchema.safeParse({ ...suppress, action: 'delete' }).success).toBe(
+      false
+    )
   })
 })
 

@@ -240,3 +240,72 @@ export type UsageFeature = (typeof USAGE_FEATURES)[number]
 
 export const AI_PROTOCOLS = ['openai_compatible', 'anthropic'] as const
 export type AiProtocol = (typeof AI_PROTOCOLS)[number]
+
+// ---------------------------------------------------------------------------
+// Revision, impact, and fact overrides (M5)
+// ---------------------------------------------------------------------------
+
+export const CHANGE_SET_SCOPES = ['chapter', 'bible', 'plan', 'anchor', 'fact'] as const
+export type ChangeSetScope = (typeof CHANGE_SET_SCOPES)[number]
+
+export const CHANGE_SET_STATUSES = [
+  'draft',
+  'analyzing',
+  'ready',
+  'applying',
+  'applied',
+  'dismissed'
+] as const
+export type ChangeSetStatus = (typeof CHANGE_SET_STATUSES)[number]
+
+export const IMPACT_TARGET_TYPES = [
+  'fact',
+  'chapter',
+  'foreshadow',
+  'plan',
+  'review_issue',
+  'entity'
+] as const
+export type ImpactTargetType = (typeof IMPACT_TARGET_TYPES)[number]
+
+/** Impact severities intentionally exclude advisory `info`. */
+export const IMPACT_SEVERITIES = ['blocker', 'high', 'medium', 'low'] as const
+export type ImpactSeverity = (typeof IMPACT_SEVERITIES)[number]
+
+export const IMPACT_STATUSES = ['pending', 'applied', 'dismissed', 'exception'] as const
+export type ImpactStatus = (typeof IMPACT_STATUSES)[number]
+
+export const IMPACT_EVIDENCE_TYPES = ['fact', 'chapter', 'quote'] as const
+export type ImpactEvidenceType = (typeof IMPACT_EVIDENCE_TYPES)[number]
+
+export const FACT_DEPENDENCY_RELATIONS = [
+  'requires',
+  'produces',
+  'contradicts',
+  'pays_off',
+  'knows',
+  'about',
+  'reveals'
+] as const
+export type FactDependencyRelation = (typeof FACT_DEPENDENCY_RELATIONS)[number]
+
+export const FACT_DEPENDENCY_SOURCES = ['rule', 'extraction', 'manual'] as const
+export type FactDependencySource = (typeof FACT_DEPENDENCY_SOURCES)[number]
+
+export const FACT_DEPENDENCY_STATUSES = ['active', 'uncertain', 'stale'] as const
+export type FactDependencyStatus = (typeof FACT_DEPENDENCY_STATUSES)[number]
+
+export const FACT_OVERRIDE_ACTIONS = ['suppress', 'assert', 'replace'] as const
+export type FactOverrideAction = (typeof FACT_OVERRIDE_ACTIONS)[number]
+
+export const FACT_OVERRIDE_SCOPES = ['revision', 'chapter', 'project'] as const
+export type FactOverrideScope = (typeof FACT_OVERRIDE_SCOPES)[number]
+
+export const FACT_OVERRIDE_STATUSES = ['active', 'revoked'] as const
+export type FactOverrideStatus = (typeof FACT_OVERRIDE_STATUSES)[number]
+
+export const CONSISTENCY_EXCEPTION_TARGET_TYPES = ['fact', 'issue', 'chapter'] as const
+export type ConsistencyExceptionTargetType = (typeof CONSISTENCY_EXCEPTION_TARGET_TYPES)[number]
+
+export const CONSISTENCY_EXCEPTION_SCOPES = ['chapter', 'volume', 'arc', 'book'] as const
+export type ConsistencyExceptionScope = (typeof CONSISTENCY_EXCEPTION_SCOPES)[number]

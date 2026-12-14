@@ -601,7 +601,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
     try {
       // --- Real databases and approved 2-chapter blueprint -----------------
       expect(flow.librarySchemaVersion()).toBe(1)
-      expect(flow.projectSchemaVersion()).toBe(5)
+      expect(flow.projectSchemaVersion()).toBe(6)
 
       const chapters = flow.chapterService.list()
       expect(chapters).toHaveLength(2)

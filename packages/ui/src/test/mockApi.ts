@@ -368,6 +368,8 @@ export function makeReviewIssueView(overrides: Partial<ReviewIssueView> = {}): R
     status: 'open',
     dedupKey: 'l1:chapter-1:pacing:测试问题',
     resolutionReason: null,
+    exceptionId: null,
+    exceptionScope: null,
     createdAt: TIMESTAMP,
     ...overrides
   }

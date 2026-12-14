@@ -311,7 +311,8 @@ describe('ProjectRegistry.open', () => {
         { version: 2 },
         { version: 3 },
         { version: 4 },
-        { version: 5 }
+        { version: 5 },
+        { version: 6 }
       ])
 
       expect(readLock(created.folderPath)).toMatchObject({
@@ -334,7 +335,7 @@ describe('ProjectRegistry.open', () => {
           .prepare<[number, string, string]>(
             'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
           )
-          .run(6, 'future', START)
+          .run(7, 'future', START)
       } finally {
         database.close()
       }
@@ -342,7 +343,7 @@ describe('ProjectRegistry.open', () => {
       const error = captureError(() => fixture.registry.open(created.id))
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect(libraryRow(fixture.library, created.id).last_error).toContain('版本 6')
+      expect(libraryRow(fixture.library, created.id).last_error).toContain('版本 7')
       expect(fixture.registry.getActive()).toBeNull()
       expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
 
@@ -723,7 +724,8 @@ describe('backupProjectDatabase', () => {
           { version: 2 },
           { version: 3 },
           { version: 4 },
-          { version: 5 }
+          { version: 5 },
+          { version: 6 }
         ])
         // VACUUM INTO takes a WAL-consistent snapshot, including committed writes.
         expect(copy.prepare<[], { name: string }>('SELECT name FROM entities').all()).toEqual([
@@ -739,7 +741,7 @@ describe('backupProjectDatabase', () => {
         project_id: created.id,
         path: backupPath,
         reason: 'manual',
-        schema_version: 5,
+        schema_version: 6,
         size_bytes: statSync(backupPath).size
       })
       expect(Number.isFinite(Date.parse(rows[0].created_at))).toBe(true)

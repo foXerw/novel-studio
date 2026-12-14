@@ -908,6 +908,8 @@ export class ConsistencyRepository {
         status: row.status,
         dedupKey: row.dedupKey ?? '',
         resolutionReason: row.resolutionReason,
+        exceptionId: null,
+        exceptionScope: null,
         createdAt: row.createdAt
       }))
   }

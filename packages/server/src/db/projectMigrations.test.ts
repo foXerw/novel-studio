@@ -9,9 +9,15 @@ import { applyMigrationList } from './migrate'
 import { PROJECT_MIGRATIONS, applyProjectMigrations } from './projectMigrations'
 import {
   bibleEntries,
+  changeSets,
   chapterRevisions,
+  consistencyExceptions,
   entities,
   entityAliases,
+  factDependencies,
+  factOverrides,
+  impactEvidence,
+  impactItems,
   planItems,
   planRevisions,
   project,
@@ -65,17 +71,23 @@ const PROJECT_TABLES = [
   'anchors',
   'audit_log',
   'bible_entries',
+  'change_sets',
   'chapter_revisions',
   'chapters',
+  'consistency_exceptions',
   'entities',
   'entity_aliases',
   'events',
   'extraction_runs',
   'fact_candidates',
+  'fact_dependencies',
+  'fact_overrides',
   'fact_reveals',
   'facts',
   'foreshadow_links',
   'foreshadows',
+  'impact_evidence',
+  'impact_items',
   'jobs',
   'knowledge',
   'plan_items',
@@ -101,6 +113,15 @@ const V3_CONSISTENCY_TABLES = [
   'review_issues'
 ]
 
+const V6_REVISION_TABLES = [
+  'change_sets',
+  'consistency_exceptions',
+  'fact_dependencies',
+  'fact_overrides',
+  'impact_evidence',
+  'impact_items'
+]
+
 function columnNames(db: SqliteDatabase, table: string): string[] {
   return db
     .prepare<[], { name: string }>(`PRAGMA table_info(${table})`)
@@ -118,15 +139,16 @@ function indexNames(db: SqliteDatabase): string[] {
 }
 
 describe('applyProjectMigrations', () => {
-  it('creates exactly the v5 project tables from bundled SQL', () => {
+  it('creates exactly the v6 project tables from bundled SQL', () => {
     const fixture = createFixture()
     try {
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V3_CONSISTENCY_TABLES))
+      expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V6_REVISION_TABLES))
 
       // The migration SQL is imported as a string by Vite (`?raw`), not read from
       // a filesystem path that would be missing under electron-vite's `out/`.
-      expect(PROJECT_MIGRATIONS).toHaveLength(5)
+      expect(PROJECT_MIGRATIONS).toHaveLength(6)
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE entities')
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE jobs')
       expect(PROJECT_MIGRATIONS[0]!.sql).not.toContain('CREATE TABLE chapters')
@@ -172,19 +194,34 @@ describe('applyProjectMigrations', () => {
         'ALTER TABLE review_runs ADD COLUMN prompt_version_id TEXT'
       )
       expect(PROJECT_MIGRATIONS[4]!.sql).not.toContain('CREATE TABLE')
+      expect(PROJECT_MIGRATIONS[5]).toMatchObject({
+        version: 6,
+        description: 'revision',
+        name: '006_revision.sql'
+      })
+      // v6 is forward-only and adds six tables without altering earlier ones.
+      expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE fact_dependencies')
+      expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE change_sets')
+      expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE impact_items')
+      expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE impact_evidence')
+      expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE consistency_exceptions')
+      expect(PROJECT_MIGRATIONS[5]!.sql).toContain('CREATE TABLE fact_overrides')
+      expect(PROJECT_MIGRATIONS[5]!.sql).not.toContain('ALTER TABLE')
 
       const rows = migrationRows(fixture.sqlite)
-      expect(rows).toHaveLength(5)
+      expect(rows).toHaveLength(6)
       expect(rows[0]).toMatchObject({ version: 1, description: 'init' })
       expect(rows[1]).toMatchObject({ version: 2, description: 'chapters' })
       expect(rows[2]).toMatchObject({ version: 3, description: 'consistency' })
       expect(rows[3]).toMatchObject({ version: 4, description: 'review' })
       expect(rows[4]).toMatchObject({ version: 5, description: 'review prompt version' })
+      expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
       expect(Number.isFinite(Date.parse(rows[0]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[1]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[2]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[3]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[4]!.applied_at))).toBe(true)
+      expect(Number.isFinite(Date.parse(rows[5]!.applied_at))).toBe(true)
     } finally {
       dispose(fixture)
     }
@@ -508,7 +545,527 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('migrates v1 to v5 with chapter, volume, revision, summary, and consistency tables', () => {
+  it('creates the v6 revision tables with the documented columns', () => {
+    const fixture = createFixture()
+    try {
+      expect(columnNames(fixture.sqlite, 'fact_dependencies')).toEqual([
+        'id',
+        'from_fact_id',
+        'to_fact_id',
+        'relation',
+        'confidence',
+        'source',
+        'status',
+        'created_at'
+      ])
+      expect(columnNames(fixture.sqlite, 'change_sets')).toEqual([
+        'id',
+        'scope',
+        'target_id',
+        'base_revision_id',
+        'new_revision_id',
+        'status',
+        'summary',
+        'created_at',
+        'applied_at'
+      ])
+      expect(columnNames(fixture.sqlite, 'impact_items')).toEqual([
+        'id',
+        'change_set_id',
+        'target_type',
+        'target_id',
+        'severity',
+        'reason',
+        'suggested_fix',
+        'auto_fixable',
+        'status',
+        'created_at',
+        'updated_at',
+        'resolution_reason',
+        'resolved_at'
+      ])
+      expect(columnNames(fixture.sqlite, 'impact_evidence')).toEqual([
+        'id',
+        'impact_item_id',
+        'evidence_type',
+        'evidence_id',
+        'quote',
+        'created_at'
+      ])
+      expect(columnNames(fixture.sqlite, 'consistency_exceptions')).toEqual([
+        'id',
+        'target_type',
+        'target_id',
+        'reason',
+        'scope',
+        'created_by',
+        'created_at',
+        'revoked_at'
+      ])
+      expect(columnNames(fixture.sqlite, 'fact_overrides')).toEqual([
+        'id',
+        'chapter_id',
+        'revision_id',
+        'target_fact_id',
+        'match_key',
+        'action',
+        'payload_json',
+        'scope',
+        'reason',
+        'status',
+        'created_by',
+        'created_at',
+        'updated_at'
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('adds the documented v6 revision indexes', () => {
+    const fixture = createFixture()
+    try {
+      expect(indexNames(fixture.sqlite)).toEqual(
+        expect.arrayContaining([
+          'uq_fact_dependencies_edge',
+          'idx_fact_dependencies_from_fact_id',
+          'idx_fact_dependencies_to_fact_id',
+          'idx_impact_items_change_set_id',
+          'idx_impact_items_status',
+          'idx_impact_items_target',
+          'idx_impact_evidence_impact_item_id',
+          'idx_consistency_exceptions_target',
+          'idx_consistency_exceptions_revoked_at',
+          'idx_fact_overrides_chapter_id',
+          'idx_fact_overrides_status',
+          'idx_fact_overrides_match_key'
+        ])
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('enforces v6 checks, defaults, and dependency uniqueness', () => {
+    const fixture = createFixture()
+    try {
+      const now = nowIso()
+
+      // fact_dependencies: relation/source/status/confidence checks + edge uniqueness.
+      const insertDependency = fixture.sqlite.prepare<
+        [string, string, string, string, number, string, string, string]
+      >(
+        `INSERT INTO fact_dependencies (
+           id, from_fact_id, to_fact_id, relation, confidence, source, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertDependency.run('dep-1', 'fact-use', 'fact-have', 'requires', 1, 'rule', 'active', now)
+      expect(() =>
+        insertDependency.run(
+          'dep-2',
+          'fact-use',
+          'fact-have',
+          'requires',
+          0.9,
+          'manual',
+          'active',
+          now
+        )
+      ).toThrow(/UNIQUE/)
+      expect(() =>
+        insertDependency.run('dep-3', 'fact-a', 'fact-b', 'causes', 1, 'rule', 'active', now)
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertDependency.run('dep-4', 'fact-a', 'fact-b', 'requires', 1, 'llm', 'active', now)
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertDependency.run('dep-5', 'fact-a', 'fact-b', 'requires', 1, 'rule', 'pending', now)
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertDependency.run('dep-6', 'fact-a', 'fact-b', 'requires', 1.5, 'rule', 'active', now)
+      ).toThrow(/CHECK/)
+
+      // change_sets: scope/status checks and draft default.
+      const insertChangeSet = fixture.sqlite.prepare<[string, string, string, string]>(
+        `INSERT INTO change_sets (id, scope, target_id, created_at) VALUES (?, ?, ?, ?)`
+      )
+      insertChangeSet.run('cs-default', 'chapter', 'chapter-1', now)
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            { status: string; summary: string | null; applied_at: string | null }
+          >('SELECT status, summary, applied_at FROM change_sets WHERE id = ?')
+          .get('cs-default')
+      ).toEqual({ status: 'draft', summary: null, applied_at: null })
+      const insertChangeSetStatus = fixture.sqlite.prepare<
+        [string, string, string, string, string, string]
+      >(
+        `INSERT INTO change_sets (id, scope, target_id, status, summary, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      insertChangeSetStatus.run('cs-ready', 'chapter', 'chapter-1', 'ready', '摘要', now)
+      expect(() =>
+        insertChangeSetStatus.run('cs-bad-scope', 'scene', 'chapter-1', 'ready', '摘要', now)
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertChangeSetStatus.run('cs-bad-status', 'chapter', 'chapter-1', 'pending', '摘要', now)
+      ).toThrow(/CHECK/)
+
+      // impact_items: auto_fixable default/checks, enum checks, resolution fields.
+      const insertImpactItem = fixture.sqlite.prepare<
+        [string, string, string, string, string, string, string, string]
+      >(
+        `INSERT INTO impact_items (
+           id, change_set_id, target_type, target_id, severity, reason, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertImpactItem.run(
+        'impact-default',
+        'cs-default',
+        'chapter',
+        'chapter-2',
+        'high',
+        '需要修订',
+        now,
+        now
+      )
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            {
+              auto_fixable: number
+              status: string
+              suggested_fix: string | null
+              resolution_reason: string | null
+              resolved_at: string | null
+            }
+          >(
+            `SELECT auto_fixable, status, suggested_fix, resolution_reason, resolved_at
+             FROM impact_items WHERE id = ?`
+          )
+          .get('impact-default')
+      ).toEqual({
+        auto_fixable: 0,
+        status: 'pending',
+        suggested_fix: null,
+        resolution_reason: null,
+        resolved_at: null
+      })
+      const insertImpactItemFull = fixture.sqlite.prepare<
+        [
+          string,
+          string,
+          string,
+          string,
+          string,
+          string,
+          string,
+          number,
+          string,
+          string,
+          string,
+          string | null,
+          string | null
+        ]
+      >(
+        `INSERT INTO impact_items (
+           id, change_set_id, target_type, target_id, severity, reason, suggested_fix,
+           auto_fixable, status, created_at, updated_at, resolution_reason, resolved_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertImpactItemFull.run(
+        'impact-applied',
+        'cs-ready',
+        'chapter',
+        'chapter-2',
+        'medium',
+        '已处理',
+        '修订第 2 章',
+        1,
+        'applied',
+        now,
+        now,
+        '已重新定稿',
+        now
+      )
+      expect(() =>
+        insertImpactItemFull.run(
+          'impact-bad-auto',
+          'cs-ready',
+          'chapter',
+          'chapter-2',
+          'high',
+          '坏值',
+          '',
+          2,
+          'pending',
+          now,
+          now,
+          null,
+          null
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertImpactItemFull.run(
+          'impact-bad-severity',
+          'cs-ready',
+          'chapter',
+          'chapter-2',
+          'info',
+          '坏严重度',
+          '',
+          0,
+          'pending',
+          now,
+          now,
+          null,
+          null
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertImpactItemFull.run(
+          'impact-bad-target',
+          'cs-ready',
+          'scene',
+          'chapter-2',
+          'high',
+          '坏目标',
+          '',
+          0,
+          'pending',
+          now,
+          now,
+          null,
+          null
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertImpactItemFull.run(
+          'impact-bad-status',
+          'cs-ready',
+          'chapter',
+          'chapter-2',
+          'high',
+          '坏状态',
+          '',
+          0,
+          'open',
+          now,
+          now,
+          null,
+          null
+        )
+      ).toThrow(/CHECK/)
+
+      // impact_evidence: evidence_type check.
+      const insertEvidence = fixture.sqlite.prepare<
+        [string, string, string, string | null, string | null, string]
+      >(
+        `INSERT INTO impact_evidence (
+           id, impact_item_id, evidence_type, evidence_id, quote, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      for (const evidenceType of ['fact', 'chapter', 'quote']) {
+        expect(() =>
+          insertEvidence.run(
+            `evidence-${evidenceType}`,
+            'impact-default',
+            evidenceType,
+            evidenceType === 'quote' ? null : 'target-1',
+            evidenceType === 'quote' ? '引文' : null,
+            now
+          )
+        ).not.toThrow()
+      }
+      expect(() =>
+        insertEvidence.run('evidence-bad', 'impact-default', 'entity', 'entity-1', null, now)
+      ).toThrow(/CHECK/)
+
+      // consistency_exceptions: target/scope/created_by checks.
+      const insertException = fixture.sqlite.prepare<
+        [string, string, string, string, string, string, string]
+      >(
+        `INSERT INTO consistency_exceptions (
+           id, target_type, target_id, reason, scope, created_by, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertException.run('exception-1', 'issue', 'issue-1', '作者声明例外', 'chapter', 'user', now)
+      expect(() =>
+        insertException.run(
+          'exception-bad-target',
+          'review_issue',
+          'issue-1',
+          '理由',
+          'chapter',
+          'user',
+          now
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertException.run(
+          'exception-bad-scope',
+          'issue',
+          'issue-1',
+          '理由',
+          'project',
+          'user',
+          now
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertException.run(
+          'exception-bad-creator',
+          'issue',
+          'issue-1',
+          '理由',
+          'chapter',
+          'ai',
+          now
+        )
+      ).toThrow(/CHECK/)
+
+      // fact_overrides: action/scope/status/created_by checks and active default.
+      const insertOverrideDefault = fixture.sqlite.prepare<
+        [string, string, string, string, string | null, string, string, string, string, string]
+      >(
+        `INSERT INTO fact_overrides (
+           id, chapter_id, match_key, action, payload_json, scope, reason, created_by,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertOverrideDefault.run(
+        'override-default',
+        'chapter-1',
+        'hero|has_ability||ling shi',
+        'suppress',
+        null,
+        'chapter',
+        '重复',
+        'user',
+        now,
+        now
+      )
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            { status: string; revision_id: string | null; target_fact_id: string | null }
+          >('SELECT status, revision_id, target_fact_id FROM fact_overrides WHERE id = ?')
+          .get('override-default')
+      ).toEqual({ status: 'active', revision_id: null, target_fact_id: null })
+      const insertOverrideFull = fixture.sqlite.prepare<
+        [
+          string,
+          string,
+          string | null,
+          string | null,
+          string,
+          string,
+          string | null,
+          string,
+          string,
+          string,
+          string,
+          string,
+          string
+        ]
+      >(
+        `INSERT INTO fact_overrides (
+           id, chapter_id, revision_id, target_fact_id, match_key, action, payload_json,
+           scope, reason, status, created_by, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertOverrideFull.run(
+        'override-ai',
+        'chapter-1',
+        'revision-1',
+        'fact-1',
+        'hero|owns||sword',
+        'replace',
+        '{"value":"新剑"}',
+        'project',
+        '修正',
+        'revoked',
+        'ai',
+        now,
+        now
+      )
+      expect(() =>
+        insertOverrideFull.run(
+          'override-bad-action',
+          'chapter-1',
+          null,
+          null,
+          'key',
+          'delete',
+          null,
+          'chapter',
+          '理由',
+          'active',
+          'user',
+          now,
+          now
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertOverrideFull.run(
+          'override-bad-scope',
+          'chapter-1',
+          null,
+          null,
+          'key',
+          'suppress',
+          null,
+          'book',
+          '理由',
+          'active',
+          'user',
+          now,
+          now
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertOverrideFull.run(
+          'override-bad-status',
+          'chapter-1',
+          null,
+          null,
+          'key',
+          'suppress',
+          null,
+          'chapter',
+          '理由',
+          'deleted',
+          'user',
+          now,
+          now
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertOverrideFull.run(
+          'override-bad-creator',
+          'chapter-1',
+          null,
+          null,
+          'key',
+          'suppress',
+          null,
+          'chapter',
+          '理由',
+          'active',
+          'system',
+          now,
+          now
+        )
+      ).toThrow(/CHECK/)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('migrates v1 to v6 with chapter, volume, revision, summary, and consistency tables', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v2-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -540,7 +1097,7 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 5 })
+      ).toEqual({ version: 6 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -580,14 +1137,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 5 })
+      ).toEqual({ version: 6 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v2 database to v5 without losing data', () => {
+  it('upgrades an existing v2 database to v6 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v3-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -631,14 +1188,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 5 })
+      ).toEqual({ version: 6 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v3 database to v5 without losing data', () => {
+  it('upgrades an existing v3 database to v6 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v4-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -662,7 +1219,7 @@ describe('applyProjectMigrations', () => {
 
       applyProjectMigrations(db)
 
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5])
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6])
       expect(
         db
           .prepare<
@@ -692,6 +1249,89 @@ describe('applyProjectMigrations', () => {
     }
   })
 
+  it('upgrades an existing v5 database to v6 without losing data', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v6-upgrade-'))
+    const db = openSqlite(join(dir, 'project.db'))
+    try {
+      applyMigrationList(db, PROJECT_MIGRATIONS.slice(0, 5), 'project')
+      const now = nowIso()
+      db.prepare<[string, string, string, string]>(
+        'INSERT INTO project (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)'
+      ).run('project-1', '旧项目', now, now)
+      db.prepare<[string, string, string, string, string, string]>(
+        'INSERT INTO entities (id, type, name, aliases_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run('entity-1', 'character', '林澈', '[]', now, now)
+      db.prepare<[string, string, number, string, string, string, string]>(
+        'INSERT INTO plan_items (id, level, "order", title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('chapter-1', 'chapter', 1, '第一章 雨夜', 'approved', now, now)
+      db.prepare<[string, number, string, string, string]>(
+        'INSERT INTO chapters (id, "order", title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+      ).run('chapter-1', 1, '第一章 雨夜', now, now)
+      db.prepare<[string, string, number, string, string, string, number, string]>(
+        'INSERT INTO chapter_revisions (id, chapter_id, revision_no, content_text, source, status, word_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run('revision-1', 'chapter-1', 1, '旧正文。', 'human', 'canon', 4, now)
+      db.prepare<[string, string, number, string, string]>(
+        'INSERT INTO facts (id, predicate, confidence, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+      ).run('fact-1', 'alive', 1, now, now)
+      db.prepare<[string, string, string, string, string, string, string]>(
+        'INSERT INTO review_runs (id, scope, target_id, layer, status, prompt_version_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('run-1', 'chapter', 'chapter-1', 'L1', 'done', 'chapter.reviewL1.v1', now)
+      db.prepare<[string, string, string, string, string, string, string, string, string]>(
+        'INSERT INTO review_issues (id, run_id, severity, category, title, status, resolution_reason, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run('issue-1', 'run-1', 'high', 'pacing', '节奏偏慢', 'dismissed', '接受现状', now, now)
+
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5])
+      applyProjectMigrations(db)
+
+      const rows = migrationRows(db)
+      expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6])
+      expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
+      expect(tableNames(db)).toEqual(PROJECT_TABLES)
+      for (const table of V6_REVISION_TABLES) {
+        expect(
+          db.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()
+        ).toEqual({ count: 0 })
+      }
+
+      expect(db.prepare('SELECT title FROM project WHERE id = ?').get('project-1')).toEqual({
+        title: '旧项目'
+      })
+      expect(
+        db.prepare('SELECT content_text, status FROM chapter_revisions WHERE id = ?').get(
+          'revision-1'
+        )
+      ).toEqual({ content_text: '旧正文。', status: 'canon' })
+      expect(db.prepare('SELECT predicate, status FROM facts WHERE id = ?').get('fact-1')).toEqual(
+        { predicate: 'alive', status: 'active' }
+      )
+      expect(
+        db
+          .prepare<[string], { prompt_version_id: string | null }>(
+            'SELECT prompt_version_id FROM review_runs WHERE id = ?'
+          )
+          .get('run-1')
+      ).toEqual({ prompt_version_id: 'chapter.reviewL1.v1' })
+      expect(
+        db
+          .prepare<[string], { title: string; resolution_reason: string | null }>(
+            'SELECT title, resolution_reason FROM review_issues WHERE id = ?'
+          )
+          .get('issue-1')
+      ).toEqual({ title: '节奏偏慢', resolution_reason: '接受现状' })
+
+      // New v6 tables are writable after the upgrade.
+      db.prepare<[string, string, string, string, string, string]>(
+        'INSERT INTO change_sets (id, scope, target_id, status, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run('cs-1', 'chapter', 'chapter-1', 'ready', '升级后的变更', now)
+      expect(
+        db.prepare('SELECT status, summary FROM change_sets WHERE id = ?').get('cs-1')
+      ).toEqual({ status: 'ready', summary: '升级后的变更' })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('refuses a project database written by a newer schema', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-too-new-'))
     const db = openSqlite(join(dir, 'project.db'))
@@ -699,7 +1339,7 @@ describe('applyProjectMigrations', () => {
       applyProjectMigrations(db)
       db.prepare<[number, string, string]>(
         'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
-      ).run(6, 'future', nowIso())
+      ).run(7, 'future', nowIso())
 
       let error: unknown
       try {
@@ -710,8 +1350,8 @@ describe('applyProjectMigrations', () => {
 
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect((error as AppError).message).toContain('版本 6')
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6])
+      expect((error as AppError).message).toContain('版本 7')
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -799,6 +1439,148 @@ describe('applyProjectMigrations', () => {
     }
   })
 
+  it('mirrors the v6 revision tables in the Drizzle schema', () => {
+    const fixture = createFixture()
+    try {
+      const now = nowIso()
+      fixture.db
+        .insert(factDependencies)
+        .values({
+          id: 'dep-1',
+          fromFactId: 'fact-use',
+          toFactId: 'fact-have',
+          relation: 'requires',
+          confidence: 1,
+          source: 'rule',
+          status: 'active',
+          createdAt: now
+        })
+        .run()
+      fixture.db
+        .insert(changeSets)
+        .values({
+          id: 'cs-1',
+          scope: 'chapter',
+          targetId: 'chapter-1',
+          baseRevisionId: 'revision-old',
+          newRevisionId: 'revision-new',
+          status: 'ready',
+          summary: '第一章修订',
+          createdAt: now,
+          appliedAt: null
+        })
+        .run()
+      fixture.db
+        .insert(impactItems)
+        .values({
+          id: 'impact-1',
+          changeSetId: 'cs-1',
+          targetType: 'chapter',
+          targetId: 'chapter-2',
+          severity: 'high',
+          reason: '下游章节仍依赖已移除事实',
+          suggestedFix: '修订第 2 章',
+          autoFixable: true,
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+          resolutionReason: null,
+          resolvedAt: null
+        })
+        .run()
+      fixture.db
+        .insert(impactEvidence)
+        .values({
+          id: 'evidence-1',
+          impactItemId: 'impact-1',
+          evidenceType: 'fact',
+          evidenceId: 'fact-1',
+          quote: '林澈觉醒了灵视。',
+          createdAt: now
+        })
+        .run()
+      fixture.db
+        .insert(consistencyExceptions)
+        .values({
+          id: 'exception-1',
+          targetType: 'issue',
+          targetId: 'issue-1',
+          reason: '作者有意保留',
+          scope: 'book',
+          createdBy: 'user',
+          createdAt: now,
+          revokedAt: null
+        })
+        .run()
+      fixture.db
+        .insert(factOverrides)
+        .values({
+          id: 'override-1',
+          chapterId: 'chapter-1',
+          revisionId: null,
+          targetFactId: 'fact-1',
+          matchKey: 'entity-1|has_ability|entity-2|',
+          action: 'replace',
+          payloadJson: { value: '新视' },
+          scope: 'chapter',
+          reason: '修正事实',
+          status: 'active',
+          createdBy: 'user',
+          createdAt: now,
+          updatedAt: now
+        })
+        .run()
+
+      expect(
+        fixture.db
+          .select({ autoFixable: impactItems.autoFixable, status: impactItems.status })
+          .from(impactItems)
+          .where(eq(impactItems.id, 'impact-1'))
+          .get()
+      ).toEqual({ autoFixable: true, status: 'pending' })
+      expect(
+        fixture.db
+          .select({ evidenceType: impactEvidence.evidenceType, quote: impactEvidence.quote })
+          .from(impactEvidence)
+          .where(eq(impactEvidence.id, 'evidence-1'))
+          .get()
+      ).toEqual({ evidenceType: 'fact', quote: '林澈觉醒了灵视。' })
+      expect(
+        fixture.db
+          .select({ status: factDependencies.status, confidence: factDependencies.confidence })
+          .from(factDependencies)
+          .where(eq(factDependencies.id, 'dep-1'))
+          .get()
+      ).toEqual({ status: 'active', confidence: 1 })
+      expect(
+        fixture.db
+          .select({ status: changeSets.status, appliedAt: changeSets.appliedAt })
+          .from(changeSets)
+          .where(eq(changeSets.id, 'cs-1'))
+          .get()
+      ).toEqual({ status: 'ready', appliedAt: null })
+      expect(
+        fixture.db
+          .select({
+            scope: consistencyExceptions.scope,
+            revokedAt: consistencyExceptions.revokedAt
+          })
+          .from(consistencyExceptions)
+          .where(eq(consistencyExceptions.id, 'exception-1'))
+          .get()
+      ).toEqual({ scope: 'book', revokedAt: null })
+      expect(
+        fixture.db
+          .select({ action: factOverrides.action, payloadJson: factOverrides.payloadJson })
+          .from(factOverrides)
+          .where(eq(factOverrides.id, 'override-1'))
+          .get()
+      ).toEqual({ action: 'replace', payloadJson: { value: '新视' } })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('is idempotent when applied twice', () => {
     const fixture = createFixture()
     try {
@@ -815,7 +1597,7 @@ describe('applyProjectMigrations', () => {
         .run()
 
       expect(() => applyProjectMigrations(fixture.sqlite)).not.toThrow()
-      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4, 5])
+      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6])
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(fixture.db.select().from(entities).all()).toHaveLength(1)
     } finally {
@@ -1086,15 +1868,15 @@ describe('applyProjectMigrations', () => {
           'project'
         )
 
-      apply(6, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
+      apply(7, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
       expect(tableNames(fixture.sqlite)).toContain('bundled_ok')
 
       expect(() =>
-        apply(7, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
-      ).toThrow(/007_test\.sql/)
+        apply(8, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
+      ).toThrow(/008_test\.sql/)
       expect(tableNames(fixture.sqlite)).not.toContain('bundled_bad')
       expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([
-        1, 2, 3, 4, 5, 6
+        1, 2, 3, 4, 5, 6, 7
       ])
     } finally {
       dispose(fixture)

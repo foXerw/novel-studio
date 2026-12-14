@@ -6,16 +6,30 @@ import {
   BIBLE_ENTRY_STATUSES,
   CANDIDATE_KINDS,
   CANDIDATE_STATUSES,
+  CHANGE_SET_SCOPES,
+  CHANGE_SET_STATUSES,
   CHAPTER_CONSISTENCY_STATUSES,
   CHAPTER_NARRATOR_TYPES,
   CHAPTER_REVISION_SOURCES,
   CHAPTER_REVISION_STATUSES,
   CHAPTER_STATUSES,
+  CONSISTENCY_EXCEPTION_SCOPES,
+  CONSISTENCY_EXCEPTION_TARGET_TYPES,
   DRAFT_BIBLE_KINDS,
   ENTITY_STATUSES,
   ENTITY_TYPES,
+  FACT_DEPENDENCY_RELATIONS,
+  FACT_DEPENDENCY_SOURCES,
+  FACT_DEPENDENCY_STATUSES,
+  FACT_OVERRIDE_ACTIONS,
+  FACT_OVERRIDE_SCOPES,
+  FACT_OVERRIDE_STATUSES,
   FACT_PREDICATES,
   FORESHADOW_ACTIONS,
+  IMPACT_EVIDENCE_TYPES,
+  IMPACT_SEVERITIES,
+  IMPACT_STATUSES,
+  IMPACT_TARGET_TYPES,
   JOB_STATUSES,
   KNOWLEDGE_STATUSES,
   NARRATIVE_MODES,
@@ -31,7 +45,8 @@ import {
   SUMMARY_SCOPES,
   SUMMARY_STATUSES,
   TRUTH_STATUSES,
-  VOLUME_STATUSES
+  VOLUME_STATUSES,
+  type FactOverridePayload
 } from '@novel-studio/core'
 import { sql } from 'drizzle-orm'
 import {
@@ -47,15 +62,15 @@ import {
 /**
  * Drizzle mirror of the `project.db` tables created by
  * `migrations/project/001_init.sql` (M1), `002_chapters.sql` (M2),
- * `003_consistency.sql` (M3), `004_review.sql` (M4), and
- * `005_review_prompt_version.sql` (M4); see
+ * `003_consistency.sql` (M3), `004_review.sql` (M4),
+ * `005_review_prompt_version.sql` (M4), and `006_revision.sql` (M5); see
  * `docs/02-data-model.md` §3.2, §4.1, §4.2, §4.3, §4.4, §4.5, §4.6, §4.7, §4.8.
  *
  * The SQL migration owns the physical schema; these definitions provide typed
  * query building. `schema_migrations` is created by the migration runner and is
- * intentionally not mirrored here. `arcs`, `scenes`, `fact_dependencies`,
- * `fact_corrections`, `fact_overrides`, `change_sets`, `style_profiles`, and
- * `job_events` remain deferred to M5+.
+ * intentionally not mirrored here. `arcs`, `scenes`, `fact_corrections`,
+ * `style_profiles`, `job_events`, and the M6 Bible/plan/anchor link tables
+ * remain deferred.
  */
 
 export const ENTITY_ALIAS_KINDS = ['name', 'nickname', 'title', 'pronoun', 'other'] as const
@@ -122,6 +137,13 @@ export type ExtractionRunStatus = (typeof EXTRACTION_RUN_STATUSES)[number]
 
 export const REVIEW_RUN_SCOPES = ['chapter', 'volume', 'arc', 'book'] as const
 export type ReviewRunScope = (typeof REVIEW_RUN_SCOPES)[number]
+
+// M5 consistency-exception / override creator enums.
+export const CONSISTENCY_EXCEPTION_CREATORS = ['user'] as const
+export type ConsistencyExceptionCreator = (typeof CONSISTENCY_EXCEPTION_CREATORS)[number]
+
+export const FACT_OVERRIDE_CREATORS = ['user', 'ai'] as const
+export type FactOverrideCreator = (typeof FACT_OVERRIDE_CREATORS)[number]
 
 /** Single-row project metadata table (docs/02-data-model.md §3.2). */
 export const project = sqliteTable('project', {
@@ -691,6 +713,132 @@ export const reviewIssues = sqliteTable(
   ]
 )
 
+// ---------------------------------------------------------------------------
+// Revision, impact, and fact overrides (M5, migration 006)
+// ---------------------------------------------------------------------------
+
+/** Directed fact dependency edges; rule-derived `requires` edges carry source `rule` (§4.4). */
+export const factDependencies = sqliteTable(
+  'fact_dependencies',
+  {
+    id: text('id').primaryKey(),
+    fromFactId: text('from_fact_id').notNull(),
+    toFactId: text('to_fact_id').notNull(),
+    relation: text('relation', { enum: FACT_DEPENDENCY_RELATIONS }).notNull(),
+    confidence: real('confidence').notNull(),
+    source: text('source', { enum: FACT_DEPENDENCY_SOURCES }).notNull(),
+    status: text('status', { enum: FACT_DEPENDENCY_STATUSES }).notNull().default('active'),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('uq_fact_dependencies_edge').on(
+      table.fromFactId,
+      table.toFactId,
+      table.relation
+    ),
+    index('idx_fact_dependencies_from_fact_id').on(table.fromFactId),
+    index('idx_fact_dependencies_to_fact_id').on(table.toFactId)
+  ]
+)
+
+/** One revision or fact-correction change set (§4.7). */
+export const changeSets = sqliteTable('change_sets', {
+  id: text('id').primaryKey(),
+  scope: text('scope', { enum: CHANGE_SET_SCOPES }).notNull(),
+  targetId: text('target_id').notNull(),
+  baseRevisionId: text('base_revision_id'),
+  newRevisionId: text('new_revision_id'),
+  status: text('status', { enum: CHANGE_SET_STATUSES }).notNull().default('draft'),
+  summary: text('summary'),
+  createdAt: text('created_at').notNull(),
+  appliedAt: text('applied_at')
+})
+
+/** Downstream consequence recorded by a commit or fact correction (§4.7). */
+export const impactItems = sqliteTable(
+  'impact_items',
+  {
+    id: text('id').primaryKey(),
+    changeSetId: text('change_set_id').notNull(),
+    targetType: text('target_type', { enum: IMPACT_TARGET_TYPES }).notNull(),
+    targetId: text('target_id').notNull(),
+    severity: text('severity', { enum: IMPACT_SEVERITIES }).notNull(),
+    reason: text('reason').notNull(),
+    suggestedFix: text('suggested_fix'),
+    autoFixable: integer('auto_fixable', { mode: 'boolean' }).notNull().default(false),
+    status: text('status', { enum: IMPACT_STATUSES }).notNull().default('pending'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    resolutionReason: text('resolution_reason'),
+    resolvedAt: text('resolved_at')
+  },
+  (table) => [
+    index('idx_impact_items_change_set_id').on(table.changeSetId),
+    index('idx_impact_items_status').on(table.status),
+    index('idx_impact_items_target').on(table.targetType, table.targetId)
+  ]
+)
+
+/** Evidence rows backing an impact item (§4.7). */
+export const impactEvidence = sqliteTable(
+  'impact_evidence',
+  {
+    id: text('id').primaryKey(),
+    impactItemId: text('impact_item_id').notNull(),
+    evidenceType: text('evidence_type', { enum: IMPACT_EVIDENCE_TYPES }).notNull(),
+    evidenceId: text('evidence_id'),
+    quote: text('quote'),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [index('idx_impact_evidence_impact_item_id').on(table.impactItemId)]
+)
+
+/** Scoped, revocable author exceptions to L0 blockers (§4.7). */
+export const consistencyExceptions = sqliteTable(
+  'consistency_exceptions',
+  {
+    id: text('id').primaryKey(),
+    targetType: text('target_type', { enum: CONSISTENCY_EXCEPTION_TARGET_TYPES }).notNull(),
+    targetId: text('target_id').notNull(),
+    reason: text('reason').notNull(),
+    scope: text('scope', { enum: CONSISTENCY_EXCEPTION_SCOPES }).notNull(),
+    createdBy: text('created_by', { enum: CONSISTENCY_EXCEPTION_CREATORS })
+      .notNull()
+      .default('user'),
+    createdAt: text('created_at').notNull(),
+    revokedAt: text('revoked_at')
+  },
+  (table) => [
+    index('idx_consistency_exceptions_target').on(table.targetType, table.targetId),
+    index('idx_consistency_exceptions_revoked_at').on(table.revokedAt)
+  ]
+)
+
+/** Persistent author corrections to extracted facts (§4.7). */
+export const factOverrides = sqliteTable(
+  'fact_overrides',
+  {
+    id: text('id').primaryKey(),
+    chapterId: text('chapter_id').notNull(),
+    revisionId: text('revision_id'),
+    targetFactId: text('target_fact_id'),
+    matchKey: text('match_key').notNull(),
+    action: text('action', { enum: FACT_OVERRIDE_ACTIONS }).notNull(),
+    payloadJson: text('payload_json', { mode: 'json' }).$type<FactOverridePayload | null>(),
+    scope: text('scope', { enum: FACT_OVERRIDE_SCOPES }).notNull(),
+    reason: text('reason').notNull(),
+    status: text('status', { enum: FACT_OVERRIDE_STATUSES }).notNull().default('active'),
+    createdBy: text('created_by', { enum: FACT_OVERRIDE_CREATORS }).notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    index('idx_fact_overrides_chapter_id').on(table.chapterId),
+    index('idx_fact_overrides_status').on(table.status),
+    index('idx_fact_overrides_match_key').on(table.matchKey)
+  ]
+)
+
 export const jobs = sqliteTable(
   'jobs',
   {
@@ -757,6 +905,12 @@ export const projectSchema = {
   factCandidates,
   reviewRuns,
   reviewIssues,
+  factDependencies,
+  changeSets,
+  impactItems,
+  impactEvidence,
+  consistencyExceptions,
+  factOverrides,
   jobs,
   auditLog
 }

@@ -8,16 +8,30 @@ import {
   BIBLE_ENTRY_STATUSES,
   CANDIDATE_KINDS,
   CANDIDATE_STATUSES,
+  CHANGE_SET_SCOPES,
+  CHANGE_SET_STATUSES,
   CHAPTER_CONSISTENCY_STATUSES,
   CHAPTER_NARRATOR_TYPES,
   CHAPTER_REVISION_SOURCES,
   CHAPTER_REVISION_STATUSES,
   CHAPTER_STATUSES,
+  CONSISTENCY_EXCEPTION_SCOPES,
+  CONSISTENCY_EXCEPTION_TARGET_TYPES,
   DRAFT_BIBLE_KINDS,
   ENTITY_STATUSES,
   ENTITY_TYPES,
+  FACT_DEPENDENCY_RELATIONS,
+  FACT_DEPENDENCY_SOURCES,
+  FACT_DEPENDENCY_STATUSES,
+  FACT_OVERRIDE_ACTIONS,
+  FACT_OVERRIDE_SCOPES,
+  FACT_OVERRIDE_STATUSES,
   FACT_PREDICATES,
   FORESHADOW_ACTIONS,
+  IMPACT_EVIDENCE_TYPES,
+  IMPACT_SEVERITIES,
+  IMPACT_STATUSES,
+  IMPACT_TARGET_TYPES,
   JOB_STATUSES,
   KNOWLEDGE_STATUSES,
   L0_CATEGORIES,
@@ -51,18 +65,22 @@ import type {
   BlueprintIntake,
   BlueprintView,
   CandidateView,
+  ChangeSetView,
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterContextSection,
   ChapterDetail,
   ChapterDraft,
   ChapterExtraction,
+  ChapterFactView,
+  ChapterFactsView,
   ChapterListItem,
   ChapterPlan,
   ChapterReviewView,
   ChapterRevisionView,
   ChapterTime,
   ChapterView,
+  ConsistencyOverview,
   DraftAnchor,
   DraftBibleEntry,
   DraftEntity,
@@ -73,6 +91,14 @@ import type {
   ExtractedForeshadow,
   ExtractedKnowledge,
   ExtractionCandidate,
+  FactCorrectionRequest,
+  FactOverridePayload,
+  FactOverrideView,
+  ImpactEvidenceView,
+  ImpactItemView,
+  ImpactPreview,
+  ImpactPreviewEvidence,
+  ImpactPreviewItem,
   JobRecord,
   L0Issue,
   L1IssuePayload,
@@ -83,6 +109,7 @@ import type {
   ProjectSummary,
   ReviewIssueView,
   ReviewRunView,
+  StaleChapterView,
   StoryContract,
   UsageFeatureSummary,
   UsageSummary
@@ -131,6 +158,20 @@ export const L1CategorySchema = z.enum(L1_CATEGORIES)
 export const CandidateKindSchema = z.enum(CANDIDATE_KINDS)
 export const CandidateStatusSchema = z.enum(CANDIDATE_STATUSES)
 export const UsageFeatureSchema = z.enum(USAGE_FEATURES)
+export const ChangeSetScopeSchema = z.enum(CHANGE_SET_SCOPES)
+export const ChangeSetStatusSchema = z.enum(CHANGE_SET_STATUSES)
+export const ImpactTargetTypeSchema = z.enum(IMPACT_TARGET_TYPES)
+export const ImpactSeveritySchema = z.enum(IMPACT_SEVERITIES)
+export const ImpactStatusSchema = z.enum(IMPACT_STATUSES)
+export const ImpactEvidenceTypeSchema = z.enum(IMPACT_EVIDENCE_TYPES)
+export const FactDependencyRelationSchema = z.enum(FACT_DEPENDENCY_RELATIONS)
+export const FactDependencySourceSchema = z.enum(FACT_DEPENDENCY_SOURCES)
+export const FactDependencyStatusSchema = z.enum(FACT_DEPENDENCY_STATUSES)
+export const FactOverrideActionSchema = z.enum(FACT_OVERRIDE_ACTIONS)
+export const FactOverrideScopeSchema = z.enum(FACT_OVERRIDE_SCOPES)
+export const FactOverrideStatusSchema = z.enum(FACT_OVERRIDE_STATUSES)
+export const ConsistencyExceptionTargetTypeSchema = z.enum(CONSISTENCY_EXCEPTION_TARGET_TYPES)
+export const ConsistencyExceptionScopeSchema = z.enum(CONSISTENCY_EXCEPTION_SCOPES)
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -697,6 +738,8 @@ export const ReviewIssueViewSchema: z.ZodType<ReviewIssueView> = z
     status: ReviewIssueStatusSchema,
     dedupKey: z.string(),
     resolutionReason: z.string().nullable(),
+    exceptionId: ExtractionIdSchema.nullable(),
+    exceptionScope: ConsistencyExceptionScopeSchema.nullable(),
     createdAt: z.string()
   })
   .strict()
@@ -755,6 +798,266 @@ export const ChapterReviewViewSchema: z.ZodType<ChapterReviewView> = z
     usage: UsageSummarySchema
   })
   .strict()
+
+// ---------------------------------------------------------------------------
+// Revision, impact, and fact overrides (M5)
+// ---------------------------------------------------------------------------
+
+export const ImpactEvidenceViewSchema: z.ZodType<ImpactEvidenceView> = z
+  .object({
+    id: ExtractionIdSchema,
+    evidenceType: ImpactEvidenceTypeSchema,
+    evidenceId: ExtractionIdSchema.nullable(),
+    quote: z.string().nullable()
+  })
+  .strict()
+
+export const ImpactItemViewSchema: z.ZodType<ImpactItemView> = z
+  .object({
+    id: ExtractionIdSchema,
+    changeSetId: ExtractionIdSchema,
+    targetType: ImpactTargetTypeSchema,
+    targetId: ExtractionIdSchema,
+    targetChapterId: ExtractionIdSchema.nullable(),
+    targetChapterTitle: z.string().nullable(),
+    targetChapterStatus: ChapterStatusSchema.nullable(),
+    severity: ImpactSeveritySchema,
+    reason: z.string(),
+    suggestedFix: z.string(),
+    autoFixable: z.boolean(),
+    status: ImpactStatusSchema,
+    resolutionReason: z.string().nullable(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+    evidence: z.array(ImpactEvidenceViewSchema)
+  })
+  .strict()
+
+export const ChangeSetViewSchema: z.ZodType<ChangeSetView> = z
+  .object({
+    id: ExtractionIdSchema,
+    scope: ChangeSetScopeSchema,
+    targetId: ExtractionIdSchema,
+    targetTitle: z.string().nullable(),
+    baseRevisionId: ExtractionIdSchema.nullable(),
+    newRevisionId: ExtractionIdSchema.nullable(),
+    status: ChangeSetStatusSchema,
+    summary: z.string(),
+    createdAt: z.string(),
+    appliedAt: z.string().nullable(),
+    counts: z
+      .object({
+        total: z.number().int().nonnegative(),
+        pending: z.number().int().nonnegative(),
+        applied: z.number().int().nonnegative(),
+        dismissed: z.number().int().nonnegative(),
+        exception: z.number().int().nonnegative()
+      })
+      .strict()
+  })
+  .strict()
+
+export const StaleChapterViewSchema: z.ZodType<StaleChapterView> = z
+  .object({
+    chapterId: ExtractionIdSchema,
+    order: z.number().int().positive(),
+    title: z.string().min(1),
+    staleSince: z.string().nullable(),
+    pendingImpacts: z.number().int().nonnegative(),
+    maxSeverity: ImpactSeveritySchema.nullable()
+  })
+  .strict()
+
+export const ConsistencyOverviewSchema: z.ZodType<ConsistencyOverview> = z
+  .object({
+    ledgerVersion: z.number().int().nonnegative(),
+    staleChapters: z.array(StaleChapterViewSchema),
+    changeSets: z.array(ChangeSetViewSchema),
+    impactItems: z.array(ImpactItemViewSchema)
+  })
+  .strict()
+
+export const ImpactPreviewEvidenceSchema: z.ZodType<ImpactPreviewEvidence> = z
+  .object({
+    evidenceType: ImpactEvidenceTypeSchema,
+    evidenceId: ExtractionIdSchema.nullable(),
+    quote: z.string().nullable()
+  })
+  .strict()
+
+export const ImpactPreviewItemSchema: z.ZodType<ImpactPreviewItem> = z
+  .object({
+    targetChapterId: ExtractionIdSchema,
+    targetChapterTitle: z.string().min(1),
+    targetChapterOrder: z.number().int().positive(),
+    severity: ImpactSeveritySchema,
+    reason: z.string(),
+    suggestedFix: z.string(),
+    evidence: z.array(ImpactPreviewEvidenceSchema)
+  })
+  .strict()
+
+export const ImpactPreviewSchema: z.ZodType<ImpactPreview> = z
+  .object({
+    chapterId: ExtractionIdSchema,
+    revisionId: ExtractionIdSchema,
+    summary: z.string(),
+    items: z.array(ImpactPreviewItemSchema)
+  })
+  .strict()
+
+export const ChapterFactViewSchema: z.ZodType<ChapterFactView> = z
+  .object({
+    id: ExtractionIdSchema,
+    subjectId: ExtractionIdSchema,
+    subjectName: z.string().min(1),
+    predicate: FactPredicateSchema,
+    objectId: ExtractionIdSchema.nullable(),
+    objectName: z.string().nullable(),
+    value: z.string().nullable(),
+    truthStatus: TruthStatusSchema,
+    narrativeMode: NarrativeModeSchema,
+    validFromTick: z.number().int().nullable(),
+    validToTick: z.number().int().nullable(),
+    timePrecision: TimePrecisionSchema,
+    quote: z.string().nullable(),
+    createdAt: z.string()
+  })
+  .strict()
+
+export const FactOverridePayloadSchema: z.ZodType<FactOverridePayload> = z
+  .object({
+    subjectId: ExtractionIdSchema.optional(),
+    predicate: FactPredicateSchema.optional(),
+    objectId: ExtractionIdSchema.nullable().optional(),
+    value: z.string().nullable().optional(),
+    validFromTick: z.number().int().nullable().optional(),
+    validToTick: z.number().int().nullable().optional(),
+    timePrecision: TimePrecisionSchema.optional(),
+    truthStatus: TruthStatusSchema.optional(),
+    narrativeMode: NarrativeModeSchema.optional()
+  })
+  .strict()
+
+export const FactOverrideViewSchema: z.ZodType<FactOverrideView> = z
+  .object({
+    id: ExtractionIdSchema,
+    chapterId: ExtractionIdSchema,
+    revisionId: ExtractionIdSchema.nullable(),
+    targetFactId: ExtractionIdSchema.nullable(),
+    matchKey: z.string(),
+    action: FactOverrideActionSchema,
+    payload: FactOverridePayloadSchema.nullable(),
+    scope: FactOverrideScopeSchema,
+    reason: z.string(),
+    status: FactOverrideStatusSchema,
+    createdAt: z.string(),
+    updatedAt: z.string()
+  })
+  .strict()
+
+export const ChapterFactsViewSchema: z.ZodType<ChapterFactsView> = z
+  .object({
+    chapterId: ExtractionIdSchema,
+    canonRevisionId: ExtractionIdSchema.nullable(),
+    editable: z.boolean(),
+    facts: z.array(ChapterFactViewSchema),
+    overrides: z.array(FactOverrideViewSchema),
+    entities: z.array(
+      z
+        .object({
+          id: ExtractionIdSchema,
+          name: z.string().min(1),
+          type: EntityTypeSchema
+        })
+        .strict()
+    )
+  })
+  .strict()
+
+// R16-style boundary: reason length is bounded here, but blank reasons reach
+// the repository so its Chinese `修正理由不能为空` error can surface.
+export const FactCorrectionRequestSchema: z.ZodType<FactCorrectionRequest> = z
+  .object({
+    chapterId: ExtractionIdSchema,
+    action: FactOverrideActionSchema,
+    factId: ExtractionIdSchema.optional(),
+    patch: FactOverridePayloadSchema.optional(),
+    assertion: FactOverridePayloadSchema.optional(),
+    reason: z.string().max(1000)
+  })
+  .strict()
+  .superRefine((request, ctx) => {
+    if (request.action === 'suppress') {
+      if (request.factId === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '抑制事实需要提供 factId',
+          path: ['factId']
+        })
+      }
+      if (request.patch !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '抑制事实不需要 patch',
+          path: ['patch']
+        })
+      }
+      if (request.assertion !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '抑制事实不需要 assertion',
+          path: ['assertion']
+        })
+      }
+      return
+    }
+    if (request.action === 'replace') {
+      if (request.factId === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '替换事实需要提供 factId',
+          path: ['factId']
+        })
+      }
+      if (request.patch === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '替换事实需要提供 patch',
+          path: ['patch']
+        })
+      }
+      if (request.assertion !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '替换事实不需要 assertion',
+          path: ['assertion']
+        })
+      }
+      return
+    }
+    if (request.assertion === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '补充事实需要提供 assertion',
+        path: ['assertion']
+      })
+    }
+    if (request.factId !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '补充事实不需要 factId',
+        path: ['factId']
+      })
+    }
+    if (request.patch !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '补充事实不需要 patch',
+        path: ['patch']
+      })
+    }
+  })
 
 // ---------------------------------------------------------------------------
 // AI settings
