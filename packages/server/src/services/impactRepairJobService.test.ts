@@ -43,6 +43,7 @@ const draftMeta = {
 } as const
 
 const TEST_CONTENT = '雨落在城墙上，钟声的结尾。'
+const CANON_BODY = '雾锁城门，林昼握紧青铜钥匙，等待钟楼的信号。'
 const repairContent = '雨停了，林昼不再使用灵视，只凭双眼走进无光之城。'
 const repairSummary = '林昼不再使用灵视，冒雨进入无光之城。'
 const repairDraftResponse = { content: repairContent, summary: repairSummary }
@@ -207,11 +208,12 @@ function commitChapter(
   chapters: ChapterRepository,
   chapterId: string,
   candidates: readonly ExtractionCandidate[] = [],
-  chapterTime: ChapterTime = DEFAULT_CHAPTER_TIME
+  chapterTime: ChapterTime = DEFAULT_CHAPTER_TIME,
+  content: string = TEST_CONTENT
 ): { revisionId: string } {
   const draft = chapters.createDraft(
     chapterId,
-    { content: TEST_CONTENT, summary: `摘要-${chapterId}` },
+    { content, summary: `摘要-${chapterId}` },
     draftMeta
   )
   const revisionId = draft.revision!.id
@@ -304,12 +306,19 @@ function createRepairFixture(options: RepairFixtureOptions = {}): RepairFixture 
       quote: '雨落在城墙上'
     })
   ])
-  const secondCommit = commitChapter(projectSqlite, chapters, chapterTwoId, [
-    makeFactCandidate(hero.id, 'uses_ability', {
-      value: '灵视',
-      quote: '钟声的结尾'
-    })
-  ])
+  const secondCommit = commitChapter(
+    projectSqlite,
+    chapters,
+    chapterTwoId,
+    [
+      makeFactCandidate(hero.id, 'uses_ability', {
+        value: '灵视',
+        quote: '钟声的结尾'
+      })
+    ],
+    DEFAULT_CHAPTER_TIME,
+    CANON_BODY
+  )
 
   // Revising chapter one to drop the ability creates a pending impact on chapter two.
   const started = chapters.startRevision(chapterOneId)
@@ -684,6 +693,15 @@ describe('ImpactRepairJobService.startRepair', () => {
       expect(rawContext).not.toBeNull()
       const storedContext = JSON.parse(rawContext!) as ChapterContextPreview
       expect(fixture.chapters.getContext(fixture.chapterTwoId)).toEqual(storedContext)
+      const currentBody = storedContext.sections.find(
+        (section) => section.id === 'current-body'
+      )
+      expect(currentBody).toMatchObject({
+        id: 'current-body',
+        label: '本章现有正文',
+        content: CANON_BODY,
+        included: true
+      })
       const instruction = storedContext.sections.find((section) => section.id === 'instruction')
       expect(instruction?.included).toBe(true)
       expect(instruction?.content).toContain('修复目标：')
@@ -692,6 +710,9 @@ describe('ImpactRepairJobService.startRepair', () => {
       expect(instruction?.content).toContain(fixture.impactItem.suggestedFix)
       expect(instruction?.content).toContain('证据：「雨落在城墙上」')
       expect(instruction?.content).toContain('证据：「钟声的结尾」')
+      expect(storedContext.sections.map((section) => section.id).indexOf('current-body')).toBeLessThan(
+        storedContext.sections.map((section) => section.id).indexOf('instruction')
+      )
 
       const fake = fixture.provider as FakeAiProvider
       expect(fake.calls).toHaveLength(2)
@@ -702,6 +723,7 @@ describe('ImpactRepairJobService.startRepair', () => {
       })
       expect(fake.calls[0]!.prompt).toContain('## 作者指令')
       expect(fake.calls[0]!.prompt).toContain(fixture.impactItem.reason)
+      expect(fake.calls[0]!.prompt).toContain(`## 本章现有正文\n${CANON_BODY}`)
       expect(fake.calls[1]!.system).toBe(EXTRACTION_SYSTEM)
 
       const usageRows = fixture.usage.list(fixture.projectId)

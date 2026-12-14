@@ -1516,3 +1516,42 @@ describe('ChapterContextService exceptions', () => {
     expect(preview.droppedFor).toContain('预算仍超出')
   })
 })
+
+describe('ChapterContextService.previewForRepair', () => {
+  it('includes the current canon body after anchors and never drops it, while preview omits it', () => {
+    const fixture = createContextFixture({
+      budgetTokens: 1,
+      longEntities: true,
+      longBible: true
+    })
+    const chapterId = fixture.chapterIds[0]!
+    seedException(fixture.sqlite, {
+      chapterId,
+      scope: 'book',
+      reason: '作者例外'
+    })
+    const canonBody = '雨落在城墙上。守夜人继续巡逻。'
+
+    const normal = fixture.context.preview(chapterId)
+    expect(normal.sections.some((section) => section.id === 'current-body')).toBe(false)
+
+    const repair = fixture.context.previewForRepair(chapterId, '修复目标：统一设定')
+    const ids = repair.sections.map((section) => section.id)
+    const body = repair.sections.find((section) => section.id === 'current-body')
+    expect(body).toMatchObject({
+      id: 'current-body',
+      label: '本章现有正文',
+      content: canonBody,
+      included: true
+    })
+    expect(body?.estimatedTokens).toBe(estimateTokens(canonBody))
+    expect(ids.indexOf('anchors')).toBeLessThan(ids.indexOf('current-body'))
+    expect(ids.indexOf('current-body')).toBeLessThan(ids.indexOf('exceptions'))
+    expect(ids.indexOf('current-body')).toBeLessThan(ids.indexOf('instruction'))
+
+    expect(repair.droppedFor).toContain('预算仍超出')
+    expect(repair.droppedFor).not.toContain('本章现有正文')
+    expect(repair.sections.find((section) => section.id === 'entities')?.included).toBe(false)
+    expect(repair.sections.find((section) => section.id === 'bible')?.included).toBe(false)
+  })
+})

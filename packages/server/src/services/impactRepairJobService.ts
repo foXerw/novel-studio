@@ -96,7 +96,7 @@ export class ImpactRepairJobService {
         const { item, targetChapterId: chapterId } =
           this.loadRepairableTarget(impactItemId)
         const instruction = buildRepairInstruction(item)
-        const preview = this.context.preview(chapterId, instruction)
+        const preview = this.context.previewForRepair(chapterId, instruction)
         const draft = await generateStructured({
           provider: resolved.provider,
           model: resolved.model,

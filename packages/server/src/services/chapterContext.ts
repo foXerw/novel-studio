@@ -46,6 +46,7 @@ const LABELS = {
   bible: 'Bible 设定',
   entities: '实体',
   anchors: '锚点',
+  currentBody: '本章现有正文',
   exceptions: '作者声明例外',
   worldState: '世界状态',
   claims: '声称与信念',
@@ -442,10 +443,10 @@ function summaryLabel(summary: RecentChapterSummary): string {
 /**
  * Applies the documented drop order: oldest summary sections first, then
  * `entities`, `bible`, `previous-ending`, `claims`, and finally `world-state`.
- * `story`, `chapter-plan`, `anchors`, `exceptions`, `knowledge`,
- * `foreshadows`, and `instruction` are never dropped. Each dropped section's
- * label is recorded; if the mandatory remainder still exceeds budget,
- * `预算仍超出` is appended.
+ * `story`, `chapter-plan`, `anchors`, `current-body`, `exceptions`,
+ * `knowledge`, `foreshadows`, and `instruction` are never dropped. Each
+ * dropped section's label is recorded; if the mandatory remainder still
+ * exceeds budget, `预算仍超出` is appended.
  */
 function applyBudget(
   sections: ChapterContextSection[],
@@ -490,7 +491,8 @@ function applyBudget(
  * this chapter), prior `active` chapter summaries, and the nearest earlier
  * canon chapter's ending. Draft revisions, pending candidates, revoked
  * exceptions, and staged draft summaries never enter the preview, and nothing
- * is written or materialized.
+ * is written or materialized. `previewForRepair` adds only the target chapter's
+ * current canon body for minimal repair drafts.
  */
 export class ChapterContextService {
   private readonly blueprint: BlueprintRepository
@@ -506,6 +508,24 @@ export class ChapterContextService {
   }
 
   preview(chapterId: string, instruction?: string): ChapterContextPreview {
+    return this.buildPreview(chapterId, instruction, false)
+  }
+
+  /**
+   * Repair-specific preview: the normal generation context plus the target
+   * chapter's current canon revision body as a non-droppable `current-body`
+   * section, so a repair draft can minimally edit the existing prose. Only
+   * this method includes the section; `preview` never does.
+   */
+  previewForRepair(chapterId: string, instruction?: string): ChapterContextPreview {
+    return this.buildPreview(chapterId, instruction, true)
+  }
+
+  private buildPreview(
+    chapterId: string,
+    instruction: string | undefined,
+    includeCurrentBody: boolean
+  ): ChapterContextPreview {
     const blueprint = this.blueprint.get()
     if (blueprint === null || !blueprint.approved) {
       throw new AppError('BLUEPRINT_NOT_READY', '蓝图尚未批准')
@@ -517,7 +537,7 @@ export class ChapterContextService {
       throw new AppError('BLUEPRINT_NOT_READY', '章节规划未批准')
     }
 
-    const sections = this.assemble(view, blueprint, instruction)
+    const sections = this.assemble(view, blueprint, instruction, includeCurrentBody)
     const { totalEstimatedTokens, droppedFor } = applyBudget(sections, this.budgetTokens)
 
     return {
@@ -528,10 +548,22 @@ export class ChapterContextService {
     }
   }
 
+  /** Current canon revision body for repair context; null without canon. */
+  private currentCanonBody(view: ChapterView): string | null {
+    if (view.chapter.status !== 'canon') {
+      return null
+    }
+    if (view.revision === null || view.revision.id !== view.chapter.canonRevisionId) {
+      return null
+    }
+    return view.revision.content
+  }
+
   private assemble(
     view: ChapterView,
     blueprint: BlueprintView,
-    instruction?: string
+    instruction: string | undefined,
+    includeCurrentBody: boolean
   ): ChapterContextSection[] {
     const sections: ChapterContextSection[] = [
       makeSection('story', LABELS.story, formatStory(blueprint)),
@@ -549,6 +581,13 @@ export class ChapterContextService {
     }
 
     sections.push(makeSection('anchors', LABELS.anchors, formatAnchors(blueprint.anchors)))
+
+    if (includeCurrentBody) {
+      const canonBody = this.currentCanonBody(view)
+      if (canonBody !== null) {
+        sections.push(makeSection('current-body', LABELS.currentBody, canonBody))
+      }
+    }
 
     // Active author exceptions (book-scoped everywhere, chapter-scoped to their
     // chapter) sit right after anchors and are never dropped by applyBudget.
