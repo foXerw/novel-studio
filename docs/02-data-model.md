@@ -319,6 +319,7 @@ Workspace/
 | diff_summary | TEXT | NULL，相对父版本 |
 | analysis_status | TEXT | M3：`none`/`running`/`ready`/`stale`/`error`，默认 `none` |
 | analysis_error | TEXT | NULL，最近一次抽取/分析失败的中文错误信息 |
+| context_json | TEXT | NULL，M4 生成上下文快照（`ChapterContextPreview` JSON）；旧版本为 NULL |
 | created_at | TEXT | |
 | approved_at | TEXT | NULL |
 
@@ -762,6 +763,7 @@ CREATE VIRTUAL TABLE search_index USING fts5(
 | preset | TEXT | NULL |
 | status | TEXT | `queued`/`running`/`done`/`error`/`cancelled` |
 | model | TEXT | NULL |
+| prompt_version_id | TEXT | NULL；L1 写 `chapter.reviewL1.v1`，确定性 L0 为 NULL（v5） |
 | input_tokens / output_tokens | INTEGER | 默认 0 |
 | cost_estimate | REAL | NULL |
 | started_at / finished_at | TEXT | |
@@ -785,6 +787,7 @@ CREATE VIRTUAL TABLE search_index USING fts5(
 | anchor_para_index | INTEGER | NULL |
 | anchor_start / end | INTEGER | NULL，字符偏移 |
 | status | TEXT | `open`/`dismissed`/`fixed`/`converted`/`exception` |
+| resolution_reason | TEXT | NULL，驳回理由（M4 v4；`open` 时为 NULL） |
 | dedup_key | TEXT | 去重键 |
 | exception_id | TEXT | NULL，FK consistency_exceptions |
 | target_type / target_id | TEXT | NULL |
@@ -792,10 +795,24 @@ CREATE VIRTUAL TABLE search_index USING fts5(
 
 索引：`run_id`、`status`、`severity`、`dedup_key`。
 
-M3 只写入 L0 运行：每次章节分析生成一条已完成的 `review_runs` 行（`layer='L0'`、
-`scope='chapter'`、`model=NULL`），规则问题写入 `review_issues`。同一 revision 重新分析时，
-上一轮仍为 `open` 的 L0 问题会被置为 `dismissed`，避免过期问题继续阻断定稿；L1–L3 运行与
-问题处理 UI 留待 M4+。
+M3 写入 L0 运行；M4 增加 L1 运行。L0 运行在每次章节分析时同步生成（`scope='chapter'`、
+`layer='L0'`、`model=NULL`、`prompt_version_id=NULL`、`status='done'`），规则问题写入
+`review_issues`；同一 revision 重新分析时，上一轮仍为 `open` 的 L0 问题会被置为
+`dismissed`，避免过期问题继续阻断定稿。
+
+L1 是手动触发、只提供建议的章级审阅：运行行在调用模型前以 `running` 写入，成功置 `done`
+（`model` 与 `prompt_version_id='chapter.reviewL1.v1'` 非空，`input_tokens`/
+`output_tokens` 累计本次调用及一次修复重试），失败置 `error`，取消置 `cancelled`；失败与
+取消仍保留已消耗 token。`review_runs` 不保存缓存 token，缓存 token 只写
+`library.db.usage_ledger`（`feature='review_l1'`）。L1 问题不写 Canon 账本，也永不阻断
+定稿；只有 `open` 的 L0 `blocker` 阻止定稿。
+
+L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以 `dismissed` +
+`resolution_reason='已被新一轮章级审阅替换'` 关闭，再插入本轮问题；作者驳回必须提供理由并
+将问题置 `dismissed`，之后的审阅会按去重键
+（`l1:<chapterId>:<category>:<归一化 anchor_quote 或 title>`）跳过该作者已驳回的发现，不再
+重复创建。非空 `anchor_quote` 必须是当前正文的逐字引文，否则该问题不入库；`anchor_quote`
+为 NULL 的整体性建议允许保留。L0 blocker 在 M4 不可驳回（M5 例外流程）。
 
 #### `review_issue_links`
 
@@ -1106,11 +1123,11 @@ M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态
   `true` + `reality`/`flashback` 进入世界状态桶，`claim`/`belief`/`unknown` 进入声称桶；
   认知要求 `learned_in_order <= N`、状态为 `knows`/`suspects`/`false_belief`，并受
   `learned_at_tick` 约束；伏笔要求 `status='open'` 且 `planted_in_order <= N`。M3 不做
-  §5.1 Step 1 的实体预过滤（数据规模小，按全表选择），实体进展线留待 M4+。
+  §5.1 Step 1 的实体预过滤（数据规模小，按全表选择），实体进展线留待 M5+。
 - **0.8 自动接受阈值**：`confidence >= 0.8`（含）为高置信度。高置信度候选参与 L0，并在
   Canon 定稿时应用；低置信度（`< 0.8`）保持 `pending`，不参与 L0 阻断、不进入状态切片、
   不进入上下文。M3 没有 `fact_overrides`/`fact_corrections`，作者不能在接受前修正候选；
-  接受/拒绝 UI 属 M4。
+  M4 提供仅限当前草稿的候选接受/拒绝（见 §4.11），接受前修正候选仍留待 M5+。
 - **定稿应用**：单个 SQLite 事务内先完成既有 Canon 校验（`ready`、无 blocker、正文非空、
   摘要存在、规划已批准），再提升版本/摘要/章节、递增 `ledger_version`、写审计，并应用
   最新已完成 run 的高置信度候选：事实行 + 章节 order 上的初始 `fact_reveals`、事件行、
@@ -1120,7 +1137,50 @@ M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态
   canon/ledger/账本半状态。
 - **M3 未使用**：`fact_dependencies`、`fact_corrections`、`fact_overrides`、
   `change_sets`、`impact_items`/`impact_evidence`、`consistency_exceptions` 仍为设计占位；
-  L1–L3、语义/锚点检查、Canon 修订与影响分析留待 M4+。
+  L1 已在 M4 落地（见 §4.11）；L2/L3、锚点检查、Canon 修订、影响分析、事实覆盖/纠正与
+  故事医生留待 M5+。
+
+### 4.11 M4 章级审阅与候选处理实现说明
+
+M4 落地“可选章级审阅 + 候选人工裁决 + 生成上下文快照 + 项目 token 用量”，以下为已实现
+约定（§4.5–4.7、设计 §9.1–9.6 的落地子集）：
+
+- **Schema v4/v5**：`project.db` 前向迁移。v4 在 `chapter_revisions` 增加 `context_json`
+  （生成上下文快照），在 `review_issues` 增加 `resolution_reason`；v5 在 `review_runs`
+  增加 `prompt_version_id`。旧行保持 NULL，不重写历史。
+- **L1 运行**：`ChapterReviewJobService.startReview` 创建持久化 `review` 任务，写入
+  `review_runs`（`scope='chapter'`、`layer='L1'`、`target_id=chapterId`、
+  `revision_id=当前版本`、`model=解析到的模型`、`prompt_version_id='chapter.reviewL1.v1'`）。
+  运行从 `running` 进入 `done`/`error`/`cancelled`；成功时累计的输入/输出 token 写回 run，
+  失败/取消保留已消耗 token。审阅前后正文被编辑时，完成事务以“正文未变”CAS 拒绝，问题与
+  关闭操作整体回滚。L1 只允许当前 revision（含 canon），不写 `facts`/`fact_reveals` 等
+  账本，也不参与定稿门禁。
+- **问题生命周期**：模型返回的非空 `anchor_quote` 必须逐字出现在正文中，否则丢弃；`null`
+  引文允许保留。同一响应内相同去重键只保留第一条。新一轮成功审阅会把同一 chapter+revision
+  上一轮仍 `open` 的 L1 问题置为 `dismissed` 并记录
+  `resolution_reason='已被新一轮章级审阅替换'`；作者驳回必须提供非空理由，记录在
+  `resolution_reason`。作者驳回的 L1 去重键在后续审阅中被跳过，不会重复创建（系统替换理由
+  不参与该抑制）。L0 blocker 不可驳回（M5 例外流程），其余 L0/L1 问题可驳回。
+- **候选处理（仅当前草稿）**：`ChapterRepository.commit` 应用候选的条件是
+  `confidence >= 0.8` 或候选行 `status='accepted'`；`rejected` 永不应用，未处理的低置信度
+  行保持 `pending`。`acceptCandidate`/`rejectCandidate` 只接受当前草稿 revision 的候选；
+  已定稿章节的候选返回 `INVALID_INPUT('已定稿章节的候选请在 M5 修正中处理')`，旧草稿候选
+  返回 `INVALID_INPUT('只能处理当前草稿版本的候选')`。候选解析只改
+  `fact_candidates.status`/`resolved_at`，账本写入仍只发生在定稿事务内。重复接受/拒绝同一
+  状态幂等，翻转已处理候选被拒绝。
+- **生成上下文快照**：`ChapterService.generateDraft` 在调用模型前计算预算化上下文，并把
+  `JSON.stringify(preview)` 写入新 revision 的 `context_json`；`ChapterRepository.getContext`
+  用 `ChapterContextPreviewSchema` 校验后返回，缺列/缺值/坏 JSON/结构不符均返回 `null`。
+  `ChapterReviewView.context` 直接返回该存储快照（`sections`/`totalEstimatedTokens`/
+  `budgetTokens`/`droppedFor`），不会用当前状态重新生成预览；M4 之前或人写 revision 没有
+  快照。
+- **项目用量**：每次 L1 provider 调用（含修复重试）按 `projectId` 写
+  `library.db.usage_ledger`（`feature='review_l1'`、provider/model、输入/输出/缓存 token）。
+  `review_runs` 只保存输入/输出 token；缓存 token 只在账本中。`ChapterReviewView.usage`
+  汇总当前项目的 generation/extraction/review_l1 等已发生 feature，token 之外没有货币估算
+  或预算执行。
+- **M4 未使用**：L2/L3 运行、审阅例外、批量操作、项目级收件箱、影响分析、Canon 修订、
+  `fact_corrections`/`fact_overrides`、故事医生与货币预算仍为设计占位，留待 M5+。
 
 ---
 
@@ -1259,6 +1319,9 @@ LIMIT 50;
 - `project.schema_version > 应用支持版本` → 拒绝打开（防止写坏）。
 - 旧版本 → 先备份（`backups/pre_migration_*`）→ 事务迁移 → 失败回滚并保留备份。
 - 迁移脚本只前进；不提供自动降级（回滚用备份）。
+- M4 `project.db` 迁移（forward-only）：v4 增加 `chapter_revisions.context_json` 与
+  `review_issues.resolution_reason`；v5 增加 `review_runs.prompt_version_id`。旧行保留，
+  新列默认 NULL。
 
 ### 6.3 备份/恢复
 
