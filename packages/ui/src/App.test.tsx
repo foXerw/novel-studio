@@ -15,6 +15,7 @@ import {
   makeProjectReviewIssueView,
   makeReviewInboxView,
   makeStaleChapterView,
+  makeStyleProfileView,
   mockApi
 } from './test/mockApi'
 
@@ -336,6 +337,37 @@ describe('App', () => {
       await screen.findByRole('heading', { level: 1, name: '第一章 雨夜' })
     ).toBeInTheDocument()
     expect(inbox).toHaveBeenCalledTimes(2)
+  })
+
+  it('routes from the studio to the style profile and back', async () => {
+    const styleGet = vi.fn(async () => makeStyleProfileView({ name: '冷峻叙事' }))
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          },
+          style: { get: styleGet }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '文风' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '文风档案' })
+    ).toBeInTheDocument()
+    expect(await screen.findByLabelText('名称')).toHaveValue('冷峻叙事')
+    expect(styleGet).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
   })
 
   it('shows a Chinese banner when opening a project fails', async () => {

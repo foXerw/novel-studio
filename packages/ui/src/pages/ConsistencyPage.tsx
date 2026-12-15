@@ -3,6 +3,8 @@ import type {
   ChangeSetStatus,
   ChangeSetView,
   ConsistencyOverview,
+  ExportFormat,
+  ExportResultView,
   ImpactEvidenceType,
   ImpactItemView,
   ImpactSeverity,
@@ -115,6 +117,20 @@ const CHANGE_SET_STATUS_TONES: Record<ChangeSetStatus, BadgeTone> = {
   dismissed: 'neutral'
 }
 
+const EXPORT_FORMAT_LABELS: Record<ExportFormat, string> = {
+  markdown: 'Markdown',
+  json: 'JSON',
+  docx: 'DOCX',
+  epub: 'ePub',
+  pdf: 'PDF'
+}
+
+const EXPORT_STATUS_LABELS: Record<ExportResultView['status'], string> = {
+  done: '已完成'
+}
+
+const EXPORT_BLOCKED_COPY = '存在未处理的高严重度影响项，暂不能导出。'
+
 const REPAIR_LIVE_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
 
 const JOB_STATUS_LABELS: Record<JobStatus, string> = {
@@ -192,6 +208,9 @@ function sortChangeSets(changeSets: readonly ChangeSetView[]): ChangeSetView[] {
 export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageProps) {
   const [overviewState, setOverviewState] = useState<OverviewState>({ status: 'loading' })
   const [overviewAttempt, setOverviewAttempt] = useState(0)
+  const [exporting, setExporting] = useState<'markdown' | 'json' | null>(null)
+  const [exportResult, setExportResult] = useState<ExportResultView | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
   const [resolveForm, setResolveForm] = useState<ResolveFormState | null>(null)
   const [resolvingItemId, setResolvingItemId] = useState<string | null>(null)
   const [resolveError, setResolveError] = useState<string | null>(null)
@@ -206,6 +225,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const staleHeadingId = useId()
   const impactsHeadingId = useId()
   const changesHeadingId = useId()
+  const exportHeadingId = useId()
 
   const {
     job: repairJob,
@@ -296,6 +316,9 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   for (const item of impactItems) {
     if (item.status === 'pending') pendingCounts[item.severity] += 1
   }
+  const hasPendingBlocker = impactItems.some(
+    (item) => item.status === 'pending' && item.severity === 'blocker'
+  )
   const allEmpty =
     overview !== null &&
     staleChapters.length === 0 &&
@@ -382,6 +405,27 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
       setRepairStartError(errorMessage(error))
     } finally {
       if (mountedRef.current) setRepairStartingItemId(null)
+    }
+  }
+
+  async function handleExport(format: 'markdown' | 'json') {
+    if (exporting !== null) return
+    if (impactItems.some((item) => item.status === 'pending' && item.severity === 'blocker')) {
+      return
+    }
+
+    setExporting(format)
+    setExportError(null)
+    setExportResult(null)
+    try {
+      const result = await api.exports.snapshot({ format })
+      if (!mountedRef.current) return
+      setExportResult(result)
+    } catch (error) {
+      if (!mountedRef.current) return
+      setExportError(errorMessage(error))
+    } finally {
+      if (mountedRef.current) setExporting(null)
     }
   }
 
@@ -795,6 +839,64 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                 </section>
               </>
             )}
+
+            <section className="consistency-section" aria-labelledby={exportHeadingId}>
+              <h2 id={exportHeadingId} className="consistency-section-title">
+                导出
+              </h2>
+              <p className="consistency-hint">
+                将已定稿章节导出为项目文件夹中的快照。存在未处理硬冲突时暂不能导出。
+              </p>
+              <div className="consistency-export-actions">
+                <Button
+                  disabled={hasPendingBlocker || exporting !== null}
+                  onClick={() => {
+                    void handleExport('markdown')
+                  }}
+                >
+                  导出 Markdown
+                </Button>
+                <Button
+                  disabled={hasPendingBlocker || exporting !== null}
+                  onClick={() => {
+                    void handleExport('json')
+                  }}
+                >
+                  导出 JSON
+                </Button>
+              </div>
+
+              {hasPendingBlocker ? (
+                <p className="consistency-export-blocked" role="status">
+                  {EXPORT_BLOCKED_COPY}
+                </p>
+              ) : null}
+
+              {exporting !== null ? (
+                <p className="consistency-export-busy" role="status">
+                  正在导出…
+                </p>
+              ) : null}
+
+              {exportError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>导出失败</strong>
+                    <p>{exportError}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {exportResult !== null ? (
+                <div className="consistency-export-result" role="status">
+                  <span className="consistency-export-path">
+                    {`已导出：${exportResult.path}`}
+                  </span>
+                  <Badge tone="ok">{EXPORT_FORMAT_LABELS[exportResult.format]}</Badge>
+                  <Badge tone="ok">{EXPORT_STATUS_LABELS[exportResult.status]}</Badge>
+                </div>
+              ) : null}
+            </section>
           </div>
         ) : null}
       </div>

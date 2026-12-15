@@ -163,6 +163,7 @@ interface RenderStudioOptions {
   cancel?: UiApi['jobs']['cancel']
   onConsistency?: () => void
   onReviews?: () => void
+  onStyle?: () => void
   overview?: UiApi['consistency']['overview']
 }
 
@@ -216,6 +217,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
       onBack={onBack}
       onConsistency={options.onConsistency}
       onReviews={options.onReviews}
+      onStyle={options.onStyle}
     />
   )
 
@@ -587,6 +589,22 @@ describe('StudioPage', () => {
 
     expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '审阅' })).not.toBeInTheDocument()
+  })
+
+  it('shows the style profile rail entry only when a handler is provided and invokes it', async () => {
+    const onStyle = vi.fn()
+    renderStudio({ onStyle })
+
+    const entry = await screen.findByRole('button', { name: '文风' })
+    fireEvent.click(entry)
+    expect(onStyle).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the style profile rail entry without a handler', async () => {
+    renderStudio()
+
+    expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '文风' })).not.toBeInTheDocument()
   })
 
   it('marks stale chapters and shows the pending consistency debt indicator', async () => {

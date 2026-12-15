@@ -9,6 +9,7 @@ import { NewProjectPage } from './pages/NewProjectPage'
 import { ReviewInboxPage } from './pages/ReviewInboxPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { StudioPage } from './pages/StudioPage'
+import { StyleProfilePage } from './pages/StyleProfilePage'
 
 export type AppView =
   | 'library'
@@ -18,6 +19,7 @@ export type AppView =
   | 'studio'
   | 'consistency'
   | 'reviews'
+  | 'style'
   | 'chapter'
 
 interface Banner {
@@ -160,6 +162,15 @@ export function App({ api }: { api: UiApi }) {
     )
   }
 
+  if (view === 'style') {
+    return (
+      <>
+        {bannerNode}
+        <StyleProfilePage api={api} onBack={() => navigate('studio')} />
+      </>
+    )
+  }
+
   if (view === 'chapter' && activeChapterId !== null) {
     return (
       <>
@@ -179,6 +190,7 @@ export function App({ api }: { api: UiApi }) {
         onBack={backToLibrary}
         onConsistency={() => navigate('consistency')}
         onReviews={() => navigate('reviews')}
+        onStyle={() => navigate('style')}
       />
     </>
   )

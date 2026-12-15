@@ -1,10 +1,12 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ExportResultView } from '@novel-studio/core'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
   daysAgo,
   makeChangeSetView,
   makeConsistencyOverview,
+  makeExportResultView,
   makeImpactItemView,
   makeJob,
   makeStaleChapterView,
@@ -17,6 +19,7 @@ interface RenderOptions {
   resolve?: UiApi['impacts']['resolve']
   generateRepair?: UiApi['impacts']['generateRepair']
   jobsGet?: UiApi['jobs']['get']
+  snapshot?: UiApi['exports']['snapshot']
 }
 
 function renderPage(options: RenderOptions = {}) {
@@ -37,13 +40,17 @@ function renderPage(options: RenderOptions = {}) {
     vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
       makeJob({ id: jobId, type: 'impact', status: 'running', progress: 0.4 })
     )
+  const snapshot =
+    options.snapshot ??
+    vi.fn<UiApi['exports']['snapshot']>(async ({ format }) => makeExportResultView({ format }))
   const api = mockApi({
     consistency: { overview },
     impacts: { resolve, generateRepair },
-    jobs: { get: jobsGet }
+    jobs: { get: jobsGet },
+    exports: { snapshot }
   })
   render(<ConsistencyPage api={api} onBack={onBack} onOpenChapter={onOpenChapter} />)
-  return { onBack, onOpenChapter, overview, resolve, generateRepair, jobsGet }
+  return { onBack, onOpenChapter, overview, resolve, generateRepair, jobsGet, snapshot }
 }
 
 function overviewWithDebt() {
@@ -603,5 +610,174 @@ describe('ConsistencyPage', () => {
 
     expect(await screen.findByText('修复草稿生成已取消。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '生成修复草稿' })).toBeEnabled()
+  })
+
+  it('exports a markdown snapshot and shows the path, format, and status', async () => {
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>(async ({ format }) =>
+      makeExportResultView({ format, path: 'C:/novel-studio/p1/exports/markdown-1' })
+    )
+    const { overview } = renderPage({ snapshot })
+
+    expect(await screen.findByRole('heading', { name: '导出' })).toBeInTheDocument()
+    const markdownButton = screen.getByRole('button', { name: '导出 Markdown' })
+    expect(markdownButton).toBeEnabled()
+    fireEvent.click(markdownButton)
+
+    await waitFor(() => expect(snapshot).toHaveBeenCalledWith({ format: 'markdown' }))
+    expect(
+      await screen.findByText('已导出：C:/novel-studio/p1/exports/markdown-1')
+    ).toBeInTheDocument()
+    expect(screen.getByText('Markdown')).toBeInTheDocument()
+    expect(screen.getByText('已完成')).toBeInTheDocument()
+    expect(screen.getByText('账本版本 v0')).toBeInTheDocument()
+    expect(overview).toHaveBeenCalledTimes(1)
+  })
+
+  it('exports a json snapshot with the exact format payload', async () => {
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>(async () =>
+      makeExportResultView({ format: 'json', path: 'C:/novel-studio/p1/exports/json-1' })
+    )
+    renderPage({ snapshot })
+
+    fireEvent.click(await screen.findByRole('button', { name: '导出 JSON' }))
+
+    await waitFor(() => expect(snapshot).toHaveBeenCalledWith({ format: 'json' }))
+    expect(
+      await screen.findByText('已导出：C:/novel-studio/p1/exports/json-1')
+    ).toBeInTheDocument()
+    expect(screen.getByText('JSON')).toBeInTheDocument()
+  })
+
+  it('disables both export buttons and explains why when a pending blocker exists', async () => {
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>()
+    renderPage({
+      snapshot,
+      overview: vi.fn(async () =>
+        makeConsistencyOverview({
+          impactItems: [
+            makeImpactItemView({
+              id: 'impact-1',
+              severity: 'blocker',
+              status: 'pending'
+            })
+          ]
+        })
+      )
+    })
+
+    await screen.findByText('原因：上游章节修订影响本章。')
+    const markdownButton = screen.getByRole('button', { name: '导出 Markdown' })
+    const jsonButton = screen.getByRole('button', { name: '导出 JSON' })
+    expect(markdownButton).toBeDisabled()
+    expect(jsonButton).toBeDisabled()
+    expect(screen.getByText('存在未处理的高严重度影响项，暂不能导出。')).toBeInTheDocument()
+
+    fireEvent.click(markdownButton)
+    fireEvent.click(jsonButton)
+    expect(snapshot).not.toHaveBeenCalled()
+  })
+
+  it('allows export with a resolved blocker or a pending high impact', async () => {
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>(async () =>
+      makeExportResultView({ path: 'C:/novel-studio/p1/exports/allowed' })
+    )
+    renderPage({
+      snapshot,
+      overview: vi.fn(async () =>
+        makeConsistencyOverview({
+          impactItems: [
+            makeImpactItemView({
+              id: 'impact-1',
+              severity: 'blocker',
+              status: 'applied',
+              reason: '已解决硬冲突'
+            }),
+            makeImpactItemView({
+              id: 'impact-2',
+              severity: 'high',
+              status: 'pending',
+              reason: '高影响待修复'
+            })
+          ]
+        })
+      )
+    })
+
+    await screen.findByText('原因：已解决硬冲突')
+    const markdownButton = screen.getByRole('button', { name: '导出 Markdown' })
+    const jsonButton = screen.getByRole('button', { name: '导出 JSON' })
+    expect(markdownButton).toBeEnabled()
+    expect(jsonButton).toBeEnabled()
+    expect(
+      screen.queryByText('存在未处理的高严重度影响项，暂不能导出。')
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(markdownButton)
+    await waitFor(() => expect(snapshot).toHaveBeenCalledWith({ format: 'markdown' }))
+  })
+
+  it('disables both export buttons while an export is in flight', async () => {
+    let resolveSnapshot!: (result: ExportResultView) => void
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>(
+      () =>
+        new Promise<ExportResultView>((resolve) => {
+          resolveSnapshot = resolve
+        })
+    )
+    renderPage({ snapshot })
+
+    const markdownButton = await screen.findByRole('button', { name: '导出 Markdown' })
+    const jsonButton = screen.getByRole('button', { name: '导出 JSON' })
+    fireEvent.click(markdownButton)
+
+    await waitFor(() => expect(markdownButton).toBeDisabled())
+    expect(jsonButton).toBeDisabled()
+    fireEvent.click(jsonButton)
+    expect(snapshot).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveSnapshot(
+        makeExportResultView({ format: 'markdown', path: 'C:/novel-studio/p1/exports/slow' })
+      )
+    })
+    expect(
+      await screen.findByText('已导出：C:/novel-studio/p1/exports/slow')
+    ).toBeInTheDocument()
+    expect(markdownButton).toBeEnabled()
+    expect(jsonButton).toBeEnabled()
+  })
+
+  it('shows an export error alert, keeps the page usable, and retries', async () => {
+    const snapshot = vi
+      .fn<UiApi['exports']['snapshot']>()
+      .mockRejectedValueOnce(new UiError('INTERNAL', '导出服务不可用'))
+      .mockResolvedValueOnce(
+        makeExportResultView({ format: 'markdown', path: 'C:/novel-studio/p1/exports/retry' })
+      )
+    const overview = vi.fn(async () =>
+      makeConsistencyOverview({
+        ledgerVersion: 6,
+        changeSets: [makeChangeSetView({ summary: '保留的修订', createdAt: daysAgo(1) })]
+      })
+    )
+    renderPage({ snapshot, overview })
+
+    expect(await screen.findByText('保留的修订')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '导出 Markdown' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('导出失败')
+    expect(alert).toHaveTextContent('导出服务不可用')
+    expect(screen.getByText('账本版本 v6')).toBeInTheDocument()
+    expect(screen.getByText('保留的修订')).toBeInTheDocument()
+    expect(overview).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: '导出 Markdown' })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '导出 Markdown' }))
+    await waitFor(() => expect(snapshot).toHaveBeenCalledTimes(2))
+    expect(
+      await screen.findByText('已导出：C:/novel-studio/p1/exports/retry')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
