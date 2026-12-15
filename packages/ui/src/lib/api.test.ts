@@ -6,7 +6,8 @@ import type {
   IpcChannel,
   IpcResult,
   ProjectCreateInput,
-  ProjectSummary
+  ProjectSummary,
+  StyleProfileInput
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import { createUiApi, UiError, type UiApi, type UiInvoke } from './api'
@@ -60,6 +61,18 @@ const factCorrection: FactCorrectionRequest = {
   action: 'suppress',
   factId: 'f1',
   reason: '重复事实'
+}
+const styleProfileInput: StyleProfileInput = {
+  name: '冷峻叙事',
+  pov: '第三人称',
+  tense: '过去时',
+  narrativeDistance: '限定视角',
+  tone: '冷峻',
+  sentenceRhythm: '短句为主',
+  vocabulary: '朴素',
+  dialogueStyle: '克制',
+  bannedPhrases: ['仿佛'],
+  sampleText: '雨夜，钟楼传来回声。'
 }
 
 interface Invocation {
@@ -125,6 +138,18 @@ const INVOCATIONS: Invocation[] = [
     run: (api) => api.ai.testConnection({ providerId: 'provider-1' }),
     channel: 'ai:testConnection',
     payload: { providerId: 'provider-1' }
+  },
+  {
+    name: 'style.get',
+    run: (api) => api.style.get(),
+    channel: 'style:get',
+    payload: undefined
+  },
+  {
+    name: 'style.save',
+    run: (api) => api.style.save(styleProfileInput),
+    channel: 'style:save',
+    payload: styleProfileInput
   },
   {
     name: 'blueprint.intake',
@@ -306,6 +331,30 @@ const INVOCATIONS: Invocation[] = [
     payload: { exceptionId: 'ex-1' }
   },
   {
+    name: 'reviews.inbox',
+    run: (api) => api.reviews.inbox(),
+    channel: 'reviews:inbox',
+    payload: undefined
+  },
+  {
+    name: 'reviews.runVolume',
+    run: (api) => api.reviews.runVolume({ volumeId: 'v1' }),
+    channel: 'reviews:runVolume',
+    payload: { volumeId: 'v1' }
+  },
+  {
+    name: 'reviews.runBook',
+    run: (api) => api.reviews.runBook(),
+    channel: 'reviews:runBook',
+    payload: undefined
+  },
+  {
+    name: 'reviews.inboxDismiss',
+    run: (api) => api.reviews.inboxDismiss({ issueId: 'i1', reason: '已确认误报' }),
+    channel: 'reviews:inboxDismiss',
+    payload: { issueId: 'i1', reason: '已确认误报' }
+  },
+  {
     name: 'candidates.accept',
     run: (api) => api.candidates.accept({ candidateId: 'cand1' }),
     channel: 'candidates:accept',
@@ -316,6 +365,12 @@ const INVOCATIONS: Invocation[] = [
     run: (api) => api.candidates.reject({ candidateId: 'cand1' }),
     channel: 'candidates:reject',
     payload: { candidateId: 'cand1' }
+  },
+  {
+    name: 'exports.snapshot',
+    run: (api) => api.exports.snapshot({ format: 'markdown' }),
+    channel: 'exports:snapshot',
+    payload: { format: 'markdown' }
   },
   {
     name: 'jobs.get',
@@ -374,6 +429,7 @@ describe('createUiApi', () => {
     await expect(api.blueprint.get()).resolves.toBeNull()
     await expect(api.jobs.get({ jobId: 'missing' })).resolves.toBeNull()
     await expect(api.chapters.analysis({ chapterId: 'missing' })).resolves.toBeNull()
+    await expect(api.style.get()).resolves.toBeNull()
   })
 
   for (const invocation of INVOCATIONS) {

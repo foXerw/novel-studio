@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   AppError,
   IpcChannels,
@@ -16,6 +16,7 @@ import {
   type ChapterTime,
   type ChapterView,
   type ConsistencyOverview,
+  type ExportResultView,
   type ExtractedFact,
   type ExtractionCandidate,
   type FactPredicate,
@@ -24,8 +25,12 @@ import {
   type IpcChannel,
   type JobRecord,
   type L1IssuePayload,
+  type LongReviewIssuePayload,
   type ProjectCreateInput,
-  type ProjectSummary
+  type ProjectSummary,
+  type ReviewInboxView,
+  type StyleProfileInput,
+  type StyleProfileView
 } from '@novel-studio/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FakeAiProvider } from '../ai/providers/fake'
@@ -44,6 +49,7 @@ import { JobRepository, ORPHANED_JOB_ERROR } from '../jobs/jobRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import { ExportRecordRepository } from '../repositories/exportRecordRepository'
 import { ImpactRepository } from '../repositories/impactRepository'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
 import {
@@ -291,6 +297,7 @@ interface HandlerFixture {
   activeDb: SqliteDatabase
   jobRepo: JobRepository
   usage: UsageRepository
+  exportRecords: ExportRecordRepository
   /** Seeds the approved blueprint and one approved chapter plan item, no chapter row. */
   seedChapterPlan(chapterId: string): void
   /** Seeds the plan item and materializes it into a chapter row. */
@@ -313,6 +320,7 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
       secretStore: new MemorySecretStore()
     })
   const usage = new UsageRepository(library)
+  const exportRecords = new ExportRecordRepository(library)
 
   const registry = new FakeProjectRegistry()
   const first = createProjectDb(dir, 'p1', '测试项目')
@@ -376,7 +384,8 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     },
     registry,
     aiSettings,
-    usage
+    usage,
+    exportRecords
   })
 
   return {
@@ -390,6 +399,7 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     activeDb: first.db,
     jobRepo: new JobRepository(first.db),
     usage,
+    exportRecords,
     seedChapterPlan,
     seedChapter
   }
@@ -448,6 +458,34 @@ function markAnalysisReady(
 const REVIEW_CONTENT = '雨夜，林昼在钟楼下听见影说话。他握紧青铜钥匙。'
 const REVIEW_QUOTE = '林昼在钟楼下听见影说话'
 
+const STYLE_INPUT: StyleProfileInput = {
+  name: '冷峻叙事',
+  pov: '第三人称',
+  tense: '过去时',
+  narrativeDistance: '限定视角',
+  tone: '冷峻',
+  sentenceRhythm: '短句为主',
+  vocabulary: '朴素',
+  dialogueStyle: '克制',
+  bannedPhrases: ['  仿佛  ', '', '宛如'],
+  sampleText: '雨夜，钟楼传来回声。'
+}
+
+function makeLongIssuePayload(
+  overrides: Partial<LongReviewIssuePayload> = {}
+): LongReviewIssuePayload {
+  return {
+    severity: 'medium',
+    category: 'pacing',
+    title: '节奏偏慢',
+    description: '中段信息密度偏低。',
+    suggestion: '压缩过场描写。',
+    chapterOrder: 1,
+    confidence: 0.7,
+    ...overrides
+  }
+}
+
 const CONTEXT_PREVIEW: ChapterContextPreview = {
   sections: [
     {
@@ -485,6 +523,69 @@ function seedReviewDraft(fixture: HandlerFixture, contextJson?: string): string 
     contextJson === undefined ? DRAFT_META : { ...DRAFT_META, contextJson }
   )
   return created.revision!.id
+}
+
+/** Saves and approves the fixture blueprint if the project has none yet. */
+function ensureApprovedBlueprint(fixture: HandlerFixture): void {
+  const blueprint = new BlueprintRepository(fixture.activeDb)
+  if (blueprint.get() === null) {
+    const view = blueprint.saveDraft(CHAPTER_BLUEPRINT)
+    for (const anchor of view.anchors) {
+      if (anchor.hardness === 'must') {
+        blueprint.approveAnchor(anchor.id)
+      }
+    }
+    blueprint.approve()
+  }
+}
+
+function insertApprovedPlanItem(
+  sqlite: SqliteDatabase,
+  seed: {
+    id: string
+    parentId?: string | null
+    level: 'volume' | 'chapter'
+    order: number
+    title: string
+  }
+): void {
+  const now = nowIso()
+  sqlite
+    .prepare<
+      [string, string | null, string, number, string, string, string, string]
+    >(
+      `INSERT INTO plan_items (
+         id, parent_id, level, "order", title, summary, beats_json, status, version,
+         source, approved_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, '', '[]', 'approved', 1, 'user', ?, ?, ?)`
+    )
+    .run(seed.id, seed.parentId ?? null, seed.level, seed.order, seed.title, now, now, now)
+}
+
+/** Seeds one approved volume with a canon chapter and returns their ids. */
+function seedCanonVolumeChapter(
+  fixture: HandlerFixture,
+  options: { volumeId?: string; chapterId?: string; title?: string } = {}
+): { volumeId: string; chapterId: string } {
+  const volumeId = options.volumeId ?? 'vol-1'
+  const chapterId = options.chapterId ?? 'c1'
+  ensureApprovedBlueprint(fixture)
+  insertApprovedPlanItem(fixture.activeDb, {
+    id: volumeId,
+    level: 'volume',
+    order: 1,
+    title: options.title ?? '第一卷 测试'
+  })
+  insertApprovedPlanItem(fixture.activeDb, {
+    id: chapterId,
+    parentId: volumeId,
+    level: 'chapter',
+    order: 0,
+    title: '第一章 测试'
+  })
+  new ChapterRepository(fixture.activeDb).materializeFromPlan()
+  commitChapterWithFacts(fixture, chapterId, [], '星夜下的定稿正文。')
+  return { volumeId, chapterId }
 }
 
 interface ReviewIssueSeed {
@@ -862,9 +963,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 44 contracted channels', () => {
+  it('registers exactly the 51 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(44)
+    expect(channels).toHaveLength(51)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1003,6 +1104,21 @@ describe('createIpcHandlers', () => {
       NO_ACTIVE_PROJECT
     )
     expect(await fixture.handlers[IpcChannels.candidatesReject]({ candidateId: 'c1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.styleGet](undefined)).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.styleSave](STYLE_INPUT)).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.reviewsInbox](undefined)).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.reviewsRunVolume]({ volumeId: 'v1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.reviewsRunBook](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismiss]({ issueId: 'i1', reason: '误报' })
+    ).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'markdown' })).toEqual(
       NO_ACTIVE_PROJECT
     )
   })
@@ -2785,6 +2901,434 @@ describe('createIpcHandlers', () => {
     ).toEqual({
       ok: false,
       error: { code: 'NOT_FOUND', message: '例外不存在' }
+    })
+  })
+
+  it('returns null for a fresh style profile and round-trips style saves', async () => {
+    expect(await fixture.handlers[IpcChannels.styleGet](undefined)).toEqual({
+      ok: true,
+      data: null
+    })
+
+    const saved = await fixture.handlers[IpcChannels.styleSave](STYLE_INPUT)
+    if (!saved.ok) {
+      throw new Error(`expected style save to succeed: ${JSON.stringify(saved.error)}`)
+    }
+    const view = saved.data as StyleProfileView
+    expect(view).toMatchObject({
+      scope: 'project',
+      entityId: null,
+      name: '冷峻叙事',
+      pov: STYLE_INPUT.pov,
+      tense: STYLE_INPUT.tense,
+      narrativeDistance: STYLE_INPUT.narrativeDistance,
+      tone: STYLE_INPUT.tone,
+      sentenceRhythm: STYLE_INPUT.sentenceRhythm,
+      vocabulary: STYLE_INPUT.vocabulary,
+      dialogueStyle: STYLE_INPUT.dialogueStyle,
+      bannedPhrases: ['仿佛', '宛如'],
+      sampleText: STYLE_INPUT.sampleText
+    })
+    expect(view.id).toEqual(expect.any(String))
+
+    expect(await fixture.handlers[IpcChannels.styleGet](undefined)).toEqual({
+      ok: true,
+      data: view
+    })
+
+    const updated = await fixture.handlers[IpcChannels.styleSave]({
+      ...STYLE_INPUT,
+      name: '新文风',
+      bannedPhrases: []
+    })
+    expect(updated).toMatchObject({
+      ok: true,
+      data: { id: view.id, name: '新文风', bannedPhrases: [] }
+    })
+  })
+
+  it('includes the saved style profile in chapter context previews', async () => {
+    fixture.seedChapter('p1')
+    const saved = await fixture.handlers[IpcChannels.styleSave](STYLE_INPUT)
+    if (!saved.ok) {
+      throw new Error(`expected style save to succeed: ${JSON.stringify(saved.error)}`)
+    }
+
+    const preview = await fixture.handlers[IpcChannels.chaptersPreviewContext]({
+      chapterId: 'p1'
+    })
+    if (!preview.ok) {
+      throw new Error(`expected preview to succeed: ${JSON.stringify(preview.error)}`)
+    }
+    expect((preview.data as ChapterContextPreview).sections).toContainEqual(
+      expect.objectContaining({
+        id: 'style',
+        label: '文风档案',
+        included: true,
+        content: expect.stringContaining('禁用表达：仿佛、宛如')
+      })
+    )
+  })
+
+  it('returns an empty inbox for a fresh project and seeded issues in the inbox', async () => {
+    expect(await fixture.handlers[IpcChannels.reviewsInbox](undefined)).toEqual({
+      ok: true,
+      data: { issues: [], runs: [], volumes: [], staleChapterCount: 0 }
+    })
+
+    const revisionId = seedReviewDraft(fixture)
+    const { issueId, runId } = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L1',
+      severity: 'medium',
+      title: '节奏偏慢'
+    })
+
+    const result = await fixture.handlers[IpcChannels.reviewsInbox](undefined)
+    if (!result.ok) {
+      throw new Error(`expected inbox to load: ${JSON.stringify(result.error)}`)
+    }
+    const inbox = result.data as ReviewInboxView
+    expect(inbox).toMatchObject({
+      runs: [],
+      staleChapterCount: 0
+    })
+    expect(inbox.volumes).toContainEqual(
+      expect.objectContaining({ title: '第一卷 雨夜启程', canonChapterCount: 0 })
+    )
+    expect(inbox.issues).toContainEqual(
+      expect.objectContaining({
+        id: issueId,
+        runId,
+        layer: 'L1',
+        severity: 'medium',
+        category: 'pacing',
+        title: '节奏偏慢',
+        status: 'open',
+        chapterId: 'p1',
+        chapterTitle: '第1章 测试',
+        volumeId: null,
+        volumeTitle: null
+      })
+    )
+  })
+
+  it('starts volume and book review jobs with the expected targets and inputs', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue(
+      { issues: [makeLongIssuePayload({ title: '卷级节奏偏慢' })] },
+      { inputTokens: 50, outputTokens: 20 }
+    )
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+    const { volumeId } = seedCanonVolumeChapter(fixture)
+
+    const startedVolume = await fixture.handlers[IpcChannels.reviewsRunVolume]({ volumeId })
+    if (!startedVolume.ok) {
+      throw new Error(`expected volume review to start: ${JSON.stringify(startedVolume.error)}`)
+    }
+    const volumeJob = startedVolume.data as JobRecord
+    expect(volumeJob).toMatchObject({ type: 'review', status: 'queued' })
+    expect(JSON.parse(volumeJob.inputJson ?? 'null')).toEqual({ volumeId })
+    expect(rawJobTarget(fixture.activeDb, volumeJob.id)).toEqual({
+      target_type: 'volume',
+      target_id: volumeId
+    })
+
+    const volumeDone = await waitForJob(fixture.jobRepo, volumeJob.id, 'done')
+    expect(JSON.parse(volumeDone.outputJson ?? 'null')).toEqual({
+      volumeId,
+      runId: expect.any(String)
+    })
+    const volumeInbox = await fixture.handlers[IpcChannels.reviewsInbox](undefined)
+    expect(volumeInbox).toMatchObject({
+      ok: true,
+      data: {
+        runs: [
+          expect.objectContaining({
+            layer: 'L2',
+            scope: 'volume',
+            targetId: volumeId,
+            targetTitle: '第一卷 测试',
+            status: 'done'
+          })
+        ],
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            layer: 'L2',
+            title: '卷级节奏偏慢',
+            status: 'open',
+            chapterId: 'c1',
+            volumeId
+          })
+        ])
+      }
+    })
+
+    provider.enqueue(
+      { issues: [makeLongIssuePayload({ title: '全书节奏偏慢' })] },
+      { inputTokens: 70, outputTokens: 25 }
+    )
+    const startedBook = await fixture.handlers[IpcChannels.reviewsRunBook](undefined)
+    if (!startedBook.ok) {
+      throw new Error(`expected book review to start: ${JSON.stringify(startedBook.error)}`)
+    }
+    const bookJob = startedBook.data as JobRecord
+    expect(bookJob).toMatchObject({ type: 'review', status: 'queued' })
+    expect(JSON.parse(bookJob.inputJson ?? 'null')).toEqual({})
+    expect(rawJobTarget(fixture.activeDb, bookJob.id)).toEqual({
+      target_type: 'project',
+      target_id: fixture.project.id
+    })
+    const bookDone = await waitForJob(fixture.jobRepo, bookJob.id, 'done')
+    expect(JSON.parse(bookDone.outputJson ?? 'null')).toEqual({
+      runId: expect.any(String)
+    })
+  })
+
+  it('rejects invalid long-review starts before creating a job', async () => {
+    expect(
+      await fixture.handlers[IpcChannels.reviewsRunVolume]({ volumeId: 'missing-volume' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '卷不存在' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+
+    insertApprovedPlanItem(fixture.activeDb, {
+      id: 'vol-empty',
+      level: 'volume',
+      order: 1,
+      title: '空卷'
+    })
+    new ChapterRepository(fixture.activeDb).materializeFromPlan()
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsRunVolume]({ volumeId: 'vol-empty' })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '本卷尚无已定稿章节，无法进行卷级审阅' }
+    })
+    expect(await fixture.handlers[IpcChannels.reviewsRunBook](undefined)).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '尚无已定稿章节，无法进行全书审阅' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+  })
+
+  it('dismisses open inbox issues and enforces inbox dismissal rules', async () => {
+    const revisionId = seedReviewDraft(fixture)
+    const open = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L1',
+      severity: 'high',
+      title: '对白生硬'
+    })
+    const blocker = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L0',
+      severity: 'blocker',
+      title: '硬冲突'
+    })
+
+    for (const reason of ['', '   ']) {
+      expect(
+        await fixture.handlers[IpcChannels.reviewsInboxDismiss]({
+          issueId: open.issueId,
+          reason
+        })
+      ).toEqual({
+        ok: false,
+        error: { code: 'INVALID_INPUT', message: '驳回理由不能为空' }
+      })
+    }
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismiss]({
+        issueId: 'missing-issue',
+        reason: '误报'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '问题不存在' }
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismiss]({
+        issueId: blocker.issueId,
+        reason: '例外放行'
+      })
+    ).toEqual({
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: 'L0 硬冲突不能驳回，请修复或标为例外'
+      }
+    })
+
+    const dismissed = await fixture.handlers[IpcChannels.reviewsInboxDismiss]({
+      issueId: open.issueId,
+      reason: '  已确认误报  '
+    })
+    if (!dismissed.ok) {
+      throw new Error(`expected inbox dismissal to succeed: ${JSON.stringify(dismissed.error)}`)
+    }
+    const inbox = dismissed.data as ReviewInboxView
+    expect(inbox.issues).toContainEqual(
+      expect.objectContaining({
+        id: open.issueId,
+        status: 'dismissed',
+        resolutionReason: '已确认误报'
+      })
+    )
+    expect(inbox.issues).toContainEqual(
+      expect.objectContaining({ id: blocker.issueId, status: 'open' })
+    )
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismiss]({
+        issueId: open.issueId,
+        reason: '再次驳回'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能驳回未处理的问题' }
+    })
+  })
+
+  it('exports a markdown canon snapshot and records the done export row in the library', async () => {
+    fixture.seedChapter('c1')
+    commitChapterWithFacts(fixture, 'c1', [], '雨夜定稿正文。')
+
+    const result = await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'markdown' })
+    if (!result.ok) {
+      throw new Error(`expected export to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const view = result.data as ExportResultView
+    expect(view).toMatchObject({ format: 'markdown', status: 'done' })
+    expect(view.id).toEqual(expect.any(String))
+    expect(view.createdAt).toEqual(expect.any(String))
+    expect(dirname(view.path)).toBe(join(fixture.project.folderPath, 'exports'))
+    expect(existsSync(join(view.path, 'manifest.json'))).toBe(true)
+    const manuscriptFiles = readdirSync(join(view.path, 'manuscript'))
+    expect(manuscriptFiles).toHaveLength(1)
+    expect(manuscriptFiles[0]).toMatch(/\.md$/)
+
+    expect(fixture.exportRecords.list(fixture.project.id)).toContainEqual({
+      id: view.id,
+      projectId: fixture.project.id,
+      format: 'markdown',
+      path: view.path,
+      status: 'done',
+      error: null,
+      createdAt: view.createdAt
+    })
+  })
+
+  it('enforces export format and consistency gates through IPC', async () => {
+    fixture.seedChapter('c1')
+    commitChapterWithFacts(fixture, 'c1', [], '雨夜定稿正文。')
+
+    for (const format of ['docx', 'epub', 'pdf'] as const) {
+      expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format })).toEqual({
+        ok: false,
+        error: { code: 'INVALID_INPUT', message: '只支持导出 Markdown 或 JSON 快照' }
+      })
+    }
+
+    const now = nowIso()
+    fixture.activeDb
+      .prepare(
+        `INSERT INTO impact_items (
+           id, change_set_id, target_type, target_id, severity, reason, status,
+           created_at, updated_at
+         ) VALUES (?, 'change-set-1', 'chapter', 'c1', 'blocker', '下游硬冲突', 'pending', ?, ?)`
+      )
+      .run(newId(), now, now)
+
+    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'markdown' })).toEqual({
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: '存在未解决的高严重度一致性影响项，暂不能导出'
+      }
+    })
+    expect(fixture.exportRecords.list()).toEqual([])
+  })
+
+  it('validates M6 style, review inbox, and export inputs', async () => {
+    const expectInvalid = async (
+      channel: IpcChannel,
+      payloads: readonly unknown[]
+    ): Promise<void> => {
+      for (const payload of payloads) {
+        expect(await fixture.handlers[channel](payload)).toEqual(INVALID_INPUT)
+      }
+    }
+
+    await expectInvalid(IpcChannels.styleGet, [{}, { extra: true }, null, 'style'])
+    await expectInvalid(IpcChannels.styleSave, [
+      {},
+      null,
+      { ...STYLE_INPUT, extra: true },
+      { ...STYLE_INPUT, name: '' },
+      { ...STYLE_INPUT, name: '   ' },
+      { ...STYLE_INPUT, bannedPhrases: 'not-array' },
+      { ...STYLE_INPUT, bannedPhrases: [123] },
+      { ...STYLE_INPUT, bannedPhrases: Array.from({ length: 51 }, () => 'x') },
+      { ...STYLE_INPUT, sampleText: 'x'.repeat(4001) }
+    ])
+    const missingSampleText: Record<string, unknown> = { ...STYLE_INPUT }
+    delete missingSampleText.sampleText
+    await expectInvalid(IpcChannels.styleSave, [missingSampleText])
+
+    await expectInvalid(IpcChannels.reviewsInbox, [{}, { extra: true }, null, 'inbox'])
+    await expectInvalid(IpcChannels.reviewsRunVolume, [
+      {},
+      null,
+      { volumeId: '' },
+      { volumeId: 42 },
+      { volumeId: 'v1', extra: true }
+    ])
+    await expectInvalid(IpcChannels.reviewsRunBook, [{}, { extra: true }, null, 'book'])
+    await expectInvalid(IpcChannels.reviewsInboxDismiss, [
+      {},
+      null,
+      { issueId: 'i1' },
+      { reason: '误报' },
+      { issueId: '', reason: '误报' },
+      { issueId: 1, reason: '误报' },
+      { issueId: 'i1', reason: 42 },
+      { issueId: 'i1', reason: 'x'.repeat(1001) },
+      { issueId: 'i1', reason: '误报', extra: true }
+    ])
+    await expectInvalid(IpcChannels.exportsSnapshot, [
+      {},
+      null,
+      { format: '' },
+      { format: 'txt' },
+      { format: 42 },
+      { format: 'markdown', extra: true }
+    ])
+
+    // The schema admits empty/whitespace reasons and unsupported enum formats
+    // so service-level domain errors surface with their typed messages.
+    for (const reason of ['', '   ']) {
+      expect(
+        await fixture.handlers[IpcChannels.reviewsInboxDismiss]({
+          issueId: 'missing-issue',
+          reason
+        })
+      ).toEqual({
+        ok: false,
+        error: { code: 'INVALID_INPUT', message: '驳回理由不能为空' }
+      })
+    }
+    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'docx' })).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只支持导出 Markdown 或 JSON 快照' }
     })
   })
 })

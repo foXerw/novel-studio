@@ -6,7 +6,7 @@
  * runtime channel map and the contract type from drifting apart.
  */
 
-import type { AnchorHardness, ConsistencyExceptionScope } from './enums'
+import type { AnchorHardness, ConsistencyExceptionScope, ExportFormat } from './enums'
 import type {
   AiConnectionTestResult,
   AiSettingsInput,
@@ -22,11 +22,15 @@ import type {
   ChapterReviewView,
   ChapterView,
   ConsistencyOverview,
+  ExportResultView,
   FactCorrectionRequest,
   ImpactPreview,
   JobRecord,
   ProjectCreateInput,
-  ProjectSummary
+  ProjectSummary,
+  ReviewInboxView,
+  StyleProfileInput,
+  StyleProfileView
 } from './types'
 
 export type IpcResult<T> =
@@ -50,6 +54,8 @@ export const IpcChannels = {
   aiSaveSettings: 'ai:saveSettings',
   aiClearKey: 'ai:clearKey',
   aiTestConnection: 'ai:testConnection',
+  styleGet: 'style:get',
+  styleSave: 'style:save',
   blueprintIntake: 'blueprint:intake',
   blueprintGenerate: 'blueprint:generate',
   blueprintGet: 'blueprint:get',
@@ -79,8 +85,13 @@ export const IpcChannels = {
   reviewsDismiss: 'reviews:dismiss',
   reviewsException: 'reviews:exception',
   reviewsRevokeException: 'reviews:revokeException',
+  reviewsInbox: 'reviews:inbox',
+  reviewsRunVolume: 'reviews:runVolume',
+  reviewsRunBook: 'reviews:runBook',
+  reviewsInboxDismiss: 'reviews:inboxDismiss',
   candidatesAccept: 'candidates:accept',
   candidatesReject: 'candidates:reject',
+  exportsSnapshot: 'exports:snapshot',
   jobsGet: 'jobs:get',
   jobsCancel: 'jobs:cancel'
 } as const
@@ -97,6 +108,8 @@ export type IpcContract = {
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>
   [IpcChannels.aiTestConnection]: IpcMethod<{ providerId: string }, AiConnectionTestResult>
+  [IpcChannels.styleGet]: IpcMethod<void, StyleProfileView | null>
+  [IpcChannels.styleSave]: IpcMethod<StyleProfileInput, StyleProfileView>
   [IpcChannels.blueprintIntake]: IpcMethod<{ seed: string; projectId?: string }, JobRecord>
   [IpcChannels.blueprintGenerate]: IpcMethod<
     { intake: BlueprintIntake; direction: BlueprintDirection; projectId?: string },
@@ -162,8 +175,16 @@ export type IpcContract = {
     ChapterReviewView
   >
   [IpcChannels.reviewsRevokeException]: IpcMethod<{ exceptionId: string }, ChapterReviewView>
+  [IpcChannels.reviewsInbox]: IpcMethod<void, ReviewInboxView>
+  [IpcChannels.reviewsRunVolume]: IpcMethod<{ volumeId: string }, JobRecord>
+  [IpcChannels.reviewsRunBook]: IpcMethod<void, JobRecord>
+  [IpcChannels.reviewsInboxDismiss]: IpcMethod<
+    { issueId: string; reason: string },
+    ReviewInboxView
+  >
   [IpcChannels.candidatesAccept]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.candidatesReject]: IpcMethod<{ candidateId: string }, ChapterReviewView>
+  [IpcChannels.exportsSnapshot]: IpcMethod<{ format: ExportFormat }, ExportResultView>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
   [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
 }

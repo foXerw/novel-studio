@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { APP_NAME, APP_VERSION } from '@novel-studio/core'
 import {
   AiSettingsService,
+  ExportRecordRepository,
   ProjectRegistry,
   UsageRepository,
   applyLibraryMigrations,
@@ -72,6 +73,7 @@ function initializeServices(): void {
   const secretStore = new EncryptedFileSecretStore(join(userDataDir, SECRETS_FILE))
   const aiSettings = new AiSettingsService({ library: libraryDb, secretStore })
   const usage = new UsageRepository(libraryDb)
+  const exportRecords = new ExportRecordRepository(libraryDb)
 
   registerIpcHandlers(
     createIpcHandlers({
@@ -82,7 +84,8 @@ function initializeServices(): void {
       },
       registry: projectRegistry,
       aiSettings,
-      usage
+      usage,
+      exportRecords
     })
   )
 }

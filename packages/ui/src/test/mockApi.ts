@@ -19,16 +19,21 @@ import type {
   ChapterView,
   ConsistencyOverview,
   EntityRow,
+  ExportResultView,
   ExtractionCandidate,
   FactOverrideView,
   ImpactItemView,
   ImpactPreview,
   JobRecord,
   PlanItemRow,
+  ProjectReviewIssueView,
+  ProjectReviewRunView,
   ProjectSummary,
+  ReviewInboxView,
   ReviewIssueView,
   ReviewRunView,
   StaleChapterView,
+  StyleProfileView,
   UsageSummary
 } from '@novel-studio/core'
 import type { UiApi } from '../lib/api'
@@ -429,6 +434,104 @@ export function makeChapterReviewView(
   }
 }
 
+/** A saved project style profile. */
+export function makeStyleProfileView(
+  overrides: Partial<StyleProfileView> = {}
+): StyleProfileView {
+  return {
+    id: 'style-1',
+    scope: 'project',
+    entityId: null,
+    name: '冷峻叙事',
+    pov: '第三人称',
+    tense: '过去时',
+    narrativeDistance: '限定视角',
+    tone: '冷峻',
+    sentenceRhythm: '短句为主',
+    vocabulary: '朴素',
+    dialogueStyle: '克制',
+    bannedPhrases: [],
+    sampleText: '',
+    createdAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+/** One project-wide review inbox issue joined with chapter/volume context. */
+export function makeProjectReviewIssueView(
+  overrides: Partial<ProjectReviewIssueView> = {}
+): ProjectReviewIssueView {
+  return {
+    id: 'issue-1',
+    runId: 'run-1',
+    layer: 'L2',
+    severity: 'medium',
+    category: 'pacing',
+    title: '测试问题',
+    description: '',
+    suggestion: '',
+    anchorQuote: null,
+    status: 'open',
+    dedupKey: 'l2:volume-1:pacing:测试问题',
+    resolutionReason: null,
+    exceptionId: null,
+    exceptionScope: null,
+    createdAt: TIMESTAMP,
+    chapterId: null,
+    chapterTitle: null,
+    volumeId: null,
+    volumeTitle: null,
+    ...overrides
+  }
+}
+
+/** One volume (L2) or book (L3) review run shown in the inbox. */
+export function makeProjectReviewRunView(
+  overrides: Partial<ProjectReviewRunView> = {}
+): ProjectReviewRunView {
+  return {
+    id: 'run-1',
+    layer: 'L2',
+    scope: 'volume',
+    targetId: 'volume-1',
+    targetTitle: null,
+    status: 'done',
+    model: null,
+    promptVersionId: null,
+    inputTokens: 0,
+    outputTokens: 0,
+    createdAt: TIMESTAMP,
+    finishedAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
+/** Empty project review inbox; override issues/runs/volumes per test. */
+export function makeReviewInboxView(overrides: Partial<ReviewInboxView> = {}): ReviewInboxView {
+  return {
+    issues: [],
+    runs: [],
+    volumes: [],
+    staleChapterCount: 0,
+    ...overrides
+  }
+}
+
+/** One successful canon snapshot export result. */
+export function makeExportResultView(
+  overrides: Partial<ExportResultView> = {}
+): ExportResultView {
+  return {
+    id: 'export-1',
+    format: 'markdown',
+    path: 'C:/novel-studio/p1/exports/export-1',
+    status: 'done',
+    createdAt: TIMESTAMP,
+    ...overrides
+  }
+}
+
 /** One pending impact item targeting a downstream chapter. */
 export function makeImpactItemView(
   overrides: Partial<ImpactItemView> = {}
@@ -577,6 +680,11 @@ export interface MockAiOverrides {
   testConnection?: UiApi['ai']['testConnection']
 }
 
+export interface MockStyleOverrides {
+  get?: UiApi['style']['get']
+  save?: UiApi['style']['save']
+}
+
 export interface MockBlueprintOverrides {
   intake?: UiApi['blueprint']['intake']
   generate?: UiApi['blueprint']['generate']
@@ -627,6 +735,10 @@ export interface MockReviewsOverrides {
   dismiss?: UiApi['reviews']['dismiss']
   exception?: UiApi['reviews']['exception']
   revokeException?: UiApi['reviews']['revokeException']
+  inbox?: UiApi['reviews']['inbox']
+  runVolume?: UiApi['reviews']['runVolume']
+  runBook?: UiApi['reviews']['runBook']
+  inboxDismiss?: UiApi['reviews']['inboxDismiss']
 }
 
 export interface MockCandidatesOverrides {
@@ -634,11 +746,16 @@ export interface MockCandidatesOverrides {
   reject?: UiApi['candidates']['reject']
 }
 
+export interface MockExportsOverrides {
+  snapshot?: UiApi['exports']['snapshot']
+}
+
 export interface MockApiOverrides {
   list?: UiApi['projects']['list']
   create?: UiApi['projects']['create']
   open?: UiApi['projects']['open']
   ai?: MockAiOverrides
+  style?: MockStyleOverrides
   blueprint?: MockBlueprintOverrides
   chapters?: MockChaptersOverrides
   facts?: MockFactsOverrides
@@ -646,6 +763,7 @@ export interface MockApiOverrides {
   impacts?: MockImpactsOverrides
   reviews?: MockReviewsOverrides
   candidates?: MockCandidatesOverrides
+  exports?: MockExportsOverrides
   jobs?: MockJobsOverrides
 }
 
@@ -657,6 +775,7 @@ export interface MockApiOverrides {
  */
 export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const ai = overrides.ai ?? {}
+  const style = overrides.style ?? {}
   const blueprint = overrides.blueprint ?? {}
   const chapters = overrides.chapters ?? {}
   const facts = overrides.facts ?? {}
@@ -664,6 +783,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const impacts = overrides.impacts ?? {}
   const reviews = overrides.reviews ?? {}
   const candidates = overrides.candidates ?? {}
+  const exportsApi = overrides.exports ?? {}
   const jobs = overrides.jobs ?? {}
 
   const app: UiApi['app'] = {
@@ -690,6 +810,25 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     saveSettings: ai.saveSettings ?? (async (input) => viewFromInput(input)),
     clearKey: ai.clearKey ?? (async () => makeSettingsView()),
     testConnection: ai.testConnection ?? (async () => ({ ok: true, message: '连接成功' }))
+  }
+
+  const styleApi: UiApi['style'] = {
+    get: style.get ?? (async () => null),
+    save:
+      style.save ??
+      (async (input) =>
+        makeStyleProfileView({
+          name: input.name,
+          pov: input.pov,
+          tense: input.tense,
+          narrativeDistance: input.narrativeDistance,
+          tone: input.tone,
+          sentenceRhythm: input.sentenceRhythm,
+          vocabulary: input.vocabulary,
+          dialogueStyle: input.dialogueStyle,
+          bannedPhrases: [...input.bannedPhrases],
+          sampleText: input.sampleText
+        }))
   }
 
   const blueprintApi: UiApi['blueprint'] = {
@@ -783,12 +922,32 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const reviewsApi: UiApi['reviews'] = {
     dismiss: reviews.dismiss ?? (async () => makeChapterReviewView()),
     exception: reviews.exception ?? (async () => makeChapterReviewView()),
-    revokeException: reviews.revokeException ?? (async () => makeChapterReviewView())
+    revokeException: reviews.revokeException ?? (async () => makeChapterReviewView()),
+    inbox: reviews.inbox ?? (async () => makeReviewInboxView()),
+    runVolume:
+      reviews.runVolume ??
+      (async ({ volumeId }) =>
+        makeJob({
+          id: 'job-volume-review',
+          type: 'review',
+          inputJson: JSON.stringify({ volumeId })
+        })),
+    runBook:
+      reviews.runBook ??
+      (async () =>
+        makeJob({ id: 'job-book-review', type: 'review', inputJson: JSON.stringify({}) })),
+    inboxDismiss: reviews.inboxDismiss ?? (async () => makeReviewInboxView())
   }
 
   const candidatesApi: UiApi['candidates'] = {
     accept: candidates.accept ?? (async () => makeChapterReviewView()),
     reject: candidates.reject ?? (async () => makeChapterReviewView())
+  }
+
+  const exportsUiApi: UiApi['exports'] = {
+    snapshot:
+      exportsApi.snapshot ??
+      (async (input) => makeExportResultView({ format: input.format }))
   }
 
   const jobsApi: UiApi['jobs'] = {
@@ -801,6 +960,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     app,
     projects,
     ai: aiApi,
+    style: styleApi,
     blueprint: blueprintApi,
     chapters: chaptersApi,
     facts: factsApi,
@@ -808,6 +968,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     impacts: impactsApi,
     reviews: reviewsApi,
     candidates: candidatesApi,
+    exports: exportsUiApi,
     jobs: jobsApi
   }
 }

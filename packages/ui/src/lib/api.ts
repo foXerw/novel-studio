@@ -38,6 +38,10 @@ export interface UiApi {
       input: IpcInput<'ai:testConnection'>
     ): Promise<IpcOutput<'ai:testConnection'>>
   }
+  style: {
+    get(): Promise<IpcOutput<'style:get'>>
+    save(input: IpcInput<'style:save'>): Promise<IpcOutput<'style:save'>>
+  }
   blueprint: {
     intake(input: IpcInput<'blueprint:intake'>): Promise<IpcOutput<'blueprint:intake'>>
     generate(input: IpcInput<'blueprint:generate'>): Promise<IpcOutput<'blueprint:generate'>>
@@ -100,10 +104,19 @@ export interface UiApi {
     revokeException(
       input: IpcInput<'reviews:revokeException'>
     ): Promise<IpcOutput<'reviews:revokeException'>>
+    inbox(): Promise<IpcOutput<'reviews:inbox'>>
+    runVolume(input: IpcInput<'reviews:runVolume'>): Promise<IpcOutput<'reviews:runVolume'>>
+    runBook(): Promise<IpcOutput<'reviews:runBook'>>
+    inboxDismiss(
+      input: IpcInput<'reviews:inboxDismiss'>
+    ): Promise<IpcOutput<'reviews:inboxDismiss'>>
   }
   candidates: {
     accept(input: IpcInput<'candidates:accept'>): Promise<IpcOutput<'candidates:accept'>>
     reject(input: IpcInput<'candidates:reject'>): Promise<IpcOutput<'candidates:reject'>>
+  }
+  exports: {
+    snapshot(input: IpcInput<'exports:snapshot'>): Promise<IpcOutput<'exports:snapshot'>>
   }
   jobs: {
     get(input: IpcInput<'jobs:get'>): Promise<IpcOutput<'jobs:get'>>
@@ -145,6 +158,10 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       clearKey: (input) => call('ai:clearKey', input),
       testConnection: (input) => call('ai:testConnection', input)
     },
+    style: {
+      get: () => call('style:get', undefined),
+      save: (input) => call('style:save', input)
+    },
     blueprint: {
       intake: (input) => call('blueprint:intake', input),
       generate: (input) => call('blueprint:generate', input),
@@ -184,11 +201,18 @@ export function createUiApi(invoke: UiInvoke): UiApi {
     reviews: {
       dismiss: (input) => call('reviews:dismiss', input),
       exception: (input) => call('reviews:exception', input),
-      revokeException: (input) => call('reviews:revokeException', input)
+      revokeException: (input) => call('reviews:revokeException', input),
+      inbox: () => call('reviews:inbox', undefined),
+      runVolume: (input) => call('reviews:runVolume', input),
+      runBook: () => call('reviews:runBook', undefined),
+      inboxDismiss: (input) => call('reviews:inboxDismiss', input)
     },
     candidates: {
       accept: (input) => call('candidates:accept', input),
       reject: (input) => call('candidates:reject', input)
+    },
+    exports: {
+      snapshot: (input) => call('exports:snapshot', input)
     },
     jobs: {
       get: (input) => call('jobs:get', input),

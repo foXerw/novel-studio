@@ -14,12 +14,17 @@ import {
   ChapterViewSchema,
   ConsistencyExceptionScopeSchema,
   ConsistencyOverviewSchema,
+  EXPORT_FORMATS,
+  ExportResultViewSchema,
   FactCorrectionRequestSchema,
   ImpactPreviewSchema,
   IpcChannels,
   JobRecordSchema,
   ProjectCreateInputSchema,
   ProjectSummarySchema,
+  ReviewInboxViewSchema,
+  StyleProfileInputSchema,
+  StyleProfileViewSchema,
   type AiConnectionTestResult,
   type AiSettingsInput,
   type AiSettingsView,
@@ -32,12 +37,15 @@ import {
   type ChapterReviewView,
   type ChapterView,
   type ConsistencyOverview,
+  type ExportResultView,
   type ImpactPreview,
   type IpcChannel,
   type IpcResult,
   type JobRecord,
   type ProjectCreateInput,
-  type ProjectSummary
+  type ProjectSummary,
+  type ReviewInboxView,
+  type StyleProfileView
 } from '@novel-studio/core'
 import { z, ZodError } from 'zod'
 import type { AiResolvedProvider } from '../ai/types'
@@ -47,8 +55,12 @@ import { JobRunner } from '../jobs/jobRunner'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
+import type { ExportRecordRepository } from '../repositories/exportRecordRepository'
+import { ExportRepository } from '../repositories/exportRepository'
 import { FactOverrideRepository } from '../repositories/factOverrideRepository'
 import { ImpactRepository } from '../repositories/impactRepository'
+import { ReviewInboxRepository } from '../repositories/reviewInboxRepository'
+import { StyleProfileRepository } from '../repositories/styleProfileRepository'
 import { BlueprintJobService } from '../services/blueprintJobService'
 import { ChapterAnalysisJobService } from '../services/chapterAnalysisJobService'
 import { ChapterAnalysisService } from '../services/chapterAnalysisService'
@@ -58,9 +70,12 @@ import { ChapterJobService } from '../services/chapterJobService'
 import { ChapterReviewJobService } from '../services/chapterReviewJobService'
 import { ChapterReviewService } from '../services/chapterReviewService'
 import { ChapterService } from '../services/chapterService'
+import { ExportService } from '../services/exportService'
 import { ExtractionService } from '../services/extractionService'
 import { ImpactRepairJobService } from '../services/impactRepairJobService'
 import { ImpactService } from '../services/impactService'
+import { LongReviewJobService } from '../services/longReviewJobService'
+import { LongReviewService } from '../services/longReviewService'
 
 /** Structural faces of the services so tests can supply fakes. */
 export interface ProjectRegistryLike {
@@ -87,6 +102,8 @@ export interface IpcHandlerDeps {
   registry: ProjectRegistryLike
   aiSettings: AiSettingsLike
   usage: UsageRepository
+  /** Library-level export ledger shared across projects. */
+  exportRecords: ExportRecordRepository
 }
 
 export type IpcHandler = (input: unknown) => Promise<IpcResult<unknown>>
@@ -202,6 +219,14 @@ const ExceptionIdInput = z.object({ exceptionId: z.string().min(1) }).strict()
 const DismissReviewInput = z
   .object({ issueId: z.string().min(1), reason: z.string().max(1000) })
   .strict()
+// R16: deliberately no trim/min so the service's empty-reason error surfaces.
+const DismissInboxIssueInput = z
+  .object({ issueId: z.string().min(1), reason: z.string().max(1000) })
+  .strict()
+const VolumeReviewInput = z.object({ volumeId: z.string().min(1) }).strict()
+// All enum values are admitted so unsupported formats reach the service's
+// typed error instead of being flattened into a generic input error.
+const ExportSnapshotInput = z.object({ format: z.enum(EXPORT_FORMATS) }).strict()
 const CandidateIdInput = z.object({ candidateId: z.string().min(1) }).strict()
 
 // ---------------------------------------------------------------------------
@@ -230,6 +255,11 @@ const ChapterReviewViewOutput: z.ZodType<ChapterReviewView> = ChapterReviewViewS
 const ChapterFactsViewOutput: z.ZodType<ChapterFactsView> = ChapterFactsViewSchema
 const ImpactPreviewOutput: z.ZodType<ImpactPreview> = ImpactPreviewSchema
 const ConsistencyOverviewOutput: z.ZodType<ConsistencyOverview> = ConsistencyOverviewSchema
+const NullableStyleProfileOutput: z.ZodType<StyleProfileView | null> =
+  StyleProfileViewSchema.nullable()
+const StyleProfileOutput: z.ZodType<StyleProfileView> = StyleProfileViewSchema
+const ReviewInboxOutput: z.ZodType<ReviewInboxView> = ReviewInboxViewSchema
+const ExportResultOutput: z.ZodType<ExportResultView> = ExportResultViewSchema
 const NullableJobSchema: z.ZodType<JobRecord | null> = JobRecordSchema.nullable()
 const VoidOutput = z.void()
 
@@ -314,6 +344,10 @@ interface ProjectRuntime {
   impactJobs: ImpactRepairJobService
   review: ChapterReviewService
   reviewJobs: ChapterReviewJobService
+  styleProfiles: StyleProfileRepository
+  longReviews: LongReviewService
+  longReviewJobs: LongReviewJobService
+  exportsService: ExportService
 }
 
 /**
@@ -343,6 +377,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     const consistency = new ConsistencyRepository(active.db)
     const impact = new ImpactRepository(active.db)
     const factOverrides = new FactOverrideRepository(active.db)
+    const styleProfiles = new StyleProfileRepository(active.db)
+    const inbox = new ReviewInboxRepository(active.db)
     // Backfill rule-derived dependency edges for existing projects before any
     // service reads them; revision commits and fact corrections keep them fresh.
     impact.rebuildRuleDependencies()
@@ -360,7 +396,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       usage: deps.usage,
       resolveAi: () => deps.aiSettings.resolve()
     })
-    const chapterContext = new ChapterContextService({ blueprint: repo, chapters, consistency })
+    const chapterContext = new ChapterContextService({
+      blueprint: repo,
+      chapters,
+      consistency,
+      styleProfiles
+    })
     const chapterService = new ChapterService({
       chapters,
       consistency,
@@ -406,7 +447,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       chapters,
       blueprints: repo,
       consistency,
-      usage: deps.usage
+      usage: deps.usage,
+      styleProfiles
     })
     const reviewJobs = new ChapterReviewJobService({
       projectId: active.summary.id,
@@ -415,6 +457,27 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       jobs,
       usage: deps.usage,
       resolveAi: () => deps.aiSettings.resolve()
+    })
+    const longReviews = new LongReviewService({
+      projectId: active.summary.id,
+      chapters,
+      blueprints: repo,
+      consistency,
+      inbox
+    })
+    const longReviewJobs = new LongReviewJobService({
+      projectId: active.summary.id,
+      reviews: longReviews,
+      jobs,
+      usage: deps.usage,
+      resolveAi: () => deps.aiSettings.resolve()
+    })
+    const exportsService = new ExportService({
+      projectId: active.summary.id,
+      projectFolder: active.summary.folderPath,
+      exports: deps.exportRecords,
+      repository: new ExportRepository(active.db),
+      impact
     })
     runtime = {
       projectId: active.summary.id,
@@ -432,7 +495,11 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       impactService,
       impactJobs,
       review,
-      reviewJobs
+      reviewJobs,
+      styleProfiles,
+      longReviews,
+      longReviewJobs,
+      exportsService
     }
     return runtime
   }
@@ -521,6 +588,14 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       ProviderIdInput,
       ConnectionResultSchema,
       (input) => deps.aiSettings.testConnection(input.providerId)
+    ),
+
+    [IpcChannels.styleGet]: handle(VoidInput, NullableStyleProfileOutput, () =>
+      getRuntime().styleProfiles.get()
+    ),
+
+    [IpcChannels.styleSave]: handle(StyleProfileInputSchema, StyleProfileOutput, (input) =>
+      getRuntime().styleProfiles.save(input)
     ),
 
     [IpcChannels.blueprintIntake]: handle(IntakeInput, JobRecordSchema, (input) => {
@@ -691,6 +766,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => getRuntime().review.revokeException(input.exceptionId)
     ),
 
+    [IpcChannels.reviewsInbox]: handle(VoidInput, ReviewInboxOutput, () =>
+      getRuntime().longReviews.getInbox()
+    ),
+
+    [IpcChannels.reviewsRunVolume]: handle(VolumeReviewInput, JobRecordSchema, (input) =>
+      getRuntime().longReviewJobs.startVolumeReview(input)
+    ),
+
+    [IpcChannels.reviewsRunBook]: handle(VoidInput, JobRecordSchema, () =>
+      getRuntime().longReviewJobs.startBookReview()
+    ),
+
+    [IpcChannels.reviewsInboxDismiss]: handle(
+      DismissInboxIssueInput,
+      ReviewInboxOutput,
+      (input) => getRuntime().longReviews.dismissIssue(input.issueId, input.reason)
+    ),
+
     [IpcChannels.candidatesAccept]: handle(
       CandidateIdInput,
       ChapterReviewViewOutput,
@@ -713,6 +806,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
         project.consistency.rejectCandidate(input.candidateId)
         return project.review.getView(scope.chapterId)
       }
+    ),
+
+    [IpcChannels.exportsSnapshot]: handle(
+      ExportSnapshotInput,
+      ExportResultOutput,
+      (input) => getRuntime().exportsService.exportSnapshot(input)
     ),
 
     [IpcChannels.jobsGet]: handle(JobIdInput, NullableJobSchema, (input) =>
