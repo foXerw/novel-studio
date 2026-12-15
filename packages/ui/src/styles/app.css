@@ -2936,6 +2936,123 @@
   overflow-wrap: anywhere;
 }
 
+/* ---------- revision history ---------- */
+
+.editor-notice {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--tone-ok-border);
+  border-radius: var(--radius-md);
+  background: var(--tone-ok-bg);
+  color: var(--tone-ok-ink);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+}
+
+.editor-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.editor-history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.editor-history-hint {
+  margin: 0;
+  color: var(--tone-warn-ink);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.editor-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.editor-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+.editor-history-item[data-current='true'] {
+  border-color: var(--tone-info-border);
+  background: var(--tone-info-bg);
+}
+
+.editor-history-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.editor-history-item-no {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.editor-history-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.editor-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.editor-history-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--tone-warn-border);
+  border-radius: var(--radius-sm);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-ink);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
+.editor-history-confirm .editor-history-actions {
+  gap: var(--space-2);
+}
+
+.editor-history-busy {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
 /* ---------- consistency page ---------- */
 
 .consistency-page {

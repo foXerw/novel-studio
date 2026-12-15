@@ -1,6 +1,9 @@
 import {
   countCharacters,
   type ChapterAnalysisView,
+  type ChapterRevisionSource,
+  type ChapterRevisionStatus,
+  type ChapterRevisionView,
   type ChapterStatus,
   type ChapterView,
   type ImpactPreview,
@@ -20,7 +23,7 @@ import { Topbar } from '../components/Topbar'
 import { useJob } from '../hooks/useJob'
 import { UiError, type UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
-import { formatWordCount } from '../lib/format'
+import { formatLastOpened, formatWordCount } from '../lib/format'
 
 export interface ChapterPageProps {
   api: UiApi
@@ -47,6 +50,13 @@ type ImpactPreviewState =
   | { status: 'loading' }
   | { status: 'ready'; preview: ImpactPreview }
   | { status: 'error'; message: string }
+
+/** Version history panel load state; closing the panel keeps the loaded list. */
+type RevisionHistoryState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; revisions: ChapterRevisionView[] }
 
 const LIVE_JOB_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
 
@@ -91,6 +101,48 @@ const IMPACT_SEVERITY_TONES: Record<ImpactSeverity, BadgeTone> = {
   high: 'warn',
   medium: 'neutral',
   low: 'neutral'
+}
+
+const REVISION_STATUS_LABELS: Record<ChapterRevisionStatus, string> = {
+  draft: '草稿',
+  canon: '定稿',
+  superseded: '历史'
+}
+
+const REVISION_STATUS_TONES: Record<ChapterRevisionStatus, BadgeTone> = {
+  draft: 'info',
+  canon: 'ok',
+  superseded: 'neutral'
+}
+
+const REVISION_SOURCE_LABELS: Record<ChapterRevisionSource, string> = {
+  ai: 'AI 生成',
+  human: '人工',
+  hybrid: '混合'
+}
+
+const ROLLBACK_SUCCESS_NOTICE = '已创建回滚草稿：使用历史版本正文，请分析后定稿。'
+const ROLLBACK_DISABLED_HINT = '只有已定稿章节可以回滚'
+
+function formatCreatedAt(iso: string | null): string {
+  return iso !== null && iso.trim().length > 0 ? formatLastOpened(iso) : '未知时间'
+}
+
+/**
+ * Fingerprint of the loaded chapter/revision state. Version history refreshes
+ * when this changes (new revision, commit, rollback, or analysis status), and
+ * never on plain re-reads that keep the same fingerprint.
+ */
+function historyTargetKey(view: ChapterView | null): string | null {
+  if (view === null) return null
+  const revision = view.revision
+  return [
+    view.chapter.id,
+    view.chapter.status,
+    revision?.id ?? '',
+    revision?.status ?? '',
+    revision?.analysisStatus ?? ''
+  ].join(':')
 }
 
 /**
@@ -177,10 +229,18 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const [analysisActionError, setAnalysisActionError] = useState<EditorError | null>(null)
   const [analysisJobError, setAnalysisJobError] = useState<string | null>(null)
 
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyState, setHistoryState] = useState<RevisionHistoryState>({ status: 'idle' })
+  const [historyNotice, setHistoryNotice] = useState<string | null>(null)
+  const [rollbackConfirmId, setRollbackConfirmId] = useState<string | null>(null)
+  const [rollbackBusy, setRollbackBusy] = useState(false)
+
   const contentId = useId()
   const planHeadingId = useId()
   const summaryHeadingId = useId()
   const previewHeadingId = useId()
+  const historyHeadingId = useId()
+  const historyPanelId = `${historyHeadingId}-panel`
 
   const mountedRef = useRef(true)
   const activeChapterRef = useRef(chapterId)
@@ -197,6 +257,10 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const viewRef = useRef<ChapterView | null>(null)
   const analysisTargetRef = useRef<AnalysisTarget | null>(null)
   const handledAnalysisJobRef = useRef<string | null>(null)
+  const historyRequestRef = useRef(0)
+  const historyLoadedChapterRef = useRef<string | null>(null)
+  const historyRevisionRef = useRef<string | null>(null)
+  const rollbackInFlightRef = useRef(false)
 
   const {
     job: analysisJob,
@@ -298,6 +362,15 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     setAnalysisJobError(null)
     analysisTargetRef.current = null
     handledAnalysisJobRef.current = null
+    setHistoryOpen(false)
+    setHistoryState({ status: 'idle' })
+    setHistoryNotice(null)
+    setRollbackConfirmId(null)
+    setRollbackBusy(false)
+    rollbackInFlightRef.current = false
+    historyRequestRef.current += 1
+    historyLoadedChapterRef.current = null
+    historyRevisionRef.current = null
 
     api.chapters
       .get({ chapterId })
@@ -469,6 +542,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       // A re-analysis replaces candidates/L0 issues without changing the
       // revision id, so the review inspector must be told to re-read.
       setReviewRefreshToken((value) => value + 1)
+      refreshHistoryIfLoaded(target.chapterId)
     } catch (error) {
       if (!mountedRef.current || activeChapterRef.current !== target.chapterId) return
       const message = errorMessage(error)
@@ -477,9 +551,49 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     }
   }
 
+  /**
+   * Refreshes version history after an explicit server action when the panel
+   * has been opened/loaded before. Capturing the fingerprint synchronously here
+   * also keeps the revision-change effect from issuing a duplicate read.
+   */
+  function refreshHistoryIfLoaded(targetChapterId: string): void {
+    if (historyLoadedChapterRef.current !== targetChapterId) return
+    void loadRevisions(targetChapterId)
+  }
+
+  /**
+   * Reads the chapter's revision history. Responses for another chapter or a
+   * superseded request are dropped; the loaded revision fingerprint is captured
+   * at request start so a mid-flight revision change refreshes once more.
+   */
+  async function loadRevisions(targetChapterId: string): Promise<void> {
+    const requestId = historyRequestRef.current + 1
+    historyRequestRef.current = requestId
+    const current = viewRef.current
+    historyRevisionRef.current =
+      current !== null && current.chapter.id === targetChapterId
+        ? historyTargetKey(current)
+        : null
+    setHistoryState({ status: 'loading' })
+
+    try {
+      const revisions = await api.chapters.revisions({ chapterId: targetChapterId })
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      if (historyRequestRef.current !== requestId) return
+      historyLoadedChapterRef.current = targetChapterId
+      setHistoryState({ status: 'ready', revisions })
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      if (historyRequestRef.current !== requestId) return
+      setHistoryState({ status: 'error', message: errorMessage(error) })
+    }
+  }
+
   const readyView = loadState.status === 'ready' ? loadState.view : null
   const chapter = readyView !== null ? readyView.chapter : null
   const revision = readyView !== null ? readyView.revision : null
+  const currentRevisionId = revision !== null ? revision.id : null
+  const currentHistoryKey = historyTargetKey(readyView)
   const isCanon = chapter !== null && chapter.status === 'canon'
   const hasDraftRevision = revision !== null && revision.status === 'draft'
   const showStartRevision = chapter !== null && chapter.status === 'canon'
@@ -488,6 +602,22 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const readOnly = chapter !== null && (isCanon || frozen || !hasDraftRevision)
   const canEdit = chapter !== null && !readOnly
   const count = countCharacters(content)
+
+  // Opening the panel loads history once; closing keeps the loaded state.
+  useEffect(() => {
+    if (!historyOpen || historyState.status !== 'idle') return
+    void loadRevisions(chapterId)
+  }, [api, chapterId, historyOpen, historyState.status])
+
+  // Once history has been loaded for this chapter, refresh it whenever the
+  // current chapter/revision fingerprint changes (rollback, commit, new
+  // revision, re-analysis). Comparing against the captured key prevents loops.
+  useEffect(() => {
+    if (historyState.status !== 'ready') return
+    if (historyLoadedChapterRef.current !== chapterId) return
+    if (historyRevisionRef.current === currentHistoryKey) return
+    void loadRevisions(chapterId)
+  }, [api, chapterId, currentHistoryKey, historyState.status])
 
   // Dirty means the body differs from the last server write, including while
   // the debounce timer is still pending. In-flight and failed writes keep
@@ -850,6 +980,33 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   }
 
   /**
+   * Adopts a fresh draft revision returned by the server (修订本章 or rollback):
+   * the editor re-opens on the returned body, the autosave baseline matches it,
+   * and the analysis/review inspectors reload for the new revision.
+   */
+  function adoptNewDraftRevision(next: ChapterView): void {
+    const nextContent = next.revision?.content ?? ''
+    clearSaveTimer()
+    viewRef.current = next
+    setLoadState({ status: 'ready', view: next })
+    contentRef.current = nextContent
+    setContent(nextContent)
+    lastSavedContentRef.current = nextContent
+    setLastSavedContent(nextContent)
+    savingRef.current = false
+    setSaveState('已保存')
+    setFrozen(false)
+    committedRef.current = false
+    commitInFlightRef.current = false
+    setCommitting(false)
+    setActionError(null)
+    setImpactPreview({ status: 'idle' })
+    setAnalysisAttempt((value) => value + 1)
+    setReviewRefreshToken((value) => value + 1)
+    setHistoryNotice(null)
+  }
+
+  /**
    * Branches a canon chapter into a fresh editable draft revision. The server
    * copies the canon body; adopting its view re-opens the editor, and the
    * analysis/review inspectors reload for the new revision.
@@ -864,25 +1021,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     try {
       const next = await api.chapters.startRevision({ chapterId: targetChapterId })
       if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
-
-      const nextContent = next.revision?.content ?? ''
-      clearSaveTimer()
-      viewRef.current = next
-      setLoadState({ status: 'ready', view: next })
-      contentRef.current = nextContent
-      setContent(nextContent)
-      lastSavedContentRef.current = nextContent
-      setLastSavedContent(nextContent)
-      savingRef.current = false
-      setSaveState('已保存')
-      setFrozen(false)
-      committedRef.current = false
-      commitInFlightRef.current = false
-      setCommitting(false)
-      setActionError(null)
-      setImpactPreview({ status: 'idle' })
-      setAnalysisAttempt((value) => value + 1)
-      setReviewRefreshToken((value) => value + 1)
+      adoptNewDraftRevision(next)
+      refreshHistoryIfLoaded(targetChapterId)
     } catch (error) {
       if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
       setActionError({ title: '无法开始修订', message: errorMessage(error) })
@@ -890,6 +1030,72 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       if (activeChapterRef.current === targetChapterId) {
         startRevisionInFlightRef.current = false
         if (mountedRef.current) setStartingRevision(false)
+      }
+    }
+  }
+
+  function toggleHistory(): void {
+    if (historyOpen) {
+      setHistoryOpen(false)
+      setRollbackConfirmId(null)
+      return
+    }
+    setHistoryOpen(true)
+  }
+
+  function beginRollback(revisionId: string): void {
+    if (rollbackBusy) return
+    setRollbackConfirmId(revisionId)
+  }
+
+  function cancelRollback(): void {
+    if (rollbackBusy) return
+    setRollbackConfirmId(null)
+  }
+
+  /**
+   * Stages a rollback draft from a superseded revision of a canon chapter. The
+   * returned drafting view replaces the canon view; the revision list reloads
+   * for the new draft either explicitly (panel open) or via the revision-change
+   * refresh once the adopted view lands.
+   */
+  async function handleRollback(targetRevisionId: string): Promise<void> {
+    if (rollbackInFlightRef.current) return
+    const targetChapterId = chapterId
+    const currentView = viewRef.current
+    if (
+      currentView === null ||
+      currentView.chapter.id !== targetChapterId ||
+      currentView.chapter.status !== 'canon'
+    ) {
+      return
+    }
+    const loadedRevisions = historyState.status === 'ready' ? historyState.revisions : null
+    const target = loadedRevisions?.find((item) => item.id === targetRevisionId)
+    if (target === undefined || target.status !== 'superseded') return
+
+    rollbackInFlightRef.current = true
+    setRollbackBusy(true)
+    setActionError(null)
+    setHistoryNotice(null)
+
+    try {
+      const next = await api.chapters.rollback({
+        chapterId: targetChapterId,
+        revisionId: targetRevisionId
+      })
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      adoptNewDraftRevision(next)
+      setRollbackConfirmId(null)
+      setHistoryNotice(ROLLBACK_SUCCESS_NOTICE)
+      refreshHistoryIfLoaded(targetChapterId)
+    } catch (error) {
+      if (!mountedRef.current || activeChapterRef.current !== targetChapterId) return
+      setActionError({ title: '回滚失败', message: errorMessage(error) })
+    } finally {
+      if (activeChapterRef.current === targetChapterId) {
+        rollbackInFlightRef.current = false
+        if (mountedRef.current) setRollbackBusy(false)
       }
     }
   }
@@ -1021,6 +1227,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       setSaveState('已保存')
       setFrozen(true)
       committedRef.current = true
+      setHistoryNotice(null)
+      refreshHistoryIfLoaded(startChapterId)
 
       // Canon commit resolves the run's candidates (pending → accepted); refresh
       // the analysis panel for counts and the review inspector for candidate
@@ -1176,6 +1384,15 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
               >
                 返回工作室
               </Button>
+              {readyView !== null ? (
+                <Button
+                  aria-expanded={historyOpen}
+                  aria-controls={historyPanelId}
+                  onClick={toggleHistory}
+                >
+                  版本历史
+                </Button>
+              ) : null}
               {showStartRevision ? (
                 <Button
                   variant="primary"
@@ -1285,6 +1502,141 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                 </Button>
               </div>
             </div>
+          ) : null}
+
+          {historyNotice !== null ? (
+            <div className="editor-notice" role="status">
+              {historyNotice}
+            </div>
+          ) : null}
+
+          {historyOpen ? (
+            <section
+              id={historyPanelId}
+              className="editor-history"
+              aria-labelledby={historyHeadingId}
+              data-testid="chapter-history"
+            >
+              <div className="editor-history-head">
+                <h2 id={historyHeadingId} className="editor-section-title">
+                  版本历史
+                </h2>
+              </div>
+
+              {chapter.status !== 'canon' ? (
+                <p className="editor-history-hint" role="status">
+                  {ROLLBACK_DISABLED_HINT}
+                </p>
+              ) : null}
+
+              {historyState.status === 'idle' || historyState.status === 'loading' ? (
+                <p className="editor-hint" role="status">
+                  正在载入版本历史…
+                </p>
+              ) : null}
+
+              {historyState.status === 'error' ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>版本历史载入失败</strong>
+                    <p>{historyState.message}</p>
+                  </div>
+                  <Button
+                    onClick={() => {
+                      void loadRevisions(chapterId)
+                    }}
+                  >
+                    重试
+                  </Button>
+                </div>
+              ) : null}
+
+              {historyState.status === 'ready' ? (
+                historyState.revisions.length === 0 ? (
+                  <p className="editor-hint">还没有版本记录。</p>
+                ) : (
+                  <ol className="editor-history-list">
+                    {historyState.revisions.map((item) => {
+                      const isCurrent = item.id === currentRevisionId
+                      const isConfirming = rollbackConfirmId === item.id
+                      const rollbackDisabled = !isCanon || rollbackBusy
+                      const model =
+                        item.model !== null && item.model.trim().length > 0 ? item.model : null
+                      return (
+                        <li
+                          key={item.id}
+                          className="editor-history-item"
+                          data-current={isCurrent ? 'true' : undefined}
+                        >
+                          <div className="editor-history-item-head">
+                            <strong className="editor-history-item-no">
+                              第 {item.revisionNo} 版
+                            </strong>
+                            <Badge tone={REVISION_STATUS_TONES[item.status]}>
+                              {REVISION_STATUS_LABELS[item.status]}
+                            </Badge>
+                            {isCurrent ? <Badge tone="info">当前版本</Badge> : null}
+                          </div>
+
+                          <p className="editor-history-item-meta">
+                            <span className="editor-history-item-source">
+                              {REVISION_SOURCE_LABELS[item.source]}
+                            </span>
+                            {model !== null ? (
+                              <span className="editor-history-item-model">{model}</span>
+                            ) : null}
+                            <span>{`${item.wordCount} 字`}</span>
+                            <span>{`创建于 ${formatCreatedAt(item.createdAt)}`}</span>
+                          </p>
+
+                          {item.status === 'superseded' ? (
+                            isConfirming ? (
+                              <div className="editor-history-confirm">
+                                <span>确认回滚到此版本并创建回滚草稿？</span>
+                                <div className="editor-history-actions">
+                                  <Button
+                                    size="sm"
+                                    disabled={rollbackBusy}
+                                    onClick={() => {
+                                      void handleRollback(item.id)
+                                    }}
+                                  >
+                                    确认回滚
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={rollbackBusy}
+                                    onClick={cancelRollback}
+                                  >
+                                    取消
+                                  </Button>
+                                  {rollbackBusy ? (
+                                    <span className="editor-history-busy" role="status">
+                                      正在回滚…
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="editor-history-actions">
+                                <Button
+                                  size="sm"
+                                  disabled={rollbackDisabled}
+                                  onClick={() => beginRollback(item.id)}
+                                >
+                                  回滚到此版本
+                                </Button>
+                              </div>
+                            )
+                          ) : null}
+                        </li>
+                      )
+                    })}
+                  </ol>
+                )
+              ) : null}
+            </section>
           ) : null}
 
           {readyView.revision === null ? (

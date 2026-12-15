@@ -2,14 +2,16 @@ import {
   countCharacters,
   type AnalysisStatus,
   type ChapterAnalysisView,
+  type ChapterRevisionView,
   type ChapterView,
   type ImpactPreview,
   type L0Issue
 } from '@novel-studio/core'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
+  daysAgo,
   makeChapterAnalysisView,
   makeChapterDetail,
   makeChapterReviewView,
@@ -131,6 +133,103 @@ function revisionDraftView(
   })
 }
 
+function canonHistoryView(): ChapterView {
+  return makeChapterView({
+    chapter: makeChapterDetail({
+      id: 'chapter-1',
+      title: '第一章 雨夜',
+      status: 'canon',
+      canonRevisionId: 'rev-canon',
+      wordCount: countCharacters(CANON_CONTENT)
+    }),
+    plan: PLAN,
+    revision: makeChapterRevision({
+      id: 'rev-canon',
+      chapterId: 'chapter-1',
+      revisionNo: 2,
+      content: CANON_CONTENT,
+      status: 'canon',
+      wordCount: countCharacters(CANON_CONTENT),
+      analysisStatus: 'ready'
+    }),
+    summary: '林昼遇见旧友，铜铃示警。'
+  })
+}
+
+function historyRevisions(): ChapterRevisionView[] {
+  return [
+    makeChapterRevision({
+      id: 'rev-3',
+      chapterId: 'chapter-1',
+      revisionNo: 3,
+      content: '最新草稿。',
+      status: 'draft',
+      source: 'ai',
+      model: 'gpt-4o',
+      wordCount: 42,
+      analysisStatus: 'none',
+      createdAt: daysAgo(1)
+    }),
+    makeChapterRevision({
+      id: 'rev-canon',
+      chapterId: 'chapter-1',
+      revisionNo: 2,
+      content: CANON_CONTENT,
+      status: 'canon',
+      source: 'human',
+      model: null,
+      wordCount: 120,
+      analysisStatus: 'ready',
+      createdAt: daysAgo(2)
+    }),
+    makeChapterRevision({
+      id: 'rev-1',
+      chapterId: 'chapter-1',
+      revisionNo: 1,
+      content: '更早的正文。',
+      status: 'superseded',
+      source: 'ai',
+      model: 'gpt-4o-mini',
+      wordCount: 88,
+      analysisStatus: 'none',
+      createdAt: daysAgo(3)
+    })
+  ]
+}
+
+const ROLLED_BACK_CONTENT = '回滚后的历史正文。'
+
+function rolledBackView(): ChapterView {
+  return makeChapterView({
+    chapter: makeChapterDetail({
+      id: 'chapter-1',
+      title: '第一章 雨夜',
+      status: 'drafting',
+      canonRevisionId: 'rev-canon',
+      wordCount: countCharacters(ROLLED_BACK_CONTENT)
+    }),
+    plan: PLAN,
+    revision: makeChapterRevision({
+      id: 'rev-rollback',
+      chapterId: 'chapter-1',
+      revisionNo: 3,
+      parentRevisionId: 'rev-canon',
+      rootRevisionId: 'rev-canon',
+      content: ROLLED_BACK_CONTENT,
+      status: 'draft',
+      source: 'human',
+      wordCount: countCharacters(ROLLED_BACK_CONTENT),
+      analysisStatus: 'none',
+      diffSummary: '回滚自第 1 版'
+    }),
+    summary: '林昼遇见旧友，铜铃示警。'
+  })
+}
+
+function historyPanel(): HTMLElement {
+  return screen.getByTestId('chapter-history')
+}
+
 /**
  * Invokes the React onClick handler directly. Disabled buttons swallow real
  * clicks, so this is the only deterministic way to exercise the same-tick
@@ -169,6 +268,8 @@ interface RenderEditorOptions {
   runReview?: UiApi['chapters']['runReview']
   startRevision?: UiApi['chapters']['startRevision']
   previewImpact?: UiApi['chapters']['previewImpact']
+  revisions?: UiApi['chapters']['revisions']
+  rollback?: UiApi['chapters']['rollback']
   jobsGet?: UiApi['jobs']['get']
   jobsCancel?: UiApi['jobs']['cancel']
 }
@@ -222,6 +323,32 @@ function renderEditor(options: RenderEditorOptions = {}) {
       (async (input) =>
         makeImpactPreview({ chapterId: input.chapterId, revisionId: input.revisionId }))
   )
+  const revisions = vi.fn<UiApi['chapters']['revisions']>(
+    options.revisions ?? (async () => [])
+  )
+  const rollback = vi.fn<UiApi['chapters']['rollback']>(
+    options.rollback ??
+      (async (input) =>
+        makeChapterView({
+          chapter: makeChapterDetail({
+            id: input.chapterId,
+            title: '第一章 雨夜',
+            status: 'drafting',
+            wordCount: countCharacters('回滚正文。')
+          }),
+          plan: PLAN,
+          revision: makeChapterRevision({
+            id: 'rev-rollback',
+            chapterId: input.chapterId,
+            revisionNo: 2,
+            content: '回滚正文。',
+            status: 'draft',
+            wordCount: countCharacters('回滚正文。'),
+            analysisStatus: 'none'
+          }),
+          summary: '林昼遇见旧友，铜铃示警。'
+        }))
+  )
   const api = mockApi({
     chapters: {
       get,
@@ -232,7 +359,9 @@ function renderEditor(options: RenderEditorOptions = {}) {
       review: options.review,
       runReview: options.runReview,
       startRevision,
-      previewImpact
+      previewImpact,
+      revisions,
+      rollback
     },
     jobs: {
       ...(options.jobsGet !== undefined ? { get: options.jobsGet } : {}),
@@ -252,6 +381,8 @@ function renderEditor(options: RenderEditorOptions = {}) {
     analyze,
     startRevision,
     previewImpact,
+    revisions,
+    rollback,
     onBack,
     unmount: result.unmount
   }
@@ -1355,5 +1486,494 @@ describe('ChapterPage', () => {
       expect(screen.queryByText('预览摘要：待清理。')).not.toBeInTheDocument()
     )
     expect(screen.queryByRole('heading', { name: '影响预览' })).not.toBeInTheDocument()
+  })
+
+  it('opens version history, renders revisions, and keeps state across close and reopen', async () => {
+    let resolveRevisions: ((revisions: ChapterRevisionView[]) => void) | undefined
+    const pendingRevisions = new Promise<ChapterRevisionView[]>((resolve) => {
+      resolveRevisions = resolve
+    })
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async () => pendingRevisions)
+
+    renderEditor({ view: canonHistoryView(), revisions })
+    await screen.findByLabelText('正文')
+
+    const toggle = screen.getByRole('button', { name: '版本历史' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('heading', { name: '版本历史' })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(revisions).toHaveBeenCalledWith({ chapterId: 'chapter-1' })
+    expect(screen.getByText('正在载入版本历史…')).toBeInTheDocument()
+
+    await act(async () => {
+      resolveRevisions?.(historyRevisions())
+    })
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 3 版')).toBeInTheDocument()
+    expect(within(panel).queryByText('只有已定稿章节可以回滚')).not.toBeInTheDocument()
+
+    const rows = within(panel).getAllByRole('listitem')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]!).toHaveTextContent('第 3 版')
+    expect(rows[0]!).toHaveTextContent('草稿')
+    expect(rows[0]!).toHaveTextContent('AI 生成')
+    expect(rows[0]!).toHaveTextContent('gpt-4o')
+    expect(rows[0]!).toHaveTextContent('42 字')
+    expect(rows[0]!).toHaveTextContent('创建于 昨天')
+    expect(rows[0]!).not.toHaveTextContent('当前版本')
+    expect(within(rows[0]!).queryByRole('button', { name: '回滚到此版本' })).toBeNull()
+
+    expect(rows[1]!).toHaveTextContent('第 2 版')
+    expect(rows[1]!).toHaveTextContent('定稿')
+    expect(rows[1]!).toHaveTextContent('人工')
+    expect(rows[1]!).toHaveTextContent('120 字')
+    expect(rows[1]!).toHaveTextContent('创建于 2 天前')
+    expect(within(rows[1]!).getByText('当前版本')).toBeInTheDocument()
+    expect(within(rows[1]!).queryByRole('button', { name: '回滚到此版本' })).toBeNull()
+
+    expect(rows[2]!).toHaveTextContent('第 1 版')
+    expect(rows[2]!).toHaveTextContent('历史')
+    expect(rows[2]!).toHaveTextContent('gpt-4o-mini')
+    expect(rows[2]!).toHaveTextContent('88 字')
+    expect(rows[2]!).toHaveTextContent('创建于 3 天前')
+    expect(within(rows[2]!).queryByText('当前版本')).toBeNull()
+    expect(
+      within(rows[2]!).getByRole('button', { name: '回滚到此版本' })
+    ).toBeEnabled()
+
+    // Closing hides the panel but retains the loaded list; reopening does not refetch.
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('chapter-history')).not.toBeInTheDocument()
+    expect(revisions).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(within(historyPanel()).getByText('第 1 版')).toBeInTheDocument()
+    expect(screen.queryByText('正在载入版本历史…')).not.toBeInTheDocument()
+    expect(revisions).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a revision history load error and retries', async () => {
+    const revisions = vi
+      .fn<UiApi['chapters']['revisions']>()
+      .mockRejectedValueOnce(new UiError('INTERNAL', '版本列表不可用'))
+      .mockResolvedValueOnce([
+        makeChapterRevision({
+          id: 'rev-canon',
+          chapterId: 'chapter-1',
+          revisionNo: 2,
+          content: CANON_CONTENT,
+          status: 'canon',
+          wordCount: countCharacters(CANON_CONTENT),
+          analysisStatus: 'ready'
+        })
+      ])
+
+    renderEditor({ view: canonHistoryView(), revisions })
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('版本列表不可用')).toBeInTheDocument()
+    expect(within(panel).getByRole('alert')).toHaveTextContent('版本历史载入失败')
+    expect(revisions).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(within(panel).getByRole('button', { name: '重试' }))
+
+    expect(revisions).toHaveBeenCalledTimes(2)
+    expect(revisions).toHaveBeenLastCalledWith({ chapterId: 'chapter-1' })
+    expect(await within(panel).findByText('第 2 版')).toBeInTheDocument()
+    expect(within(panel).getByText('当前版本')).toBeInTheDocument()
+    expect(within(panel).queryByText('版本列表不可用')).not.toBeInTheDocument()
+  })
+
+  it('shows the empty revision history message', async () => {
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async () => [])
+
+    renderEditor({ view: canonHistoryView(), revisions })
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('还没有版本记录。')).toBeInTheDocument()
+    expect(within(panel).queryByRole('listitem')).not.toBeInTheDocument()
+    expect(revisions).toHaveBeenCalledWith({ chapterId: 'chapter-1' })
+  })
+
+  it('shows the non-canon rollback hint and disables superseded rollback', async () => {
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async () => [
+      makeChapterRevision({
+        id: 'rev-2',
+        chapterId: 'chapter-1',
+        revisionNo: 2,
+        content: '修订草稿正文。',
+        status: 'draft',
+        source: 'ai',
+        model: 'gpt-4o',
+        wordCount: countCharacters('修订草稿正文。'),
+        analysisStatus: 'ready'
+      }),
+      makeChapterRevision({
+        id: 'rev-1',
+        chapterId: 'chapter-1',
+        revisionNo: 1,
+        content: CANON_CONTENT,
+        status: 'superseded',
+        source: 'ai',
+        wordCount: 120,
+        analysisStatus: 'none'
+      })
+    ])
+    const { rollback } = renderEditor({
+      view: revisionDraftView(),
+      revisions
+    })
+
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 2 版')).toBeInTheDocument()
+    expect(within(panel).getByText('只有已定稿章节可以回滚')).toBeInTheDocument()
+
+    const rows = within(panel).getAllByRole('listitem')
+    expect(within(rows[0]!).getByText('当前版本')).toBeInTheDocument()
+    expect(within(rows[0]!).queryByRole('button', { name: '回滚到此版本' })).toBeNull()
+
+    const rollbackButton = within(rows[1]!).getByRole('button', { name: '回滚到此版本' })
+    expect(rollbackButton).toBeDisabled()
+    fireEvent.click(rollbackButton)
+    expect(rollback).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '确认回滚' })).not.toBeInTheDocument()
+  })
+
+  it('rolls back to a superseded revision after confirmation and adopts the new draft', async () => {
+    let resolveRollback: ((view: ChapterView) => void) | undefined
+    const pendingRollback = new Promise<ChapterView>((resolve) => {
+      resolveRollback = resolve
+    })
+    const initialRevisions = [
+      makeChapterRevision({
+        id: 'rev-canon',
+        chapterId: 'chapter-1',
+        revisionNo: 2,
+        content: CANON_CONTENT,
+        status: 'canon',
+        source: 'human',
+        wordCount: countCharacters(CANON_CONTENT),
+        analysisStatus: 'ready',
+        createdAt: daysAgo(1)
+      }),
+      makeChapterRevision({
+        id: 'rev-1',
+        chapterId: 'chapter-1',
+        revisionNo: 1,
+        content: '旧正文。',
+        status: 'superseded',
+        source: 'ai',
+        model: 'gpt-4o-mini',
+        wordCount: 88,
+        analysisStatus: 'none',
+        createdAt: daysAgo(2)
+      })
+    ]
+    const updatedRevisions = [
+      makeChapterRevision({
+        id: 'rev-rollback',
+        chapterId: 'chapter-1',
+        revisionNo: 3,
+        content: ROLLED_BACK_CONTENT,
+        status: 'draft',
+        source: 'human',
+        wordCount: countCharacters(ROLLED_BACK_CONTENT),
+        analysisStatus: 'none',
+        createdAt: daysAgo(0)
+      }),
+      ...initialRevisions
+    ]
+    const revisions = vi
+      .fn<UiApi['chapters']['revisions']>()
+      .mockResolvedValueOnce(initialRevisions)
+      .mockResolvedValueOnce(updatedRevisions)
+    const rollback = vi.fn<UiApi['chapters']['rollback']>(async () => pendingRollback)
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ revisionId: 'rev-canon' }))
+      .mockResolvedValue(readyAnalysis({ revisionId: 'rev-rollback', status: 'none' }))
+    const review = vi.fn<UiApi['chapters']['review']>(async () => makeChapterReviewView())
+
+    const { updateDraft } = renderEditor({
+      view: canonHistoryView(),
+      revisions,
+      rollback,
+      analysis,
+      review
+    })
+
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    const supersededRow = within(panel).getByText('第 1 版').closest('li')
+    expect(supersededRow).not.toBeNull()
+    expect(within(supersededRow!).getByText('历史')).toBeInTheDocument()
+
+    const rollbackButton = within(supersededRow!).getByRole('button', {
+      name: '回滚到此版本'
+    })
+    expect(rollbackButton).toBeEnabled()
+    expect(within(panel).queryByText('只有已定稿章节可以回滚')).not.toBeInTheDocument()
+
+    fireEvent.click(rollbackButton)
+    expect(rollback).not.toHaveBeenCalled()
+    expect(within(panel).getByRole('button', { name: '确认回滚' })).toBeEnabled()
+
+    fireEvent.click(within(panel).getByRole('button', { name: '取消' }))
+    expect(within(panel).queryByRole('button', { name: '确认回滚' })).not.toBeInTheDocument()
+    expect(rollback).not.toHaveBeenCalled()
+
+    fireEvent.click(
+      within(within(panel).getByText('第 1 版').closest('li')!).getByRole('button', {
+        name: '回滚到此版本'
+      })
+    )
+    const confirmButton = within(panel).getByRole('button', { name: '确认回滚' })
+    fireEvent.click(confirmButton)
+
+    expect(rollback).toHaveBeenCalledWith({ chapterId: 'chapter-1', revisionId: 'rev-1' })
+    expect(confirmButton).toBeDisabled()
+    expect(within(panel).getByRole('button', { name: '取消' })).toBeDisabled()
+    expect(within(panel).getByText('正在回滚…')).toBeInTheDocument()
+
+    // Even a same-tick direct handler invocation must not start a second rollback.
+    await act(async () => {
+      invokeReactClick(confirmButton)
+    })
+    expect(rollback).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveRollback?.(rolledBackView())
+    })
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('正文')).toHaveValue(ROLLED_BACK_CONTENT)
+    )
+    const textarea = screen.getByLabelText('正文')
+    expect(textarea).not.toHaveAttribute('readonly')
+    expect(
+      screen.getByText('已创建回滚草稿：使用历史版本正文，请分析后定稿。')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '确认回滚' })).not.toBeInTheDocument()
+
+    const header = screen
+      .getByRole('heading', { level: 1, name: '第一章 雨夜' })
+      .closest('header')
+    expect(header).not.toBeNull()
+    expect(within(header!).getByText('草稿')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '修订本章' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '定稿' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled())
+
+    await waitFor(() => expect(revisions).toHaveBeenCalledTimes(2))
+    expect(await within(historyPanel()).findByText('第 3 版')).toBeInTheDocument()
+    const updatedRows = within(historyPanel()).getAllByRole('listitem')
+    expect(within(updatedRows[0]!).getByText('当前版本')).toBeInTheDocument()
+    expect(within(updatedRows[0]!).getByText('草稿')).toBeInTheDocument()
+    expect(within(historyPanel()).getByText('只有已定稿章节可以回滚')).toBeInTheDocument()
+
+    await waitFor(() => expect(analysis).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(2))
+
+    // Adopting the rollback view must not schedule an autosave of the server body.
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    expect(updateDraft).not.toHaveBeenCalled()
+  })
+
+  it('shows a rollback error and keeps the page usable', async () => {
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async () => [
+      makeChapterRevision({
+        id: 'rev-canon',
+        chapterId: 'chapter-1',
+        revisionNo: 2,
+        content: CANON_CONTENT,
+        status: 'canon',
+        wordCount: countCharacters(CANON_CONTENT),
+        analysisStatus: 'ready'
+      }),
+      makeChapterRevision({
+        id: 'rev-1',
+        chapterId: 'chapter-1',
+        revisionNo: 1,
+        content: '旧正文。',
+        status: 'superseded',
+        wordCount: 88,
+        analysisStatus: 'none'
+      })
+    ])
+    const rollback = vi.fn<UiApi['chapters']['rollback']>(async () => {
+      throw new UiError('INVALID_INPUT', '章节状态已变化')
+    })
+
+    renderEditor({ view: canonHistoryView(), revisions, rollback })
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    const supersededRow = within(panel).getByText('第 1 版').closest('li')!
+    fireEvent.click(
+      within(supersededRow).getByRole('button', { name: '回滚到此版本' })
+    )
+    fireEvent.click(within(panel).getByRole('button', { name: '确认回滚' }))
+
+    expect(await screen.findByText('回滚失败')).toBeInTheDocument()
+    expect(screen.getByText('章节状态已变化')).toBeInTheDocument()
+    expect(rollback).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(within(historyPanel()).getByRole('button', { name: '确认回滚' })).toBeEnabled()
+    )
+
+    const textarea = screen.getByLabelText('正文')
+    expect(textarea).toHaveAttribute('readonly')
+    expect(textarea).toHaveValue(CANON_CONTENT)
+    expect(screen.getByRole('button', { name: '修订本章' })).toBeEnabled()
+    expect(
+      screen.queryByText('已创建回滚草稿：使用历史版本正文，请分析后定稿。')
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(within(historyPanel()).getByRole('button', { name: '取消' }))
+    expect(
+      within(historyPanel()).queryByRole('button', { name: '确认回滚' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(historyPanel()).getByRole('button', { name: '回滚到此版本' })
+    ).toBeEnabled()
+  })
+
+  it('refreshes version history when the current revision changes after commit', async () => {
+    const draftRevision = makeChapterRevision({
+      id: 'rev-1',
+      chapterId: 'chapter-1',
+      revisionNo: 1,
+      content: DRAFT_CONTENT,
+      status: 'draft',
+      source: 'ai',
+      model: 'gpt-4o',
+      wordCount: countCharacters(DRAFT_CONTENT),
+      analysisStatus: 'ready'
+    })
+    const canonRevision = makeChapterRevision({
+      id: 'rev-1',
+      chapterId: 'chapter-1',
+      revisionNo: 1,
+      content: DRAFT_CONTENT,
+      status: 'canon',
+      source: 'ai',
+      model: 'gpt-4o',
+      wordCount: countCharacters(DRAFT_CONTENT),
+      analysisStatus: 'ready'
+    })
+    const revisions = vi
+      .fn<UiApi['chapters']['revisions']>()
+      .mockResolvedValueOnce([draftRevision])
+      .mockResolvedValueOnce([canonRevision])
+
+    renderEditor({ view: draftView(), revisions })
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    expect(within(panel).getByText('草稿')).toBeInTheDocument()
+    expect(within(panel).getByText('当前版本')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '定稿' }))
+
+    await waitFor(() => expect(revisions).toHaveBeenCalledTimes(2))
+    expect(await within(historyPanel()).findByText('定稿')).toBeInTheDocument()
+    expect(within(historyPanel()).getByText('第 1 版')).toBeInTheDocument()
+    expect(within(historyPanel()).getByText('当前版本')).toBeInTheDocument()
+    expect(within(historyPanel()).queryByText('草稿')).not.toBeInTheDocument()
+  })
+
+  it('resets version history when the chapter id changes', async () => {
+    const chapter2 = makeChapterView({
+      chapter: makeChapterDetail({
+        id: 'chapter-2',
+        order: 2,
+        title: '第二章 回声',
+        status: 'drafting',
+        wordCount: countCharacters('第二章正文。')
+      }),
+      plan: { ...PLAN, id: 'chapter-2', title: '第二章 回声' },
+      revision: makeChapterRevision({
+        id: 'rev-2-1',
+        chapterId: 'chapter-2',
+        revisionNo: 1,
+        content: '第二章正文。',
+        status: 'draft',
+        source: 'ai',
+        wordCount: countCharacters('第二章正文。'),
+        analysisStatus: 'ready'
+      }),
+      summary: null
+    })
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async ({ chapterId }) =>
+      chapterId === 'chapter-1'
+        ? [
+            makeChapterRevision({
+              id: 'rev-canon',
+              chapterId: 'chapter-1',
+              revisionNo: 2,
+              content: CANON_CONTENT,
+              status: 'canon',
+              wordCount: countCharacters(CANON_CONTENT),
+              analysisStatus: 'ready'
+            })
+          ]
+        : [
+            makeChapterRevision({
+              id: 'rev-2-1',
+              chapterId: 'chapter-2',
+              revisionNo: 1,
+              content: '第二章正文。',
+              status: 'draft',
+              wordCount: countCharacters('第二章正文。'),
+              analysisStatus: 'ready'
+            })
+          ]
+    )
+    const api = mockApi({
+      chapters: {
+        get: async ({ chapterId }) => (chapterId === 'chapter-1' ? canonHistoryView() : chapter2),
+        revisions
+      }
+    })
+    const onBack = vi.fn()
+
+    const { rerender } = render(
+      <ChapterPage api={api} chapterId="chapter-1" onBack={onBack} />
+    )
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+    expect(await within(historyPanel()).findByText('第 2 版')).toBeInTheDocument()
+
+    rerender(<ChapterPage api={api} chapterId="chapter-2" onBack={onBack} />)
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('正文')).toHaveValue('第二章正文。')
+    )
+    expect(screen.queryByTestId('chapter-history')).not.toBeInTheDocument()
+    expect(screen.queryByText('第 2 版')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+    expect(await within(historyPanel()).findByText('第 1 版')).toBeInTheDocument()
+    expect(revisions).toHaveBeenLastCalledWith({ chapterId: 'chapter-2' })
+    expect(screen.queryByText('第 2 版')).not.toBeInTheDocument()
   })
 })
