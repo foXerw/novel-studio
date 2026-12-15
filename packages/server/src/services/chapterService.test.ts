@@ -661,6 +661,71 @@ describe('ChapterService', () => {
       expect.objectContaining({ code: 'NOT_FOUND', message: '章节不存在' })
     )
   })
+
+  it('delegates revision listing and rollback to the chapter repository', () => {
+    const fixture = createServiceFixture()
+    const chapterId = fixture.commitFirstChapter()
+    const firstRevisionId = fixture.chapters.get(chapterId).revision!.id
+
+    const started = fixture.service.startRevision(chapterId)
+    fixture.service.updateDraft({
+      chapterId,
+      revisionId: started.revision!.id,
+      content: '第二版正文。'
+    })
+    markAnalysisReady(fixture.sqlite, chapterId, started.revision!.id)
+    const committed = fixture.service.commit({
+      chapterId,
+      revisionId: started.revision!.id
+    })
+    const secondRevisionId = committed.revision!.id
+
+    const revisions = fixture.service.listRevisions(chapterId)
+    expect(revisions).toEqual(fixture.chapters.listRevisions(chapterId))
+    expect(
+      revisions.map((revision) => [revision.revisionNo, revision.status, revision.content])
+    ).toEqual([
+      [2, 'canon', '第二版正文。'],
+      [1, 'superseded', '第一章正文。']
+    ])
+    expect(revisions[0]).toMatchObject({
+      id: secondRevisionId,
+      parentRevisionId: firstRevisionId,
+      rootRevisionId: firstRevisionId,
+      analysisStatus: 'ready'
+    })
+
+    expect(() =>
+      fixture.service.rollbackToRevision(chapterId, secondRevisionId)
+    ).toThrowError(
+      expect.objectContaining({ code: 'INVALID_INPUT', message: '目标版本已是当前定稿' })
+    )
+
+    const view = fixture.service.rollbackToRevision(chapterId, firstRevisionId)
+    expect(view).toEqual(fixture.chapters.get(chapterId))
+    expect(view.chapter).toMatchObject({
+      status: 'drafting',
+      canonRevisionId: secondRevisionId,
+      wordCount: countCharacters('第一章正文。')
+    })
+    expect(view.revision).toMatchObject({
+      revisionNo: 3,
+      parentRevisionId: secondRevisionId,
+      rootRevisionId: firstRevisionId,
+      content: '第一章正文。',
+      status: 'draft',
+      source: 'human',
+      model: null,
+      promptVersionId: null,
+      diffSummary: '回滚自第 1 版',
+      analysisStatus: 'none'
+    })
+    expect(view.summary).toBe('第一章摘要。')
+
+    expect(() => fixture.service.listRevisions('missing-chapter')).toThrowError(
+      expect.objectContaining({ code: 'NOT_FOUND', message: '章节不存在' })
+    )
+  })
 })
 
 describe('ChapterService candidate resolution', () => {

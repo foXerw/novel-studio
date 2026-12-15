@@ -5,6 +5,7 @@ import {
   AppError,
   ChapterContextPreviewSchema,
   ChapterListItemSchema,
+  ChapterRevisionViewSchema,
   ChapterViewSchema,
   countCharacters,
   newId,
@@ -207,12 +208,20 @@ interface RawAuditRow {
   entity_id: string | null
   action: string
   actor: string
+  before_json: string | null
+  after_json: string | null
+  model: string | null
+  prompt_version_id: string | null
+  reason: string | null
+  created_at: string
 }
 
 function readAuditRows(sqlite: SqliteDatabase): RawAuditRow[] {
   return sqlite
     .prepare<[], RawAuditRow>(
-      'SELECT entity_type, entity_id, action, actor FROM audit_log ORDER BY rowid'
+      `SELECT entity_type, entity_id, action, actor, before_json, after_json, model,
+              prompt_version_id, reason, created_at
+       FROM audit_log ORDER BY rowid`
     )
     .all()
 }
@@ -560,12 +569,14 @@ interface RawRevisionRow {
   parent_revision_id: string | null
   root_revision_id: string | null
   content_text: string
+  format: string
   source: string
   model: string | null
   prompt_version_id: string | null
   context_json: string | null
   status: string
   word_count: number
+  diff_summary: string | null
   analysis_status: string
   analysis_error: string | null
   approved_at: string | null
@@ -578,9 +589,9 @@ function readChapterRevisionRows(
 ): RawRevisionRow[] {
   return sqlite
     .prepare<[string], RawRevisionRow>(
-      `SELECT id, revision_no, parent_revision_id, root_revision_id, content_text, source,
-              model, prompt_version_id, context_json, status, word_count, analysis_status,
-              analysis_error, approved_at, created_at
+      `SELECT id, revision_no, parent_revision_id, root_revision_id, content_text, format,
+              source, model, prompt_version_id, context_json, status, word_count, diff_summary,
+              analysis_status, analysis_error, approved_at, created_at
        FROM chapter_revisions WHERE chapter_id = ? ORDER BY revision_no`
     )
     .all(chapterId)
@@ -717,6 +728,139 @@ function startAnalyzedRevision(
   const revisionId = started.revision!.id
   makeAnalysisReady(fixture.sqlite, chapterId, revisionId, { candidates, chapterTime })
   return revisionId
+}
+
+const ROLLBACK_V1_CONTENT = '第一版正文：雨落。\n\n  空格与“引号”……'
+const ROLLBACK_V1_SUMMARY = '第一版摘要。'
+const ROLLBACK_V2_CONTENT = '第二版正文：钟声。\n\n  另一个版本……'
+const ROLLBACK_V2_SUMMARY = '第二版摘要。'
+
+interface RevisionHistoryFixture extends ChapterFixture {
+  chapterId: string
+  v1RevisionId: string
+  v2RevisionId: string
+  v1SummaryId: string
+  v2SummaryId: string
+  v1Content: string
+  v1Summary: string
+  v2Content: string
+  v2Summary: string
+}
+
+/**
+ * Materialized fixture whose first chapter has canon revision 2 with revision 1
+ * superseded, each with its own summary content, so rollback can prove that
+ * the historical summary is chosen over the active one.
+ */
+function createRevisionHistoryFixture(): RevisionHistoryFixture {
+  const fixture = createMaterializedFixture()
+  const chapterId = fixture.chapters.list()[0]!.id
+  const first = fixture.chapters.createDraft(
+    chapterId,
+    { content: ROLLBACK_V1_CONTENT, summary: ROLLBACK_V1_SUMMARY },
+    draftMeta
+  )
+  makeAnalysisReady(fixture.sqlite, chapterId, first.revision!.id)
+  const firstCommit = fixture.chapters.commit(chapterId, first.revision!.id)
+
+  const second = fixture.chapters.beginRevision(
+    chapterId,
+    { content: ROLLBACK_V2_CONTENT, summary: ROLLBACK_V2_SUMMARY },
+    draftMeta
+  )
+  makeAnalysisReady(fixture.sqlite, chapterId, second.revision!.id)
+  const secondCommit = fixture.chapters.commit(chapterId, second.revision!.id)
+
+  return {
+    ...fixture,
+    chapterId,
+    v1RevisionId: first.revision!.id,
+    v2RevisionId: second.revision!.id,
+    v1SummaryId: firstCommit.chapter.summaryId!,
+    v2SummaryId: secondCommit.chapter.summaryId!,
+    v1Content: ROLLBACK_V1_CONTENT,
+    v1Summary: ROLLBACK_V1_SUMMARY,
+    v2Content: ROLLBACK_V2_CONTENT,
+    v2Summary: ROLLBACK_V2_SUMMARY
+  }
+}
+
+interface SeedSummaryRow {
+  id: string
+  chapterId: string
+  content: string
+  sourceRevisionIds: string[]
+  version: number
+  status: 'draft' | 'superseded'
+  model?: string | null
+  createdAt: string
+  updatedAt?: string
+}
+
+/** Inserts a chapter L1 summary row directly to model historical/stale state. */
+function seedChapterSummary(sqlite: SqliteDatabase, row: SeedSummaryRow): void {
+  sqlite
+    .prepare<[string, string, string, string, number, string, string | null, string, string]>(
+      `INSERT INTO summaries (
+         id, scope, target_id, level, content, source_revision_ids_json, version, status,
+         model, created_at, updated_at
+       ) VALUES (?, 'chapter', ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      row.id,
+      row.chapterId,
+      row.content,
+      JSON.stringify(row.sourceRevisionIds),
+      row.version,
+      row.status,
+      row.model ?? null,
+      row.createdAt,
+      row.updatedAt ?? row.createdAt
+    )
+}
+
+interface RawChapterRollbackState {
+  id: string
+  status: string
+  canon_revision_id: string | null
+  summary_id: string | null
+  word_count: number
+  consistency_status: string
+  stale_since: string | null
+  verified_ledger_version: number | null
+}
+
+function readChapterRollbackStates(sqlite: SqliteDatabase): RawChapterRollbackState[] {
+  return sqlite
+    .prepare<[], RawChapterRollbackState>(
+      `SELECT id, status, canon_revision_id, summary_id, word_count, consistency_status,
+              stale_since, verified_ledger_version
+       FROM chapters ORDER BY "order"`
+    )
+    .all()
+}
+
+interface RollbackDbSnapshot {
+  revisionCount: number
+  summaryCount: number
+  auditCount: number
+  chapterStates: RawChapterRollbackState[]
+  revisions: RawRevisionRow[]
+  summaries: RawSummaryRow[]
+}
+
+function snapshotRollbackDb(
+  fixture: ChapterFixture,
+  chapterId: string
+): RollbackDbSnapshot {
+  return {
+    revisionCount: countTableRows(fixture.sqlite, 'chapter_revisions'),
+    summaryCount: countTableRows(fixture.sqlite, 'summaries'),
+    auditCount: countTableRows(fixture.sqlite, 'audit_log'),
+    chapterStates: readChapterRollbackStates(fixture.sqlite),
+    revisions: readChapterRevisionRows(fixture.sqlite, chapterId),
+    summaries: readChapterSummaryRows(fixture.sqlite, chapterId)
+  }
 }
 
 interface DependencyFixture extends ChapterFixture {
@@ -4725,6 +4869,677 @@ describe('ChapterRepository revision commit', () => {
         stale_since: null,
         verified_ledger_version: beforeLedger + 1
       })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository.listRevisions', () => {
+  it('returns draft, canon, and superseded revisions newest first with full view mapping', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      const revisions = fixture.chapters.listRevisions(fixture.chapterId)
+      expect(revisions).toHaveLength(3)
+      expect(revisions.map((revision) => revision.revisionNo)).toEqual([3, 2, 1])
+      expect(revisions.map((revision) => revision.status)).toEqual([
+        'draft',
+        'canon',
+        'superseded'
+      ])
+      for (const revision of revisions) {
+        expect(revision.chapterId).toBe(fixture.chapterId)
+        expect(ChapterRevisionViewSchema.safeParse(revision).success).toBe(true)
+      }
+      expect(revisions[0]).toMatchObject({
+        id: started.revision!.id,
+        revisionNo: 3,
+        parentRevisionId: fixture.v2RevisionId,
+        rootRevisionId: fixture.v1RevisionId,
+        content: fixture.v2Content,
+        format: 'markdown',
+        source: 'human',
+        model: null,
+        promptVersionId: null,
+        status: 'draft',
+        wordCount: countCharacters(fixture.v2Content),
+        diffSummary: null,
+        analysisStatus: 'none',
+        analysisError: null,
+        approvedAt: null,
+        createdAt: expect.any(String)
+      })
+      expect(revisions[1]).toMatchObject({
+        id: fixture.v2RevisionId,
+        revisionNo: 2,
+        parentRevisionId: fixture.v1RevisionId,
+        rootRevisionId: fixture.v1RevisionId,
+        content: fixture.v2Content,
+        format: 'markdown',
+        source: 'ai',
+        model: 'm',
+        promptVersionId: 'chapter.generate.v1',
+        status: 'canon',
+        wordCount: countCharacters(fixture.v2Content),
+        diffSummary: null,
+        analysisStatus: 'ready',
+        analysisError: null,
+        approvedAt: expect.any(String),
+        createdAt: expect.any(String)
+      })
+      expect(revisions[2]).toMatchObject({
+        id: fixture.v1RevisionId,
+        revisionNo: 1,
+        parentRevisionId: null,
+        rootRevisionId: fixture.v1RevisionId,
+        content: fixture.v1Content,
+        format: 'markdown',
+        source: 'ai',
+        model: 'm',
+        promptVersionId: 'chapter.generate.v1',
+        status: 'superseded',
+        wordCount: countCharacters(fixture.v1Content),
+        diffSummary: null,
+        analysisStatus: 'ready',
+        analysisError: null,
+        approvedAt: expect.any(String),
+        createdAt: expect.any(String)
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects an unknown chapter', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const error = captureAppError(() =>
+        fixture.chapters.listRevisions('missing-chapter')
+      )
+      expect(error.code).toBe('NOT_FOUND')
+      expect(error.message).toBe('章节不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ChapterRepository.rollbackToRevision', () => {
+  it('stages a draft copying the target content and historical summary without changing canon', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      const { chapterId, v1RevisionId, v2RevisionId } = fixture
+      fixture.sqlite
+        .prepare<[string, string]>('UPDATE chapter_revisions SET format = ? WHERE id = ?')
+        .run('plain-text', v1RevisionId)
+      seedChapterSummary(fixture.sqlite, {
+        id: 'stale-draft-summary',
+        chapterId,
+        content: '待废弃草稿摘要。',
+        sourceRevisionIds: [v2RevisionId],
+        version: 5,
+        status: 'draft',
+        createdAt: '2999-01-01T00:00:00.000Z'
+      })
+
+      const beforeLedger = fixture.projectLedgerVersion()
+      const beforeChapter = readChapterRollbackStates(fixture.sqlite).find(
+        (row) => row.id === chapterId
+      )!
+      const beforeRevisions = readChapterRevisionRows(fixture.sqlite, chapterId)
+      const beforeV1 = beforeRevisions.find((row) => row.id === v1RevisionId)!
+      const beforeV2 = beforeRevisions.find((row) => row.id === v2RevisionId)!
+      const beforeSummaries = readChapterSummaryRows(fixture.sqlite, chapterId)
+      const beforeHistorical = beforeSummaries.find((row) => row.id === fixture.v1SummaryId)!
+      const beforeActive = beforeSummaries.find((row) => row.id === fixture.v2SummaryId)!
+
+      const view = fixture.chapters.rollbackToRevision(chapterId, v1RevisionId)
+      expect(ChapterViewSchema.safeParse(view).success).toBe(true)
+      const newRevisionId = view.revision!.id
+      const newSummaryId = view.chapter.summaryId!
+      expect(newRevisionId).not.toBe(v1RevisionId)
+      expect(newRevisionId).not.toBe(v2RevisionId)
+      expect(newSummaryId).not.toBe(fixture.v1SummaryId)
+      expect(newSummaryId).not.toBe(fixture.v2SummaryId)
+      expect(newSummaryId).not.toBe('stale-draft-summary')
+
+      expect(view.revision).toMatchObject({
+        id: newRevisionId,
+        chapterId,
+        revisionNo: 3,
+        parentRevisionId: v2RevisionId,
+        rootRevisionId: v1RevisionId,
+        content: fixture.v1Content,
+        format: 'plain-text',
+        source: 'human',
+        model: null,
+        promptVersionId: null,
+        status: 'draft',
+        wordCount: beforeV1.word_count,
+        diffSummary: '回滚自第 1 版',
+        analysisStatus: 'none',
+        analysisError: null,
+        approvedAt: null,
+        createdAt: expect.any(String)
+      })
+      expect(view.revision!.content).toBe(fixture.v1Content)
+      expect(view.chapter).toMatchObject({
+        status: 'drafting',
+        canonRevisionId: v2RevisionId,
+        summaryId: newSummaryId,
+        wordCount: beforeV1.word_count,
+        consistencyStatus: beforeChapter.consistency_status,
+        staleSince: beforeChapter.stale_since,
+        verifiedLedgerVersion: beforeChapter.verified_ledger_version
+      })
+      expect(view.summary).toBe(fixture.v1Summary)
+      expect(fixture.chapters.get(chapterId)).toEqual(view)
+
+      const revisionsAfter = readChapterRevisionRows(fixture.sqlite, chapterId)
+      expect(revisionsAfter).toHaveLength(3)
+      const newRevisionRow = revisionsAfter.find((row) => row.id === newRevisionId)!
+      expect(newRevisionRow).toMatchObject({
+        revision_no: 3,
+        parent_revision_id: v2RevisionId,
+        root_revision_id: v1RevisionId,
+        content_text: fixture.v1Content,
+        format: 'plain-text',
+        source: 'human',
+        model: null,
+        prompt_version_id: null,
+        context_json: null,
+        status: 'draft',
+        word_count: beforeV1.word_count,
+        diff_summary: '回滚自第 1 版',
+        analysis_status: 'none',
+        analysis_error: null,
+        approved_at: null,
+        created_at: expect.any(String)
+      })
+      expect(newRevisionRow.created_at).not.toBe('')
+      expect(revisionsAfter.find((row) => row.id === v1RevisionId)).toEqual(beforeV1)
+      expect(revisionsAfter.find((row) => row.id === v2RevisionId)).toEqual(beforeV2)
+
+      const chapterAfter = readChapterRollbackStates(fixture.sqlite).find(
+        (row) => row.id === chapterId
+      )!
+      expect(chapterAfter).toMatchObject({
+        status: 'drafting',
+        canon_revision_id: v2RevisionId,
+        summary_id: newSummaryId,
+        word_count: beforeV1.word_count,
+        consistency_status: beforeChapter.consistency_status,
+        stale_since: beforeChapter.stale_since,
+        verified_ledger_version: beforeChapter.verified_ledger_version
+      })
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger)
+
+      const summariesAfter = readChapterSummaryRows(fixture.sqlite, chapterId)
+      expect(summariesAfter).toHaveLength(4)
+      expect(summariesAfter.find((row) => row.id === fixture.v1SummaryId)).toEqual(
+        beforeHistorical
+      )
+      expect(summariesAfter.find((row) => row.id === fixture.v2SummaryId)).toEqual(
+        beforeActive
+      )
+      const supersededDraft = summariesAfter.find((row) => row.id === 'stale-draft-summary')!
+      expect(supersededDraft).toMatchObject({
+        status: 'superseded',
+        content: '待废弃草稿摘要。',
+        version: 5
+      })
+      expect(supersededDraft.updated_at).not.toBe('2999-01-01T00:00:00.000Z')
+      const newSummary = summariesAfter.find((row) => row.id === newSummaryId)!
+      expect(newSummary).toMatchObject({
+        status: 'draft',
+        content: fixture.v1Summary,
+        version: 6,
+        model: null,
+        created_at: expect.any(String),
+        updated_at: expect.any(String)
+      })
+      expect(JSON.parse(newSummary.source_revision_ids_json ?? 'null')).toEqual([
+        newRevisionId
+      ])
+
+      const audits = readAuditRows(fixture.sqlite)
+      expect(
+        audits.filter(
+          (row) => row.entity_type === 'chapter' && row.action === 'approve'
+        )
+      ).toHaveLength(2)
+      const rollbackAudits = audits.filter((row) => row.action === 'rollback')
+      expect(rollbackAudits).toHaveLength(1)
+      const rollbackAudit = rollbackAudits[0]!
+      expect(rollbackAudit).toMatchObject({
+        entity_type: 'chapter',
+        entity_id: chapterId,
+        action: 'rollback',
+        actor: 'user',
+        model: null,
+        prompt_version_id: null,
+        reason: '回滚到第 1 版',
+        created_at: expect.any(String)
+      })
+      expect(JSON.parse(rollbackAudit.before_json ?? 'null')).toEqual({
+        canonRevisionId: v2RevisionId,
+        canonRevisionNo: 2
+      })
+      expect(JSON.parse(rollbackAudit.after_json ?? 'null')).toEqual({
+        revisionId: newRevisionId,
+        fromRevisionId: v1RevisionId,
+        fromRevisionNo: 1
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('falls back to the active summary when no historical summary cites the target', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      fixture.sqlite
+        .prepare<[string, string]>(
+          'UPDATE summaries SET source_revision_ids_json = ? WHERE id = ?'
+        )
+        .run(JSON.stringify([fixture.v2RevisionId]), fixture.v1SummaryId)
+
+      const view = fixture.chapters.rollbackToRevision(
+        fixture.chapterId,
+        fixture.v1RevisionId
+      )
+      const newRevisionId = view.revision!.id
+      expect(view.summary).toBe(fixture.v2Summary)
+      const summaries = readChapterSummaryRows(fixture.sqlite, fixture.chapterId)
+      const staged = summaries.find((row) => row.id === view.chapter.summaryId)!
+      expect(staged).toMatchObject({
+        status: 'draft',
+        content: fixture.v2Summary,
+        version: 3,
+        model: null
+      })
+      expect(JSON.parse(staged.source_revision_ids_json ?? 'null')).toEqual([
+        newRevisionId
+      ])
+      expect(summaries.find((row) => row.id === fixture.v2SummaryId)).toMatchObject({
+        status: 'active',
+        content: fixture.v2Summary
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('prefers the newest historical summary citing the target revision', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      seedChapterSummary(fixture.sqlite, {
+        id: 'newer-historical-summary',
+        chapterId: fixture.chapterId,
+        content: '较新的历史摘要。',
+        sourceRevisionIds: [fixture.v1RevisionId],
+        version: 4,
+        status: 'superseded',
+        createdAt: '2030-01-01T00:00:00.000Z'
+      })
+      const view = fixture.chapters.rollbackToRevision(
+        fixture.chapterId,
+        fixture.v1RevisionId
+      )
+      expect(view.summary).toBe('较新的历史摘要。')
+      const staged = readChapterSummaryRows(fixture.sqlite, fixture.chapterId).find(
+        (row) => row.id === view.chapter.summaryId
+      )!
+      expect(staged).toMatchObject({
+        status: 'draft',
+        content: '较新的历史摘要。',
+        version: 5,
+        model: null
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('throws INTERNAL when neither a historical nor active summary exists', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      fixture.sqlite
+        .prepare<[string, string]>(
+          'UPDATE summaries SET source_revision_ids_json = ? WHERE id = ?'
+        )
+        .run(JSON.stringify(['unrelated-revision']), fixture.v1SummaryId)
+      fixture.sqlite
+        .prepare<[string, string]>(
+          "UPDATE summaries SET status = 'superseded', updated_at = ? WHERE id = ?"
+        )
+        .run(nowIso(), fixture.v2SummaryId)
+      const before = snapshotRollbackDb(fixture, fixture.chapterId)
+
+      const error = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(fixture.chapterId, fixture.v1RevisionId)
+      )
+      expect(error.code).toBe('INTERNAL')
+      expect(error.message).toBe('定稿章节缺少摘要')
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(before)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects missing, planned, drafting, and uncanonical chapters without writing', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      const [, second] = fixture.chapters.list()
+      const before = snapshotRollbackDb(fixture, fixture.chapterId)
+
+      const missing = captureAppError(() =>
+        fixture.chapters.rollbackToRevision('missing-chapter', fixture.v1RevisionId)
+      )
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('章节不存在')
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(before)
+
+      const planned = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(second!.id, fixture.v1RevisionId)
+      )
+      expect(planned.code).toBe('INVALID_INPUT')
+      expect(planned.message).toBe('只有已定稿章节可以回滚')
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(before)
+
+      const draft = fixture.chapters.createDraft(
+        second!.id,
+        { content: '草稿正文。', summary: '草稿摘要。' },
+        draftMeta
+      )
+      const draftingBefore = snapshotRollbackDb(fixture, fixture.chapterId)
+      const drafting = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(second!.id, draft.revision!.id)
+      )
+      expect(drafting.code).toBe('INVALID_INPUT')
+      expect(drafting.message).toBe('只有已定稿章节可以回滚')
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(draftingBefore)
+
+      fixture.sqlite
+        .prepare<[string]>(
+          "UPDATE chapters SET status = 'canon', canon_revision_id = NULL WHERE id = ?"
+        )
+        .run(second!.id)
+      const nullCanonBefore = snapshotRollbackDb(fixture, fixture.chapterId)
+      const nullCanon = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(second!.id, draft.revision!.id)
+      )
+      expect(nullCanon.code).toBe('INVALID_INPUT')
+      expect(nullCanon.message).toBe('只有已定稿章节可以回滚')
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(nullCanonBefore)
+
+      // Canon status whose canonRevisionId points at another chapter's revision.
+      fixture.sqlite
+        .prepare<[string, string]>(
+          "UPDATE chapters SET status = 'canon', canon_revision_id = ? WHERE id = ?"
+        )
+        .run(fixture.v1RevisionId, second!.id)
+      const foreignCanonBefore = snapshotRollbackDb(fixture, fixture.chapterId)
+      const foreignCanon = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(second!.id, draft.revision!.id)
+      )
+      expect(foreignCanon.code).toBe('INVALID_INPUT')
+      expect(foreignCanon.message).toBe('只有已定稿章节可以回滚')
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(foreignCanonBefore)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects rollback when a newer draft revision exists', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      const started = fixture.chapters.startRevision(fixture.chapterId)
+      // Real flow leaves the chapter drafting; force the canon status to prove
+      // the pending-draft guard also rejects a header that still says canon.
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapters SET status = 'canon' WHERE id = ?")
+        .run(fixture.chapterId)
+      const before = snapshotRollbackDb(fixture, fixture.chapterId)
+
+      const error = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(fixture.chapterId, fixture.v1RevisionId)
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('章节已有未定稿的草稿')
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(before)
+      expect(started.revision).toMatchObject({ status: 'draft', revisionNo: 3 })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects missing, foreign, current canon, and non-superseded targets without writing', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      const { chapterId, v1RevisionId, v2RevisionId } = fixture
+      const missingBefore = snapshotRollbackDb(fixture, chapterId)
+      const missing = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(chapterId, 'missing-revision')
+      )
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('版本不存在')
+      expect(snapshotRollbackDb(fixture, chapterId)).toEqual(missingBefore)
+
+      const [, second] = fixture.chapters.list()
+      const foreign = fixture.chapters.createDraft(
+        second!.id,
+        { content: '第二章草稿。', summary: '第二章草稿摘要。' },
+        draftMeta
+      )
+      const foreignBefore = snapshotRollbackDb(fixture, chapterId)
+      const foreignError = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(chapterId, foreign.revision!.id)
+      )
+      expect(foreignError.code).toBe('NOT_FOUND')
+      expect(foreignError.message).toBe('版本不存在')
+      expect(snapshotRollbackDb(fixture, chapterId)).toEqual(foreignBefore)
+
+      const canonBefore = snapshotRollbackDb(fixture, chapterId)
+      const current = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(chapterId, v2RevisionId)
+      )
+      expect(current.code).toBe('INVALID_INPUT')
+      expect(current.message).toBe('目标版本已是当前定稿')
+      expect(snapshotRollbackDb(fixture, chapterId)).toEqual(canonBefore)
+
+      // A leftover draft older than the canon revision reaches the status guard.
+      const leftover = createCanonWithLeftoverDraftFixture()
+      try {
+        const leftoverBefore = snapshotRollbackDb(leftover, leftover.chapterId)
+        const draftTarget = captureAppError(() =>
+          leftover.chapters.rollbackToRevision(
+            leftover.chapterId,
+            leftover.leftoverRevisionId
+          )
+        )
+        expect(draftTarget.code).toBe('INVALID_INPUT')
+        expect(draftTarget.message).toBe('只能回滚到历史定稿版本')
+        expect(snapshotRollbackDb(leftover, leftover.chapterId)).toEqual(leftoverBefore)
+      } finally {
+        dispose(leftover)
+      }
+      expect(v1RevisionId).not.toBe(v2RevisionId)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rolls back every change when a later write fails', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      const before = snapshotRollbackDb(fixture, fixture.chapterId)
+      const beforeLedger = fixture.projectLedgerVersion()
+      fixture.sqlite.exec(
+        "CREATE TRIGGER fail_rollback_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'injected rollback failure'); END"
+      )
+
+      expect(() =>
+        fixture.chapters.rollbackToRevision(fixture.chapterId, fixture.v1RevisionId)
+      ).toThrow()
+      expect(snapshotRollbackDb(fixture, fixture.chapterId)).toEqual(before)
+      expect(fixture.projectLedgerVersion()).toBe(beforeLedger)
+      expect(fixture.chapters.get(fixture.chapterId).chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: fixture.v2RevisionId,
+        summaryId: fixture.v2SummaryId
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('blocks a second rollback after a successful rollback', () => {
+    const fixture = createRevisionHistoryFixture()
+    try {
+      const { chapterId, v1RevisionId } = fixture
+      const first = fixture.chapters.rollbackToRevision(chapterId, v1RevisionId)
+      const firstRevisionId = first.revision!.id
+      expect(fixture.chapters.get(chapterId).revision).toMatchObject({
+        id: firstRevisionId,
+        status: 'draft'
+      })
+      const afterFirst = snapshotRollbackDb(fixture, chapterId)
+
+      const second = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(chapterId, v1RevisionId)
+      )
+      expect(second.code).toBe('INVALID_INPUT')
+      // The rollback flipped the chapter to drafting, so the canon-status gate
+      // fires before the pending-draft guard.
+      expect(second.message).toBe('只有已定稿章节可以回滚')
+      expect(snapshotRollbackDb(fixture, chapterId)).toEqual(afterFirst)
+
+      // Even if the chapter header is restored to canon, the rollback-created
+      // draft newer than the canon revision still blocks a second rollback.
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapters SET status = 'canon' WHERE id = ?")
+        .run(chapterId)
+      const canonSnapshot = snapshotRollbackDb(fixture, chapterId)
+      const pending = captureAppError(() =>
+        fixture.chapters.rollbackToRevision(chapterId, v1RevisionId)
+      )
+      expect(pending.code).toBe('INVALID_INPUT')
+      expect(pending.message).toBe('章节已有未定稿的草稿')
+      expect(snapshotRollbackDb(fixture, chapterId)).toEqual(canonSnapshot)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('analyzes and commits the rollback draft against the previous canon', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first] = fixture.chapters.list()
+      const chapterId = first!.id
+      const hero = entityIdByName(fixture.sqlite, '林昼')
+      const v1Content = '第一版：林昼能听见影子。'
+      const v1Summary = '第一版摘要：影子开口。'
+      const v2Content = '第二版：林昼失去能力。'
+      const v2Summary = '第二版摘要：能力消失。'
+
+      const firstDraft = fixture.chapters.createDraft(
+        chapterId,
+        { content: v1Content, summary: v1Summary },
+        draftMeta
+      )
+      const v1RevisionId = firstDraft.revision!.id
+      makeAnalysisReady(fixture.sqlite, chapterId, v1RevisionId, {
+        candidates: [makeFactCandidate(hero, 'has_ability', { value: '听见影子说话' })]
+      })
+      fixture.chapters.commit(chapterId, v1RevisionId)
+      const v1Fact = readFactRows(fixture.sqlite).find((row) => row.status === 'active')!
+
+      const secondDraft = fixture.chapters.beginRevision(
+        chapterId,
+        { content: v2Content, summary: v2Summary },
+        draftMeta
+      )
+      const v2RevisionId = secondDraft.revision!.id
+      makeAnalysisReady(fixture.sqlite, chapterId, v2RevisionId, {
+        candidates: [makeFactCandidate(hero, 'has_ability', { value: '灵视' })]
+      })
+      fixture.chapters.commit(chapterId, v2RevisionId)
+      const v2Fact = readFactRows(fixture.sqlite).find(
+        (row) => row.source_revision_id === v2RevisionId && row.status === 'active'
+      )!
+      expect(v2Fact).toBeDefined()
+      expect(readFactRows(fixture.sqlite).find((row) => row.id === v1Fact.id)).toMatchObject({
+        status: 'superseded'
+      })
+
+      const rollback = fixture.chapters.rollbackToRevision(chapterId, v1RevisionId)
+      const rollbackRevisionId = rollback.revision!.id
+      expect(rollback.revision).toMatchObject({
+        revisionNo: 3,
+        parentRevisionId: v2RevisionId,
+        rootRevisionId: v1RevisionId,
+        content: v1Content,
+        status: 'draft',
+        analysisStatus: 'none'
+      })
+      expect(rollback.summary).toBe(v1Summary)
+
+      makeAnalysisReady(fixture.sqlite, chapterId, rollbackRevisionId, {
+        candidates: [makeFactCandidate(hero, 'has_ability', { value: '听见影子说话' })]
+      })
+      const committed = fixture.chapters.commit(chapterId, rollbackRevisionId)
+      expect(committed.chapter).toMatchObject({
+        status: 'canon',
+        canonRevisionId: rollbackRevisionId
+      })
+      expect(committed.revision).toMatchObject({
+        id: rollbackRevisionId,
+        revisionNo: 3,
+        parentRevisionId: v2RevisionId,
+        rootRevisionId: v1RevisionId,
+        content: v1Content,
+        status: 'canon'
+      })
+      expect(committed.revision!.content).toBe(v1Content)
+      expect(committed.summary).toBe(v1Summary)
+
+      const facts = readFactRows(fixture.sqlite)
+      expect(facts.find((row) => row.id === v1Fact.id)).toMatchObject({ status: 'superseded' })
+      expect(facts.find((row) => row.id === v2Fact.id)).toMatchObject({ status: 'superseded' })
+      const activeFacts = facts.filter(
+        (row) => row.asserted_in_chapter_id === chapterId && row.status === 'active'
+      )
+      expect(activeFacts).toHaveLength(1)
+      expect(activeFacts[0]).toMatchObject({
+        predicate: 'has_ability',
+        value_json: JSON.stringify('听见影子说话'),
+        source_revision_id: rollbackRevisionId
+      })
+
+      const changeSets = readChangeSetRows(fixture.sqlite)
+      expect(changeSets).toHaveLength(2)
+      const rollbackChangeSet = changeSets.find(
+        (row) => row.new_revision_id === rollbackRevisionId
+      )!
+      expect(rollbackChangeSet).toMatchObject({
+        scope: 'chapter',
+        target_id: chapterId,
+        base_revision_id: v2RevisionId,
+        new_revision_id: rollbackRevisionId,
+        status: 'applied',
+        summary: '第1章修订：移除 1 条、变更 0 条、新增 1 条事实，未影响下游章节',
+        applied_at: expect.any(String)
+      })
+      const revisions = readChapterRevisionRows(fixture.sqlite, chapterId)
+      expect(revisions.map((row) => [row.revision_no, row.status])).toEqual([
+        [1, 'superseded'],
+        [2, 'superseded'],
+        [3, 'canon']
+      ])
+      // Superseded history remains intact after the rollback commit.
+      expect(revisions.find((row) => row.id === v1RevisionId)?.content_text).toBe(v1Content)
     } finally {
       dispose(fixture)
     }

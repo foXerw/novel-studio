@@ -5,6 +5,7 @@ import {
   type ChapterCommitInput,
   type ChapterContextPreview,
   type ChapterListItem,
+  type ChapterRevisionView,
   type ChapterUpdateDraftInput,
   type ChapterView
 } from '@novel-studio/core'
@@ -73,6 +74,19 @@ export class ChapterService {
   /** Starts a revision branch from a canon chapter as a new draft. */
   startRevision(chapterId: string): ChapterView {
     return this.chapters.startRevision(chapterId)
+  }
+
+  /** Lists every revision of a chapter, newest first. */
+  listRevisions(chapterId: string): ChapterRevisionView[] {
+    return this.chapters.listRevisions(chapterId)
+  }
+
+  /**
+   * Stages a new draft revision copying a historical canon revision. Canon and
+   * ledger stay untouched until the draft is analyzed and committed normally.
+   */
+  rollbackToRevision(chapterId: string, targetRevisionId: string): ChapterView {
+    return this.chapters.rollbackToRevision(chapterId, targetRevisionId)
   }
 
   previewContext(chapterId: string, instruction?: string): ChapterContextPreview {

@@ -726,6 +726,255 @@ export class ChapterRepository {
   }
 
   /**
+   * Lists every revision of a chapter in version order (newest first),
+   * including drafts, the current canon, and superseded history.
+   */
+  listRevisions(chapterId: string): ChapterRevisionView[] {
+    const chapter = this.db
+      .select({ id: chapters.id })
+      .from(chapters)
+      .where(eq(chapters.id, chapterId))
+      .get()
+    if (chapter === undefined) {
+      throw new AppError('NOT_FOUND', '章节不存在')
+    }
+    return this.db
+      .select()
+      .from(chapterRevisions)
+      .where(eq(chapterRevisions.chapterId, chapterId))
+      .orderBy(desc(chapterRevisions.revisionNo))
+      .all()
+      .map(toRevisionView)
+  }
+
+  /**
+   * Stages a rollback draft for a canon chapter from a superseded canon
+   * revision. In one transaction it copies the target revision's body, format,
+   * and word count into a new draft revision parented to the current canon,
+   * stages a draft summary (the newest historical summary citing the target,
+   * falling back to the active summary), flips the chapter to `drafting` while
+   * keeping `canonRevisionId` and the active summary intact, and records a
+   * `chapter`/`rollback` audit row. Analysis and Canon commit follow the normal
+   * draft rules, so canon and ledger stay untouched until the author commits.
+   */
+  rollbackToRevision(chapterId: string, targetRevisionId: string): ChapterView {
+    const now = nowIso()
+
+    this.db.transaction((tx) => {
+      const chapter = tx
+        .select({
+          id: chapters.id,
+          status: chapters.status,
+          canonRevisionId: chapters.canonRevisionId
+        })
+        .from(chapters)
+        .where(eq(chapters.id, chapterId))
+        .get()
+      if (chapter === undefined) {
+        throw new AppError('NOT_FOUND', '章节不存在')
+      }
+      if (chapter.status !== 'canon' || chapter.canonRevisionId === null) {
+        throw new AppError('INVALID_INPUT', '只有已定稿章节可以回滚')
+      }
+      const canonRevisionId = chapter.canonRevisionId
+
+      const canonRevision = tx
+        .select()
+        .from(chapterRevisions)
+        .where(
+          and(
+            eq(chapterRevisions.id, canonRevisionId),
+            eq(chapterRevisions.chapterId, chapterId)
+          )
+        )
+        .get()
+      if (canonRevision === undefined) {
+        throw new AppError('INVALID_INPUT', '只有已定稿章节可以回滚')
+      }
+
+      // A pending draft belongs to the active branch and must be newer than the
+      // canon revision. Leftover drafts at or below the canon revision number
+      // are historical and must not block a rollback.
+      const pendingDraft = tx
+        .select({ id: chapterRevisions.id })
+        .from(chapterRevisions)
+        .where(
+          and(
+            eq(chapterRevisions.chapterId, chapterId),
+            eq(chapterRevisions.status, 'draft'),
+            gt(chapterRevisions.revisionNo, canonRevision.revisionNo)
+          )
+        )
+        .limit(1)
+        .get()
+      if (pendingDraft !== undefined) {
+        throw new AppError('INVALID_INPUT', '章节已有未定稿的草稿')
+      }
+
+      const target = tx
+        .select()
+        .from(chapterRevisions)
+        .where(
+          and(
+            eq(chapterRevisions.id, targetRevisionId),
+            eq(chapterRevisions.chapterId, chapterId)
+          )
+        )
+        .get()
+      if (target === undefined) {
+        throw new AppError('NOT_FOUND', '版本不存在')
+      }
+      if (target.id === canonRevisionId) {
+        throw new AppError('INVALID_INPUT', '目标版本已是当前定稿')
+      }
+      if (target.status !== 'superseded') {
+        throw new AppError('INVALID_INPUT', '只能回滚到历史定稿版本')
+      }
+
+      // Historical summaries are preferred: the newest version citing the
+      // target revision carries its narrative context. Fall back to the active
+      // canon summary when no historical summary references the target.
+      const chapterSummaries = tx
+        .select({
+          content: summaries.content,
+          version: summaries.version,
+          sourceRevisionIdsJson: summaries.sourceRevisionIdsJson
+        })
+        .from(summaries)
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1)
+          )
+        )
+        .orderBy(desc(summaries.version), desc(summaries.createdAt), desc(summaries.id))
+        .all()
+      const historicalSummary = chapterSummaries.find(
+        (summary) => summary.sourceRevisionIdsJson?.includes(targetRevisionId) === true
+      )
+      const summaryContent =
+        historicalSummary?.content ??
+        tx
+          .select({ content: summaries.content })
+          .from(summaries)
+          .where(
+            and(
+              eq(summaries.scope, 'chapter'),
+              eq(summaries.targetId, chapterId),
+              eq(summaries.level, 1),
+              eq(summaries.status, 'active')
+            )
+          )
+          .orderBy(desc(summaries.createdAt), desc(summaries.id))
+          .limit(1)
+          .get()?.content
+      if (summaryContent === undefined) {
+        throw new AppError('INTERNAL', '定稿章节缺少摘要')
+      }
+
+      const latest = tx
+        .select({ revisionNo: chapterRevisions.revisionNo })
+        .from(chapterRevisions)
+        .where(eq(chapterRevisions.chapterId, chapterId))
+        .orderBy(desc(chapterRevisions.revisionNo))
+        .limit(1)
+        .get()
+      const newRevisionId = newId()
+      const newSummaryId = newId()
+      const summaryVersion =
+        chapterSummaries.reduce((max, summary) => Math.max(max, summary.version), 0) + 1
+
+      tx.insert(chapterRevisions)
+        .values({
+          id: newRevisionId,
+          chapterId,
+          revisionNo: latest === undefined ? 1 : latest.revisionNo + 1,
+          parentRevisionId: canonRevisionId,
+          rootRevisionId: canonRevision.rootRevisionId ?? canonRevision.id,
+          contentText: target.contentText,
+          contentJson: null,
+          format: target.format,
+          source: 'human',
+          model: null,
+          promptVersionId: null,
+          contextJson: null,
+          status: 'draft',
+          wordCount: target.wordCount,
+          diffSummary: `回滚自第 ${target.revisionNo} 版`,
+          analysisStatus: 'none',
+          analysisError: null,
+          createdAt: now,
+          approvedAt: null
+        })
+        .run()
+
+      tx.update(summaries)
+        .set({ status: 'superseded', updatedAt: now })
+        .where(
+          and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.targetId, chapterId),
+            eq(summaries.level, 1),
+            eq(summaries.status, 'draft')
+          )
+        )
+        .run()
+
+      tx.insert(summaries)
+        .values({
+          id: newSummaryId,
+          scope: 'chapter',
+          targetId: chapterId,
+          level: 1,
+          content: summaryContent,
+          sourceRevisionIdsJson: [newRevisionId],
+          version: summaryVersion,
+          status: 'draft',
+          model: null,
+          createdAt: now,
+          updatedAt: now
+        })
+        .run()
+
+      tx.update(chapters)
+        .set({
+          status: 'drafting',
+          wordCount: target.wordCount,
+          summaryId: newSummaryId,
+          updatedAt: now
+        })
+        .where(eq(chapters.id, chapterId))
+        .run()
+
+      tx.insert(auditLog)
+        .values({
+          id: newId(),
+          entityType: 'chapter',
+          entityId: chapterId,
+          action: 'rollback',
+          beforeJson: JSON.stringify({
+            canonRevisionId,
+            canonRevisionNo: canonRevision.revisionNo
+          }),
+          afterJson: JSON.stringify({
+            revisionId: newRevisionId,
+            fromRevisionId: targetRevisionId,
+            fromRevisionNo: target.revisionNo
+          }),
+          actor: 'user',
+          model: null,
+          promptVersionId: null,
+          reason: `回滚到第 ${target.revisionNo} 版`,
+          createdAt: now
+        })
+        .run()
+    })
+
+    return this.get(chapterId)
+  }
+
+  /**
    * Autosaves a draft revision's Markdown body and refreshes the chapter word
    * count. Saving invalidates analysis (`stale`, error cleared) because the
    * extracted quotes and L0 findings no longer describe the text. Canon chapters
