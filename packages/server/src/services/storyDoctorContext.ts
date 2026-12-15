@@ -83,6 +83,8 @@ const OMITTED_ENTITIES_TEMPLATE = (omittedEntities: number): string =>
   `（已省略 ${omittedEntities} 个实体）`
 const OMITTED_CHAPTERS_TEMPLATE = (omittedChapters: number): string =>
   `（已省略 ${omittedChapters} 个章节）`
+const OMITTED_SUMMARIES_TEMPLATE = (omittedSummaries: number): string =>
+  `（已省略 ${omittedSummaries} 个章节摘要）`
 const OMITTED_FACTS_TEMPLATE = (omittedFacts: number): string =>
   `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`
 
@@ -126,9 +128,13 @@ function formatChapterCoreLine(chapter: StoryDoctorChapterInfo): string {
   return `- 第 ${chapter.order} 章《${chapter.title}》（id：${chapter.id}）`
 }
 
+function chapterSummary(chapter: StoryDoctorChapterInfo): string {
+  return chapter.summary?.trim() ?? ''
+}
+
 function formatChapterLine(chapter: StoryDoctorChapterInfo): string {
   const base = formatChapterCoreLine(chapter)
-  const summary = chapter.summary?.trim() ?? ''
+  const summary = chapterSummary(chapter)
   return summary === '' ? base : `${base}：${summary}`
 }
 
@@ -370,11 +376,13 @@ function renderSectionsText(sections: readonly StoryDoctorContextSection[]): str
 /**
  * Builds the Story Doctor context: trimmed author message, entity roster,
  * canon chapters in narrative order, and budgeted active ledger facts. Only
- * facts asserted in one of the supplied canon chapters are rendered. The
- * entire rendered text (headings and omission markers included) is guaranteed
- * to stay within the token budget: chapter core lines and message-relevant
- * entities/facts are kept first, optional chapter summaries are added greedily
- * with leftover budget, and omitted items are counted in explicit markers.
+ * facts asserted in one of the supplied canon chapters are rendered, and under
+ * budget trimming facts whose asserting chapter was omitted from the rendered
+ * chapter list are excluded and counted as omitted. The entire rendered text
+ * (headings and omission markers included) is guaranteed to stay within the
+ * token budget: chapter core lines and message-relevant entities/facts are kept
+ * first, optional chapter summaries are added greedily with leftover budget,
+ * and omitted entities/chapters/summaries/facts are counted in explicit markers.
  */
 export function buildStoryDoctorContext(
   input: StoryDoctorContextInput
@@ -438,7 +446,18 @@ export function buildStoryDoctorContext(
 
   // Budgeted path: every section, heading, and omission marker counts toward
   // the char budget. Chapter core lines come first, then entities, then facts;
-  // chapter summaries are added greedily from whatever budget remains.
+  // chapter summaries are added greedily from whatever budget remains. When
+  // summaries may be omitted, reserve room for the summary omission marker.
+  const totalSummaryCount = chapters.reduce(
+    (count, chapter) => (chapterSummary(chapter) === '' ? count : count + 1),
+    0
+  )
+  const summaryMarkerReserve =
+    totalSummaryCount > 0
+      ? 1 + OMITTED_SUMMARIES_TEMPLATE(totalSummaryCount).length
+      : 0
+  const contentBudget = CONTEXT_CHAR_BUDGET - summaryMarkerReserve
+
   const trimmedAuthorSection: StoryDoctorContextSection = {
     ...authorSection,
     content: fitAuthorMessage(message)
@@ -452,7 +471,7 @@ export function buildStoryDoctorContext(
   let chapterContent: string | null = null
   if (chapters.length > 0) {
     const available =
-      CONTEXT_CHAR_BUDGET - usedChars - 2 - headingLength(CHAPTERS_LABEL)
+      contentBudget - usedChars - 2 - headingLength(CHAPTERS_LABEL)
     const fitted = fitLinesWithMarker(
       chapters.map(formatChapterCoreLine),
       available,
@@ -470,7 +489,7 @@ export function buildStoryDoctorContext(
   let entityContent: string | null = null
   if (input.entities.length > 0) {
     const available =
-      CONTEXT_CHAR_BUDGET - usedChars - 2 - headingLength(ENTITIES_LABEL)
+      contentBudget - usedChars - 2 - headingLength(ENTITIES_LABEL)
     const inputLines = input.entities.map(formatEntityLine)
     let fitted: FittedLines | null
     if (joinedLinesLength(inputLines) <= available) {
@@ -501,15 +520,22 @@ export function buildStoryDoctorContext(
     sections.push(chapterSection)
   }
 
+  const renderedChapterIds = new Set(keptChapters.map((chapter) => chapter.id))
   let includedFactIds: string[] = []
   let omittedFacts = 0
   if (totalFacts > 0) {
     const entityNamesById = new Map(
       input.entities.map((entity) => [entity.id, entity.name])
     )
-    const ranked = rankFacts(facts, message, entityNamesById)
-    const available =
-      CONTEXT_CHAR_BUDGET - usedChars - 2 - headingLength(FACTS_LABEL)
+    // Facts whose asserting chapter was trimmed from the rendered chapter list
+    // cannot be targeted; exclude them from selection but count them as omitted.
+    const renderableFacts = facts.filter(
+      (fact) =>
+        fact.assertedInChapterId !== null &&
+        renderedChapterIds.has(fact.assertedInChapterId)
+    )
+    const ranked = rankFacts(renderableFacts, message, entityNamesById)
+    const available = contentBudget - usedChars - 2 - headingLength(FACTS_LABEL)
     const selected: StoryDoctorFactRow[] = []
     let selectedLinesLength = 0
 
@@ -534,7 +560,7 @@ export function buildStoryDoctorContext(
       const omitted = totalFacts - renderedFacts.length
       const content = buildFactsContent(renderedFacts, omitted)
       const sectionLength = 2 + headingLength(FACTS_LABEL) + content.length
-      if (usedChars + sectionLength <= CONTEXT_CHAR_BUDGET) {
+      if (usedChars + sectionLength <= contentBudget) {
         sections.push({ id: 'facts', label: FACTS_LABEL, content })
         usedChars += sectionLength
         includedFactIds = renderedFacts.map((fact) => fact.id)
@@ -549,18 +575,27 @@ export function buildStoryDoctorContext(
 
   if (chapterSection !== null) {
     let addedChars = 0
+    let addedSummaries = 0
     for (let index = 0; index < keptChapters.length; index += 1) {
-      const summary = keptChapters[index]!.summary?.trim() ?? ''
+      const summary = chapterSummary(keptChapters[index]!)
       if (summary === '') continue
       const delta = 1 + summary.length
-      if (usedChars + addedChars + delta <= CONTEXT_CHAR_BUDGET) {
+      if (usedChars + addedChars + delta <= contentBudget) {
         chapterCoreLines[index] = `${chapterCoreLines[index]}：${summary}`
         addedChars += delta
+        addedSummaries += 1
       }
     }
-    if (addedChars > 0) {
-      chapterSection.content = buildLinesContent(chapterCoreLines, chapterMarker)
-      usedChars += addedChars
+    const omittedSummaries = totalSummaryCount - addedSummaries
+    const summaryMarker =
+      omittedSummaries > 0 ? OMITTED_SUMMARIES_TEMPLATE(omittedSummaries) : null
+    const summaryMarkerDelta = summaryMarker === null ? 0 : 1 + summaryMarker.length
+    if (addedChars > 0 || summaryMarker !== null) {
+      const chapterLines = [...chapterCoreLines]
+      if (chapterMarker !== null) chapterLines.push(chapterMarker)
+      if (summaryMarker !== null) chapterLines.push(summaryMarker)
+      chapterSection.content = chapterLines.join('\n')
+      usedChars += addedChars + summaryMarkerDelta
     }
   }
 

@@ -187,12 +187,12 @@ export class StoryDoctorService {
       targetedFactIds.add(request.factId)
     }
 
-    for (const request of requests) {
-      try {
-        this.facts.previewCorrection(request)
-      } catch {
-        throw new AppError('AI_INVALID_OUTPUT', INVALID_PROPOSAL_MESSAGE)
-      }
+    // Validate the batch sequentially against a rolled-back simulation so
+    // preview validation matches the sequential apply path.
+    try {
+      this.facts.previewCorrections(requests)
+    } catch {
+      throw new AppError('AI_INVALID_OUTPUT', INVALID_PROPOSAL_MESSAGE)
     }
 
     const runId = this.doctor.createRun({
@@ -222,11 +222,12 @@ export class StoryDoctorService {
   }
 
   /**
-   * Loads one run detail. Proposed runs carry concatenated live impact preview
-   * items in proposal order; persisted batches cannot target the same fact
-   * twice with suppress/replace, so this matches sequential apply. A proposal
-   * whose preview now fails because the ledger drifted is skipped so the view
-   * stays usable. Non-proposed runs have no pending impacts.
+   * Loads one run detail. Proposed runs carry live impact preview items from
+   * one sequential, rolled-back batch simulation in proposal order, matching
+   * `applyRun`'s ledger mutations and dependency rebuilds. If the sequential
+   * preview fails (ledger drift, legacy conflicting rows, or invalid stored
+   * payloads), the view returns no impacts rather than a misleading partial
+   * preview. Non-proposed runs have no pending impacts.
    */
   getRun(runId: string): StoryDoctorRunDetailView {
     const run = this.doctor.getRun(runId)
@@ -237,15 +238,14 @@ export class StoryDoctorService {
       return run
     }
 
-    const impacts: ImpactPreviewItem[] = []
-    for (const proposal of run.proposals) {
-      try {
-        const preview = this.facts.previewCorrection(requestFromProposal(proposal))
-        impacts.push(...preview.items)
-      } catch {
-        // The ledger may have drifted since the proposal was generated; skip
-        // this proposal's stale preview rather than failing the whole view.
-      }
+    let impacts: ImpactPreviewItem[] = []
+    try {
+      const previews = this.facts.previewCorrections(
+        run.proposals.map((proposal) => requestFromProposal(proposal))
+      )
+      impacts = previews.flatMap((preview) => preview.items)
+    } catch {
+      impacts = []
     }
     return { ...run, impacts }
   }

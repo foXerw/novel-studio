@@ -2298,6 +2298,195 @@ describe('FactOverrideRepository.previewCorrection', () => {
   })
 })
 
+describe('FactOverrideRepository.previewCorrections', () => {
+  it('matches sequential apply change sets and impact items for both orders and writes nothing', () => {
+    const orders: Array<{
+      label: string
+      inputs: (fixture: Fixture) => FactCorrectionRequest[]
+      expectedTargets: (fixture: Fixture) => string[]
+      expectedSeverities: string[]
+      expectedItemCounts: number[]
+    }> = [
+      {
+        label: 'suppress downstream use fact then replace upstream ability fact',
+        inputs: (fixture) => [
+          {
+            chapterId: fixture.otherChapterId,
+            action: 'suppress',
+            factId: 'fact-use',
+            reason: '移除使用灵视'
+          },
+          {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-ability',
+            patch: { value: '新灵视' },
+            reason: '替换灵视'
+          }
+        ],
+        expectedTargets: (fixture) => [fixture.otherChapterId, fixture.chapterId],
+        expectedSeverities: ['high', 'high'],
+        expectedItemCounts: [1, 1]
+      },
+      {
+        label: 'replace upstream ability fact then suppress downstream use fact',
+        inputs: (fixture) => [
+          {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-ability',
+            patch: { value: '新灵视' },
+            reason: '替换灵视'
+          },
+          {
+            chapterId: fixture.otherChapterId,
+            action: 'suppress',
+            factId: 'fact-use',
+            reason: '移除使用灵视'
+          }
+        ],
+        expectedTargets: (fixture) => [
+          fixture.chapterId,
+          fixture.otherChapterId,
+          fixture.otherChapterId
+        ],
+        expectedSeverities: ['high', 'blocker', 'high'],
+        expectedItemCounts: [2, 1]
+      }
+    ]
+
+    for (const order of orders) {
+      const fixture = createFixture()
+      try {
+        seedAbilityDependency(fixture)
+        const inputs = order.inputs(fixture)
+        const before = snapshotLedgerState(fixture.sqlite)
+
+        const previews = fixture.repo.previewCorrections(inputs)
+
+        expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+        expect(previews).toHaveLength(inputs.length)
+        expect(previews.map((preview) => preview.items.length)).toEqual(
+          order.expectedItemCounts
+        )
+        const flattened = previews.flatMap((preview) => preview.items)
+        expect(flattened.map((item) => item.targetChapterId)).toEqual(
+          order.expectedTargets(fixture)
+        )
+        expect(flattened.map((item) => item.severity)).toEqual(
+          order.expectedSeverities
+        )
+        if (order.expectedSeverities.includes('blocker')) {
+          expect(
+            flattened.some((item) => item.reason.includes('仍依赖它'))
+          ).toBe(true)
+        } else {
+          expect(
+            flattened.every((item) =>
+              item.reason.includes('正文与作者修正不一致')
+            )
+          ).toBe(true)
+          expect(flattened.some((item) => item.severity === 'blocker')).toBe(false)
+        }
+
+        const results = fixture.repo.applyCorrections(inputs)
+        expect(results).toHaveLength(inputs.length)
+        const changeSets = readChangeSets(fixture.sqlite)
+        expect(changeSets).toHaveLength(inputs.length)
+        results.forEach((result, index) => {
+          const changeSet = changeSets.find((row) => row.id === result.changeSetId)
+          expect(changeSet).toBeDefined()
+          expect(changeSet!.summary).toBe(previews[index]!.summary)
+          expect(mapPersistedPreviewItems(fixture.sqlite, result.changeSetId)).toEqual(
+            previews[index]!.items
+          )
+        })
+      } finally {
+        dispose(fixture)
+      }
+    }
+  })
+
+  it('previews assert steps in a batch without leaking generated ids and rolls back', () => {
+    const fixture = createFixture()
+    try {
+      seedAbilityDependency(fixture)
+      const inputs: FactCorrectionRequest[] = [
+        {
+          chapterId: fixture.chapterId,
+          action: 'suppress',
+          factId: 'fact-ability',
+          reason: '删除能力'
+        },
+        {
+          chapterId: fixture.chapterId,
+          action: 'assert',
+          assertion: {
+            subjectId: fixture.heroId,
+            predicate: 'has_ability',
+            value: '预知'
+          },
+          reason: '补充预知'
+        }
+      ]
+      const before = snapshotLedgerState(fixture.sqlite)
+
+      const previews = fixture.repo.previewCorrections(inputs)
+
+      expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+      expect(previews).toHaveLength(2)
+      expect(previews[0]!.summary).toBe('事实修正：抑制事实「林昼 拥有能力：灵视」')
+      expect(previews[1]).toEqual({
+        summary: '事实修正：补充事实「林昼 拥有能力：预知」',
+        items: []
+      })
+      expect(JSON.stringify(previews)).not.toContain('preview-fact:')
+
+      const results = fixture.repo.applyCorrections(inputs)
+      const changeSets = readChangeSets(fixture.sqlite)
+      results.forEach((result, index) => {
+        const changeSet = changeSets.find((row) => row.id === result.changeSetId)
+        expect(changeSet).toBeDefined()
+        expect(changeSet!.summary).toBe(previews[index]!.summary)
+        expect(mapPersistedPreviewItems(fixture.sqlite, result.changeSetId)).toEqual(
+          previews[index]!.items
+        )
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('propagates later-step validation errors and writes nothing', () => {
+    const fixture = createFixture()
+    try {
+      seedAbilityDependency(fixture)
+      const before = snapshotLedgerState(fixture.sqlite)
+      const error = captureError(() =>
+        fixture.repo.previewCorrections([
+          {
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            factId: 'fact-ability',
+            reason: '第一次删除'
+          },
+          {
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            factId: 'fact-ability',
+            reason: '第二次删除'
+          }
+        ])
+      )
+      expect(error.code).toBe('NOT_FOUND')
+      expect(error.message).toBe('事实不存在')
+      expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
 describe('FactOverrideRepository.applyCorrections', () => {
   it('rolls back the whole batch when a later correction is invalid', () => {
     const fixture = createFixture()

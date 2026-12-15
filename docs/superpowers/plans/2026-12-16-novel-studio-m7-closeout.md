@@ -9,15 +9,16 @@
 | 命令                | 结果                                                                                                              |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `npm run typecheck` | 4 个 workspace（core / server / ui / desktop）全部 0 错误（退出码 0）                                            |
-| `npm test`          | 76 个测试文件、1335 个测试全部通过（core 5 files / 139 tests；server 55 / 869；ui 16 / 327；desktop 无测试）      |
+| `npm test`          | 76 个测试文件、1354 个测试全部通过（core 5 files / 139 tests；server 55 / 888；ui 16 / 327；desktop 无测试）      |
 | `npm run lint`      | 0 错误（退出码 0）                                                                                                |
 | `npm run build`     | electron-vite 构建 main / preload / renderer 成功（退出码 0）                                                    |
 
 最终测试数比 Task 10 之前（75 files / 1333 tests：core 139 / server 867 / ui 327）多 1 个文件、
-2 个测试：新增的 `packages/server/src/integration/m7Flow.test.ts`（1 file / 2 tests）。相比计划
-基线（70 files / 1191 tests），M7 全里程碑共新增 6 个测试文件 / 144 个测试（core 139、server 869
-含 M7 仓储/上下文/服务/任务/IPC 与 m7Flow，UI 327 含 StoryDoctorPage 18、ChapterPage 54、
-StudioPage 31、App 11）。本任务未修改任何生产代码。
+21 个测试：新增的 `packages/server/src/integration/m7Flow.test.ts`（1 file / 2 tests），以及后续
+两轮修复波次在现有 Story Doctor / fact override 测试文件内新增的 19 个回归测试。相比计划基线
+（70 files / 1191 tests），M7 全里程碑共新增 6 个测试文件 / 163 个测试（core 139、server 888 含
+M7 仓储/上下文/服务/任务/IPC 与 m7Flow，UI 327 含 StoryDoctorPage 18、ChapterPage 54、
+StudioPage 31、App 11）。Task 10 本身未修改生产代码；后续修复波次见 `final-fix-report.md`。
 
 ## 集成测试
 
@@ -183,9 +184,9 @@ GREEN（1 file / 2 tests passed，约 0.3–0.5s）；集成未暴露生产缺�
 
 Task 10 未执行 Electron 手动冒烟：当前环境没有真实 provider/key，无法完成真实的生成、抽取、
 故事医生提案与回滚按钮点击链路，且按计划不启动 Electron。M7 行为由自动化测试与构建覆盖：
-`npm test` 共 76 files / 1348 tests（core 5/139；server 55/882，含新增 `m7Flow.test.ts` 2 个端到端
-场景、`storyDoctorRepository` 21、`storyDoctorService` 14、`storyDoctorJobService` 8、
-`storyDoctorContext` 18、`factOverrideRepository` 25、`chapterRepository` 84、`handlers` 70；
+`npm test` 共 76 files / 1354 tests（core 5/139；server 55/888，含新增 `m7Flow.test.ts` 2 个端到端
+场景、`storyDoctorRepository` 28、`storyDoctorService` 16、`storyDoctorJobService` 8、
+`storyDoctorContext` 19、`factOverrideRepository` 28、`chapterRepository` 84、`handlers` 70；
 ui 16/327，含 `StoryDoctorPage.test.tsx` 18、`ChapterPage.test.tsx` 54、`StudioPage.test.tsx` 31、
 `App.test.tsx` 11），`npm run typecheck`、`npm run lint` 与 `npm run build`（main / preload /
 renderer）均通过。

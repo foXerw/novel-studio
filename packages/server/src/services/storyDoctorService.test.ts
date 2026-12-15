@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import {
   AppError,
   type FactPredicate,
+  type ImpactPreviewItem,
   type NarrativeMode,
   type StoryDoctorAiCorrection,
   type StoryDoctorAiResult,
@@ -512,6 +513,54 @@ function factStatus(sqlite: SqliteDatabase, factId: string): string | undefined 
     ?.status
 }
 
+function persistedImpactPreviewItems(sqlite: SqliteDatabase): ImpactPreviewItem[] {
+  const chapterRows = queryRows<{ id: string; order: number; title: string }>(
+    sqlite,
+    'SELECT id, "order" AS "order", title FROM chapters'
+  )
+  const chapterById = new Map(chapterRows.map((row) => [row.id, row]))
+  const itemRows = queryRows<{
+    id: string
+    target_id: string
+    severity: string
+    reason: string
+    suggested_fix: string | null
+  }>(
+    sqlite,
+    'SELECT id, target_id, severity, reason, suggested_fix FROM impact_items ORDER BY rowid'
+  )
+  return itemRows.map((item) => {
+    const chapter = chapterById.get(item.target_id)
+    if (chapter === undefined) {
+      throw new Error(`Missing chapter for impact item ${item.id}`)
+    }
+    const evidenceRows = queryRows<{
+      evidence_type: string
+      evidence_id: string | null
+      quote: string | null
+    }>(
+      sqlite,
+      `SELECT evidence_type, evidence_id, quote
+         FROM impact_evidence WHERE impact_item_id = ? ORDER BY rowid`,
+      item.id
+    )
+    return {
+      targetChapterId: chapter.id,
+      targetChapterTitle: chapter.title,
+      targetChapterOrder: chapter.order,
+      severity: item.severity as ImpactPreviewItem['severity'],
+      reason: item.reason,
+      suggestedFix: item.suggested_fix ?? '',
+      evidence: evidenceRows.map((row) => ({
+        evidenceType:
+          row.evidence_type as ImpactPreviewItem['evidence'][number]['evidenceType'],
+        evidenceId: row.evidence_id,
+        quote: row.quote
+      }))
+    }
+  })
+}
+
 describe('StoryDoctorService.propose', () => {
   it('persists the run and proposals, sends the trimmed context, and leaves canon/ledger untouched', async () => {
     const fixture = createFixture()
@@ -958,7 +1007,7 @@ describe('StoryDoctorService reads', () => {
     expectAppError(missingDetail, 'NOT_FOUND', '提案不存在')
   })
 
-  it('skips a proposal whose preview fails after the ledger state drifts', async () => {
+  it('returns no impacts when the sequential preview fails after a later proposal drifts', async () => {
     const fixture = createFixture()
     const provider = new FakeAiProvider()
     provider.enqueue({
@@ -972,17 +1021,138 @@ describe('StoryDoctorService reads', () => {
     })
     expect(detail.impacts).toHaveLength(3)
 
-    // Drift: the target fact is no longer active, so the suppress preview fails.
-    run(fixture.sqlite, "UPDATE facts SET status = 'retconned' WHERE id = ?", 'fact-ability')
+    // Drift: the second proposal's target is no longer active, so the
+    // sequential preview fails after the first step succeeded in-transaction.
+    run(fixture.sqlite, "UPDATE facts SET status = 'retconned' WHERE id = ?", 'fact-status')
+    const ledgerBefore = snapshotLedger(fixture.sqlite)
 
     const view = fixture.service.getRun(detail.id)
     expect(view.status).toBe('proposed')
-    expect(view.impacts).toHaveLength(1)
-    expect(view.impacts[0]).toMatchObject({
-      targetChapterId: CHAPTER_1,
-      severity: 'high',
-      reason: '正文与作者修正不一致：正文仍支持「林昼 身份/状态：警觉」，账本已按修正更新。'
+    expect(view.impacts).toEqual([])
+    expect(snapshotLedger(fixture.sqlite)).toEqual(ledgerBefore)
+  })
+
+  it('matches sequential apply impacts for order-sensitive batches and persists the same items', async () => {
+    const cases: Array<{
+      corrections: StoryDoctorAiCorrection[]
+      expectedLength: number
+      expectBlocker: boolean
+    }> = [
+      {
+        corrections: [
+          makeSuppress({
+            chapterId: CHAPTER_2,
+            factId: 'fact-use',
+            reason: '移除使用灵视'
+          }),
+          makeReplace({
+            chapterId: CHAPTER_1,
+            factId: 'fact-ability',
+            patch: { value: '新灵视' },
+            reason: '替换灵视'
+          })
+        ],
+        expectedLength: 2,
+        expectBlocker: false
+      },
+      {
+        corrections: [
+          makeReplace({
+            chapterId: CHAPTER_1,
+            factId: 'fact-ability',
+            patch: { value: '新灵视' },
+            reason: '替换灵视'
+          }),
+          makeSuppress({
+            chapterId: CHAPTER_2,
+            factId: 'fact-use',
+            reason: '移除使用灵视'
+          })
+        ],
+        expectedLength: 3,
+        expectBlocker: true
+      }
+    ]
+
+    for (const [index, testCase] of cases.entries()) {
+      const fixture = createFixture()
+      const provider = new FakeAiProvider()
+      provider.enqueue({
+        interpretation: `批次 ${index + 1}`,
+        corrections: testCase.corrections
+      })
+      const detail = await fixture.service.propose({
+        message: '修正灵视设定',
+        provider,
+        model: 'test-model'
+      })
+
+      expect(detail.impacts).toHaveLength(testCase.expectedLength)
+      if (testCase.expectBlocker) {
+        const blockers = detail.impacts.filter((item) => item.severity === 'blocker')
+        expect(blockers).toHaveLength(1)
+        expect(blockers[0]).toMatchObject({
+          targetChapterId: CHAPTER_2,
+          severity: 'blocker'
+        })
+      } else {
+        expect(detail.impacts.some((item) => item.severity === 'blocker')).toBe(false)
+        expect(detail.impacts.some((item) => item.reason.includes('仍依赖它'))).toBe(false)
+        expect(
+          detail.impacts.every((item) =>
+            item.reason.includes('正文与作者修正不一致')
+          )
+        ).toBe(true)
+      }
+
+      fixture.service.applyRun(detail.id)
+      expect(persistedImpactPreviewItems(fixture.sqlite)).toEqual(detail.impacts)
+    }
+  })
+
+  it('returns no preview and rejects apply for a legacy conflicting stored run', () => {
+    const fixture = createFixture()
+    const runId = fixture.doctor.createRun({
+      message: '冲突旧数据',
+      interpretation: '移除并替换灵视',
+      model: 'test-model',
+      promptVersionId: STORY_DOCTOR_PROMPT_VERSION_ID,
+      inputTokens: 10,
+      outputTokens: 5,
+      proposals: [
+        {
+          chapterId: CHAPTER_1,
+          action: 'suppress',
+          factId: 'fact-ability',
+          patch: null,
+          assertion: null,
+          reason: '移除灵视',
+          explanation: '旧数据',
+          confidence: 0.9
+        },
+        {
+          chapterId: CHAPTER_1,
+          action: 'replace',
+          factId: 'fact-ability',
+          patch: { value: '新灵视' },
+          assertion: null,
+          reason: '替换灵视',
+          explanation: '旧数据',
+          confidence: 0.9
+        }
+      ]
     })
+    const before = snapshotLedger(fixture.sqlite)
+
+    const view = fixture.service.getRun(runId)
+    expect(view.status).toBe('proposed')
+    expect(view.impacts).toEqual([])
+    expect(snapshotLedger(fixture.sqlite)).toEqual(before)
+
+    const error = captureError(() => fixture.service.applyRun(runId))
+    expectAppError(error, 'INVALID_INPUT', '修正提案存在冲突，无法应用')
+    expect(snapshotLedger(fixture.sqlite)).toEqual(before)
+    expect(readRuns(fixture.sqlite)[0]?.status).toBe('proposed')
   })
 
   it('lists run summaries newest first', async () => {

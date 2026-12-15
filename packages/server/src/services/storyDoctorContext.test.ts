@@ -652,6 +652,7 @@ describe('buildStoryDoctorContext', () => {
     )
     expect(result.text).toContain('## 作者的话\n检查章节')
     expect(result.text).toMatch(/（已省略 \d+ 个章节）/)
+    expect(result.text).toContain('（已省略 1200 个章节摘要）')
     expect(result.sections.map((section) => section.id)).toEqual([
       'author-message',
       'chapters'
@@ -659,6 +660,60 @@ describe('buildStoryDoctorContext', () => {
     expect(result.includedFactIds).toEqual([])
     expect(result.omittedFacts).toBe(0)
     expect(buildStoryDoctorContext(input)).toEqual(result)
+  })
+
+  it('excludes facts whose asserting chapter was trimmed from the chapter list', () => {
+    const chapters = Array.from({ length: 100 }, (_, index) => {
+      const order = index + 1
+      return makeChapter({
+        id: `chapter-${String(order).padStart(3, '0')}`,
+        order,
+        title: order === 1 ? '短章' : `标题${order}${'长'.repeat(300)}`,
+        summary: null
+      })
+    })
+    const firstChapter = chapters[0]!
+    const lastChapter = chapters[chapters.length - 1]!
+    const result = buildStoryDoctorContext({
+      message: '修正设定',
+      entities: [],
+      chapters,
+      facts: [
+        makeFact({
+          id: 'fact-kept',
+          subjectName: '林昼',
+          value: '保留事实',
+          assertedInChapterId: firstChapter.id,
+          assertedChapterOrder: firstChapter.order,
+          assertedChapterTitle: firstChapter.title,
+          sourceQuote: null
+        }),
+        makeFact({
+          id: 'fact-trimmed',
+          subjectName: '林昼',
+          value: '被裁剪章节事实',
+          assertedInChapterId: lastChapter.id,
+          assertedChapterOrder: lastChapter.order,
+          assertedChapterTitle: lastChapter.title,
+          sourceQuote: null
+        })
+      ]
+    })
+
+    expect(estimateTokens(result.text)).toBeLessThanOrEqual(
+      STORY_DOCTOR_CONTEXT_BUDGET_TOKENS
+    )
+    expect(result.text).toMatch(/（已省略 \d+ 个章节）/)
+    expect(result.text).not.toContain('[fact-trimmed]')
+    expect(result.includedFactIds).not.toContain('fact-trimmed')
+    expect(result.includedFactIds).toContain('fact-kept')
+    expect(result.omittedFacts).toBe(1)
+    expect(result.includedFactIds.length + result.omittedFacts).toBe(2)
+    const chaptersSection = result.sections.find(
+      (section) => section.id === 'chapters'
+    )
+    expect(chaptersSection?.content).toContain(`id：${firstChapter.id}）`)
+    expect(chaptersSection?.content).not.toContain(`id：${lastChapter.id}）`)
   })
 
   it('keeps base sections within budget when they are just under or over the limit', () => {
@@ -696,6 +751,7 @@ describe('buildStoryDoctorContext', () => {
     })
     expect(over.text).toContain('## 作者的话\n检查设定')
     expect(over.text).toContain(chapterPrefix)
+    expect(over.text).toContain('（已省略 1 个章节摘要）')
     expect(over.text).not.toContain(overSummary)
     expect(estimateTokens(over.text)).toBeLessThanOrEqual(
       STORY_DOCTOR_CONTEXT_BUDGET_TOKENS
@@ -871,5 +927,6 @@ describe('buildStoryDoctorContext', () => {
     }
     expect(result.text).toContain('第1章摘要')
     expect(result.text).not.toContain('第12章摘要')
+    expect(result.text).toContain('（已省略 2 个章节摘要）')
   })
 })

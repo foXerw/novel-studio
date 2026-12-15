@@ -1560,13 +1560,18 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     1. 作者的话始终保留；章节核心行优先，若核心行无法全部放入则保留前缀、从末尾截断并追加
        `（已省略 K 个章节）`；实体不足时按名称/别名出现在作者消息中的优先、其余按输入顺序保留，
        追加 `（已省略 K 个实体）`（仅当标记本身可放入预算，否则省去该段）；章节摘要为可选内容，
-       最后按章序贪心加入，仅在总预算仍允许时保留。
-    2. 事实仍按原相关性排序选择：作者消息包含该事实的非空主体名/对象名/值/`sourceQuote` 或任一
-       实体名视为匹配，匹配优先，其余按断言章序倒序、id 升序；按该顺序逐条尝试加入（加入后连同
-       事实段标题与省略标记的完整文本须不超预算），超预算的事实跳过并继续尝试后续更小的事实，
-       选满 160 条即停止；选中事实按断言章序升序、id 升序渲染。有省略且至少渲染一条事实时，
-       事实段末尾追加 `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`；若没有任何事实
-       （含标记）能放入预算，则整段省略事实段且不渲染标记，`omittedFacts` 记录输入事实总数。
+       最后按章序贪心加入，仅在总预算仍允许时保留；只要有非空章节摘要未渲染（含章节被截断或摘要
+       未装入预算），在章节段末尾追加 `（已省略 K 个章节摘要）`，并在分配阶段预留该标记的最坏长度
+       预算（若无摘要被省略则不输出该标记）。
+    2. 事实仍按原相关性排序选择，但仅从断言章节仍出现在已渲染章节列表中的事实里选择：断言章节被
+       裁剪的事实不可选并计入 `omittedFacts`。作者消息包含该事实的非空主体名/对象名/值/
+       `sourceQuote` 或任一实体名视为匹配，匹配优先，其余按断言章序倒序、id 升序；按该顺序逐条
+       尝试加入（加入后连同事实段标题与省略标记的完整文本须不超预算），超预算的事实跳过并继续
+       尝试后续更小的事实，选满 160 条即停止；选中事实按断言章序升序、id 升序渲染。有省略且至少
+       渲染一条事实时，事实段末尾追加
+       `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`；若没有任何事实（含标记）能放入
+       预算，则整段省略事实段且不渲染标记，`omittedFacts` 记录输入可修正事实总数（含断言章节被
+       裁剪的事实）。
        返回 `includedFactIds`（渲染顺序）、`omittedFacts` 与完整 `text`。**上下文不读取章节正文，
        `sourceQuote` 仅从事实行取出用于相关性匹配，不会渲染进上下文或提示词（提示词只包含作者的
        话、实体、章节摘要与事实行）。**
@@ -1598,8 +1603,9 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     `onUsage`；provider 返回后若 `signal.aborted` 为真则抛 `AI_CANCELLED('AI 请求已取消')` 且不落库。
     校验顺序：`corrections.length === 0` → `AI_INVALID_OUTPUT('未能从当前账本中定位到需要修正的事实，
     请补充实体或章节信息后重试')`；逐条以 `FactCorrectionRequestSchema` 校验；若同一非空 factId 在
-    同一批 suppress/replace 提案中出现多次（冲突提案），或逐条调用
-    `facts.previewCorrection()`（与 apply 同一套校验/错误）任一失败，统一转为
+    同一批 suppress/replace 提案中出现多次（冲突提案），或调用
+    `facts.previewCorrections(requests)`（按提案顺序在始终回滚的单事务内复用
+    `applyCorrectionInTx` 路径模拟整批修正，与 apply 同一套校验/错误）失败，统一转为
     `AI_INVALID_OUTPUT('故事医生返回的修正提案无效，请重试')`。**任何失败都不创建 run/proposal**。
     成功时 `StoryDoctorRepository.createRun()` 在单事务内写入 `status='proposed'` run（`message`、
     trim 后的 `interpretation`、`model`、`promptVersionId='story.doctor.v1'`、累计 `inputTokens`/
@@ -1609,10 +1615,11 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     `getRun(runId)`：不存在 → `NOT_FOUND('提案不存在')`；提案按 rowid 顺序映射 `chapterTitle`/
     `chapterOrder`（章节缺失为 null）、`targetFactLabel`（用实体名解析为目标事实标签，如
     `林昼 拥有能力：灵视`；无目标事实或缺失为 null）、`patch`（仅 replace）/`assertion`（仅 assert）、
-    `status`/`overrideId`/`changeSetId`/时间戳。仅当 run 仍为 `proposed` 时，按提案顺序逐条调用
-    `facts.previewCorrection()` 拼接 `Impacts` 预览；某条预览因账本漂移失败时跳过该条，不使整个
-    读取失败；非 `proposed` run 的 `impacts` 恒为 `[]`（UI 仅对 `proposed` run 显示“影响预览”，
-    应用/拒绝/撤销后隐藏该区域）。预览/读取不写任何表。
+    `status`/`overrideId`/`changeSetId`/时间戳。仅当 run 仍为 `proposed` 时，对全部提案调用一次
+    `facts.previewCorrections()`（按提案顺序、在始终回滚的单事务内顺序应用并重建依赖，前一步状态
+    影响后续预览）并按提案顺序拼接 `Impacts`；若顺序模拟失败（账本漂移、旧冲突数据或损坏
+    payload），返回 `impacts: []` 而非误导性部分预览；非 `proposed` run 的 `impacts` 恒为 `[]`
+    （UI 仅对 `proposed` run 显示“影响预览”，应用/拒绝/撤销后隐藏该区域）。预览/读取不写任何表。
   - `StoryDoctorJobService.startProposal({ message })`：写任务前先 trim 校验（空/超长同上）并调用
     `assertProposable()`，非法请求不创建任务行；随后 `jobs.start('story_doctor', { message }, ...,
     { targetType: 'project', targetId: projectId })`，进度 0.05 → 0.15 →（usage 后）0.85 → 0.95 →
@@ -1632,6 +1639,9 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     `修订本章正文使其与事实修正一致后重新定稿，或进行新的修正。`），并在证据中包含旧事实与本章。
     `previewCorrection()` 不写任何行（facts/overrides/change_sets/impact_items/impact_evidence/
     audit_log/依赖/`ledger_version` 均不变），返回 `{ summary, items: ImpactPreviewItem[] }`。
+  - `previewCorrections(inputs)` 在一个始终回滚的单事务中按顺序调用 `applyCorrectionInTx()` 并
+    捕获每步的 `{ summary, items }`（与 `previewCorrection()` 同形，含步骤间依赖重建效果），
+    不留下任何写入；任一真实校验/数据库错误向上抛出并回滚。
   - `applyCorrections(inputs)` 在一个事务中按顺序调用 `applyCorrectionInTx()`，任一失败整批回滚。
     单条修正的原子写入：事实变异（suppress 置 `retconned`、`superseded_by_id=NULL`；replace 插入
     新 active 事实与“作者修正”reveal 后把旧事实置 `superseded` 并链接 `superseded_by_id`；assert

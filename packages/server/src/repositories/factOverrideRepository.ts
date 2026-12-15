@@ -694,7 +694,8 @@ function mapPreviewItems(items: readonly ImpactItemDraft[]): ImpactPreviewItem[]
 export function applyCorrectionInTx(
   tx: FactOverrideTx,
   input: FactCorrectionRequest,
-  now: string
+  now: string,
+  onPreview?: (preview: FactCorrectionPreview) => void
 ): CorrectionApplyResult {
   const planned = planCorrection(tx, input, now, 'apply')
 
@@ -782,6 +783,7 @@ export function applyCorrectionInTx(
     })
     .run()
 
+  onPreview?.({ summary: planned.summary, items: mapPreviewItems(planned.items) })
   return { overrideId, changeSetId }
 }
 
@@ -1157,6 +1159,37 @@ export class FactOverrideRepository {
       summary: planned.summary,
       items: mapPreviewItems(planned.items)
     }
+  }
+
+  /**
+   * Sequential preview of a correction batch: applies each correction through
+   * the same `applyCorrectionInTx` path inside one transaction, capturing the
+   * per-step summary/items, then always rolls the transaction back. This
+   * mirrors apply-side ledger mutation and dependency rebuilds between steps
+   * without writing any row; any validation/DB error propagates and rolls back.
+   */
+  previewCorrections(inputs: FactCorrectionRequest[]): FactCorrectionPreview[] {
+    if (inputs.length === 0) {
+      return []
+    }
+    const now = nowIso()
+    const previews: FactCorrectionPreview[] = []
+    const rollbackSentinel = { previewCorrectionsRollback: true }
+    try {
+      this.db.transaction((tx) => {
+        for (const input of inputs) {
+          applyCorrectionInTx(tx, input, now, (preview) => {
+            previews.push(preview)
+          })
+        }
+        throw rollbackSentinel
+      })
+    } catch (error) {
+      if (error !== rollbackSentinel) {
+        throw error
+      }
+    }
+    return previews
   }
 
   /**
