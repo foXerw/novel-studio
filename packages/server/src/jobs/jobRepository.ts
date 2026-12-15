@@ -1,5 +1,5 @@
 import { newId, nowIso, type JobRecord, type JobStatus } from '@novel-studio/core'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { jobs } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
@@ -17,6 +17,11 @@ export const JOB_TYPES = [
   'export'
 ] as const
 export type JobType = (typeof JOB_TYPES)[number]
+
+/** Error recorded on jobs whose process ended while they were still active. */
+export const ORPHANED_JOB_ERROR = '应用重启，任务已中断'
+
+const ORPHANED_JOB_STATUSES: JobStatus[] = ['queued', 'running', 'paused']
 
 export interface NewJob {
   type: JobType
@@ -95,6 +100,20 @@ export class JobRepository {
   get(id: string): JobRecord | null {
     const row = this.db.select().from(jobs).where(eq(jobs.id, id)).get()
     return row ? toJobRecord(row) : null
+  }
+
+  /**
+   * R6: marks persisted `queued`/`running`/`paused` rows left behind by a
+   * previous process as `error`, preserving every other column. Returns the
+   * number of rows changed.
+   */
+  failOrphaned(now: string): number {
+    const result = this.db
+      .update(jobs)
+      .set({ status: 'error', error: ORPHANED_JOB_ERROR, finishedAt: now })
+      .where(inArray(jobs.status, ORPHANED_JOB_STATUSES))
+      .run()
+    return result.changes
   }
 
   update(id: string, patch: JobPatch): void {

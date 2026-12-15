@@ -40,7 +40,7 @@ import { UsageRepository } from '../ai/usage'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
-import { JobRepository } from '../jobs/jobRepository'
+import { JobRepository, ORPHANED_JOB_ERROR } from '../jobs/jobRepository'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
@@ -1013,19 +1013,26 @@ describe('createIpcHandlers', () => {
   })
 
   it('gets a job record or null', async () => {
+    // Build the runtime before persisting a row: a row that predates the
+    // runtime belongs to a previous process and is failed during build.
+    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: 'missing' })).toEqual({
+      ok: true,
+      data: null
+    })
     const job = fixture.jobRepo.create({ type: 'blueprint' })
 
     expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: job.id })).toEqual({
       ok: true,
       data: job
     })
-    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: 'missing' })).toEqual({
-      ok: true,
-      data: null
-    })
   })
 
   it('cancels a job and returns the resulting record', async () => {
+    // Build the runtime first so the persisted row is not treated as an orphan.
+    expect(await fixture.handlers[IpcChannels.blueprintGet](undefined)).toEqual({
+      ok: true,
+      data: null
+    })
     const job = fixture.jobRepo.create({ type: 'blueprint' })
 
     const result = await fixture.handlers[IpcChannels.jobsCancel]({ jobId: job.id })
@@ -1084,14 +1091,17 @@ describe('createIpcHandlers', () => {
     expect(JSON.stringify(result)).not.toContain('sk-secret')
   })
 
-  // R18: rows left queued/running by a previous process must not dead-end
-  // navigation after a restart; only a job live in this process blocks.
-  it.each(['queued', 'running'] as const)(
-    'does not treat a persisted %s job from a previous process as live',
+  // R18/R6: rows left queued/running/paused by a previous process must not
+  // dead-end navigation after a restart; runtime build fails them instead, and
+  // only a job live in this process blocks.
+  it.each(['queued', 'running', 'paused'] as const)(
+    'fails a persisted %s job from a previous process without blocking open/close/delete',
     async (status) => {
       const orphan = fixture.jobRepo.create({ type: 'blueprint' })
       if (status === 'running') {
         fixture.jobRepo.update(orphan.id, { status: 'running', startedAt: nowIso() })
+      } else if (status === 'paused') {
+        fixture.jobRepo.update(orphan.id, { status: 'paused' })
       }
 
       const opened = await fixture.handlers[IpcChannels.projectsOpen]({
@@ -1099,6 +1109,10 @@ describe('createIpcHandlers', () => {
       })
       expect(opened).toEqual({ ok: true, data: fixture.secondProject })
       expect(fixture.registry.calls.open).toBe(1)
+
+      const failed = fixture.jobRepo.get(orphan.id)
+      expect(failed).toMatchObject({ status: 'error', error: ORPHANED_JOB_ERROR })
+      expect(failed?.finishedAt).toEqual(expect.any(String))
 
       expect((await fixture.handlers[IpcChannels.projectsClose](undefined)).ok).toBe(true)
       expect(fixture.registry.calls.close).toBe(1)
@@ -1111,11 +1125,89 @@ describe('createIpcHandlers', () => {
         ).ok
       ).toBe(true)
       expect(fixture.registry.calls.delete).toBe(1)
-
-      // Preserved untouched for M2 resumption.
-      expect(fixture.jobRepo.get(orphan.id)?.status).toBe(status)
     }
   )
+
+  it('fails persisted orphan jobs while building the runtime for the active project', async () => {
+    const queued = fixture.jobRepo.create({ type: 'blueprint', inputJson: '{"seed":"q"}' })
+    const running = fixture.jobRepo.create({ type: 'blueprint' })
+    fixture.jobRepo.update(running.id, {
+      status: 'running',
+      progress: 0.3,
+      startedAt: '2026-12-15T09:00:00.000Z'
+    })
+    const paused = fixture.jobRepo.create({ type: 'review' })
+    fixture.jobRepo.update(paused.id, { status: 'paused' })
+    const done = fixture.jobRepo.create({ type: 'summary' })
+    fixture.jobRepo.update(done.id, { status: 'done', finishedAt: '2026-12-15T08:00:00.000Z' })
+
+    // jobs:get builds the runtime for the active project on first use.
+    const result = await fixture.handlers[IpcChannels.jobsGet]({ jobId: running.id })
+    if (!result.ok) {
+      throw new Error(`expected jobs:get to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const job = result.data as JobRecord | null
+    expect(job).toMatchObject({
+      id: running.id,
+      status: 'error',
+      error: ORPHANED_JOB_ERROR,
+      progress: 0.3,
+      startedAt: '2026-12-15T09:00:00.000Z'
+    })
+    expect(job?.finishedAt).toEqual(expect.any(String))
+
+    for (const id of [queued.id, paused.id]) {
+      const failed = fixture.jobRepo.get(id)
+      expect(failed).toMatchObject({ status: 'error', error: ORPHANED_JOB_ERROR })
+      expect(failed?.finishedAt).toEqual(expect.any(String))
+    }
+    expect(fixture.jobRepo.get(queued.id)?.inputJson).toBe('{"seed":"q"}')
+    expect(fixture.jobRepo.get(done.id)).toMatchObject({
+      status: 'done',
+      finishedAt: '2026-12-15T08:00:00.000Z'
+    })
+  })
+
+  it('leaves live in-process jobs untouched by runtime-dependent APIs', async () => {
+    const provider = new HangingProvider()
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+
+    const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+    if (!started.ok) {
+      throw new Error(`expected intake to start: ${JSON.stringify(started.error)}`)
+    }
+    const runningJob = started.data as JobRecord
+    await provider.started
+
+    const queuedStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜续' })
+    if (!queuedStart.ok) {
+      throw new Error(`expected intake to queue: ${JSON.stringify(queuedStart.error)}`)
+    }
+    const queuedJob = queuedStart.data as JobRecord
+
+    // These APIs reuse the cached runtime; live rows owned by this process
+    // must never be mistaken for orphaned rows from a previous process.
+    expect(await fixture.handlers[IpcChannels.blueprintGet](undefined)).toEqual({
+      ok: true,
+      data: null
+    })
+    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: runningJob.id })).toMatchObject({
+      ok: true,
+      data: { id: runningJob.id, status: 'running' }
+    })
+    expect(await fixture.handlers[IpcChannels.jobsGet]({ jobId: queuedJob.id })).toMatchObject({
+      ok: true,
+      data: { id: queuedJob.id, status: 'queued' }
+    })
+    expect(fixture.jobRepo.get(runningJob.id)?.status).toBe('running')
+    expect(fixture.jobRepo.get(queuedJob.id)?.status).toBe('queued')
+
+    expect((await fixture.handlers[IpcChannels.jobsCancel]({ jobId: queuedJob.id })).ok).toBe(true)
+    expect((await fixture.handlers[IpcChannels.jobsCancel]({ jobId: runningJob.id })).ok).toBe(true)
+    await provider.settled
+    await waitForJob(fixture.jobRepo, runningJob.id, 'cancelled')
+    await waitForJob(fixture.jobRepo, queuedJob.id, 'cancelled')
+  })
 
   it('blocks open/close/delete while a live job is running', async () => {
     const provider = new HangingProvider()

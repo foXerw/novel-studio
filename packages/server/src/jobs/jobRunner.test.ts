@@ -5,6 +5,7 @@ import { AppError, type JobRecord } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { JobRepository, ORPHANED_JOB_ERROR } from './jobRepository'
 import { JobRunner } from './jobRunner'
 
 interface RunnerFixture {
@@ -334,6 +335,41 @@ describe('JobRunner live activity (R18)', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(fixture.runner.get(job.id)?.status).toBe('cancelled')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('JobRunner orphan cleanup (R6)', () => {
+  it('fails persisted orphan jobs with the current time and reports the change count', () => {
+    const fixture = createFixture()
+    try {
+      const repo = new JobRepository(fixture.sqlite)
+      const queued = repo.create({ type: 'blueprint' })
+      const running = repo.create({ type: 'blueprint' })
+      repo.update(running.id, { status: 'running', startedAt: '2026-12-15T09:00:00.000Z' })
+      const paused = repo.create({ type: 'blueprint' })
+      repo.update(paused.id, { status: 'paused' })
+      const done = repo.create({ type: 'blueprint' })
+      repo.update(done.id, { status: 'done', finishedAt: '2026-12-15T08:00:00.000Z' })
+
+      const before = Date.now()
+      const changed = fixture.runner.failOrphaned()
+      const after = Date.now()
+      expect(changed).toBe(3)
+
+      for (const id of [queued.id, running.id, paused.id]) {
+        const failed = fixture.runner.get(id)
+        expect(failed).toMatchObject({ status: 'error', error: ORPHANED_JOB_ERROR })
+        expect(failed?.finishedAt).toBeDefined()
+        const finishedAt = Date.parse(failed?.finishedAt ?? '')
+        expect(finishedAt).toBeGreaterThanOrEqual(before)
+        expect(finishedAt).toBeLessThanOrEqual(after)
+      }
+      expect(fixture.runner.get(done.id)).toMatchObject({ status: 'done' })
+      expect(fixture.runner.get(done.id)?.finishedAt).toBe('2026-12-15T08:00:00.000Z')
+      expect(fixture.runner.failOrphaned()).toBe(0)
     } finally {
       dispose(fixture)
     }

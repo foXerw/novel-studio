@@ -351,6 +351,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     // instead of leaving Canon commit permanently blocked.
     consistency.recoverInterruptedAnalyses()
     const jobs = new JobRunner(active.db)
+    // R6: the runtime is only built when no live job exists in this process, so
+    // persisted `queued`/`running`/`paused` rows belong to a previous process.
+    jobs.failOrphaned()
     const blueprintJobs = new BlueprintJobService({
       repo,
       jobs,

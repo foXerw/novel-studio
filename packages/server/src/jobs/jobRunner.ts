@@ -81,6 +81,15 @@ export class JobRunner {
   }
 
   /**
+   * R6: fails persisted `queued`/`running`/`paused` rows from a previous
+   * process. Callers invoke this when building a runtime, when no job is live
+   * in this process.
+   */
+  failOrphaned(): number {
+    return this.repo.failOrphaned(nowIso())
+  }
+
+  /**
    * R18: true only while this process owns a queued or running job. Persisted
    * rows left `queued`/`running` by a previous process are deliberately not
    * live: jobs are not resumed across a restart, so blocking project switches
