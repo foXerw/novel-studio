@@ -312,10 +312,11 @@ export function markChaptersStaleInTx(
 export function insertChangeSetInTx(
   handle: ImpactDbHandle,
   input: InsertChangeSetInput,
-  now: string
+  now: string,
+  idFactory: () => string = newId
 ): { changeSetId: string; itemIds: string[] } {
   const tx = resolveExecutor(handle)
-  const changeSetId = newId()
+  const changeSetId = idFactory()
   const hasItems = input.items.length > 0
   tx.insert(changeSets)
     .values({
@@ -331,7 +332,7 @@ export function insertChangeSetInTx(
     })
     .run()
 
-  const itemRows = input.items.map((item) => ({ id: newId(), item }))
+  const itemRows = input.items.map((item) => ({ id: idFactory(), item }))
   if (itemRows.length > 0) {
     const itemInsertRows = itemRows.map(({ id, item }) => ({
       id,
@@ -354,7 +355,7 @@ export function insertChangeSetInTx(
 
     const evidenceRows = itemRows.flatMap(({ id, item }) =>
       item.evidence.map((evidence) => ({
-        id: newId(),
+        id: idFactory(),
         impactItemId: id,
         evidenceType: evidence.evidenceType,
         evidenceId: evidence.evidenceId,
@@ -523,7 +524,8 @@ function dependencyKey(edge: {
  */
 export function rebuildRuleDependenciesInTx(
   handle: ImpactDbHandle,
-  now: string
+  now: string,
+  idFactory: () => string = newId
 ): number {
   const tx = resolveExecutor(handle)
   tx.delete(factDependencies).where(eq(factDependencies.source, 'rule')).run()
@@ -545,7 +547,7 @@ export function rebuildRuleDependenciesInTx(
   }
 
   const insertRows = toInsert.map((edge) => ({
-    id: newId(),
+    id: idFactory(),
     fromFactId: edge.fromFactId,
     toFactId: edge.toFactId,
     relation: edge.relation,

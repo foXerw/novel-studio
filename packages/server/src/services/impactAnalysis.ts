@@ -196,6 +196,56 @@ function compareIds(left: string, right: string): number {
 }
 
 /**
+ * Observable dependent fields used to order trigger traversal. Excludes the
+ * fact id so preview-generated synthetic ids and applied UUIDs traverse the
+ * same order.
+ */
+function dependentFactSortKey(fact: FactSnapshot): string {
+  return [
+    fact.assertedInChapterId ?? '',
+    fact.subjectId ?? '',
+    fact.predicate,
+    fact.objectId ?? '',
+    fact.value ?? '',
+    fact.validFromTick === null ? '' : String(fact.validFromTick),
+    fact.validToTick === null ? '' : String(fact.validToTick),
+    fact.timePrecision,
+    fact.truthStatus,
+    fact.narrativeMode,
+    fact.sourceRevisionId ?? '',
+    fact.sourceQuote ?? ''
+  ].join('\u0000')
+}
+
+function compareTriggerEdges(
+  left: FactDependencyEdge,
+  right: FactDependencyEdge,
+  factsById: ReadonlyMap<string, FactSnapshot>,
+  factOrder: ReadonlyMap<string, number>
+): number {
+  const leftFact = factsById.get(left.fromFactId)
+  const rightFact = factsById.get(right.fromFactId)
+  if (leftFact !== undefined && rightFact !== undefined) {
+    const semanticCompare = compareIds(
+      dependentFactSortKey(leftFact),
+      dependentFactSortKey(rightFact)
+    )
+    if (semanticCompare !== 0) {
+      return semanticCompare
+    }
+    const orderCompare =
+      (factOrder.get(left.fromFactId) ?? Number.MAX_SAFE_INTEGER) -
+      (factOrder.get(right.fromFactId) ?? Number.MAX_SAFE_INTEGER)
+    if (orderCompare !== 0) {
+      return orderCompare
+    }
+  } else if (leftFact !== undefined || rightFact !== undefined) {
+    return leftFact !== undefined ? -1 : 1
+  }
+  return compareIds(left.fromFactId, right.fromFactId)
+}
+
+/**
  * Derives deterministic rule edges over world facts only:
  * - `uses_ability` requires every matching `has_ability`;
  * - `uses_item` requires every matching `owns`;
@@ -550,10 +600,16 @@ export function analyzeChapterImpact(input: ChapterImpactInput): ImpactAnalysisR
       list.push(edge)
     }
   }
+  const factOrder = new Map<string, number>()
+  let factIndex = 0
+  for (const factId of input.factsById.keys()) {
+    factOrder.set(factId, factIndex)
+    factIndex += 1
+  }
   for (const edges of edgesByTargetFact.values()) {
     edges.sort(
       (left, right) =>
-        compareIds(left.fromFactId, right.fromFactId) ||
+        compareTriggerEdges(left, right, input.factsById, factOrder) ||
         compareIds(left.toFactId, right.toFactId) ||
         compareIds(left.relation, right.relation)
     )

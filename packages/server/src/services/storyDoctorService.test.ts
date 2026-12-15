@@ -1110,6 +1110,86 @@ describe('StoryDoctorService reads', () => {
     }
   })
 
+  it('returns deterministic previews with preview-scoped ids for a fact created earlier in the batch', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    const assertUses: StoryDoctorAiCorrection = {
+      action: 'assert',
+      chapterId: CHAPTER_2,
+      assertion: {
+        subjectId: HERO_ID,
+        predicate: 'uses_ability',
+        objectId: null,
+        value: '灵视',
+        validFromTick: null,
+        validToTick: null,
+        timePrecision: 'unknown',
+        truthStatus: 'true',
+        narrativeMode: 'reality'
+      },
+      reason: '补充使用灵视',
+      explanation: '作者要求补充使用灵视事实',
+      confidence: 0.9
+    }
+    provider.enqueue({
+      interpretation: '补充使用灵视并移除能力',
+      corrections: [
+        assertUses,
+        makeSuppress({
+          chapterId: CHAPTER_1,
+          factId: 'fact-ability',
+          reason: '移除能力'
+        })
+      ]
+    })
+
+    const detail = await fixture.service.propose({
+      message: '补充使用灵视并移除能力',
+      provider,
+      model: 'test-model'
+    })
+    const repeated = fixture.service.getRun(detail.id)
+
+    expect(repeated).toEqual(detail)
+    expect(JSON.stringify(detail.impacts)).not.toMatch(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+    )
+    const blocker = detail.impacts.find(
+      (item) => item.targetChapterId === CHAPTER_2 && item.severity === 'blocker'
+    )
+    expect(blocker).toBeDefined()
+    const previewGenerated = blocker!.evidence.find(
+      (evidence) =>
+        evidence.evidenceType === 'fact' &&
+        evidence.evidenceId !== null &&
+        evidence.evidenceId.startsWith('preview-')
+    )
+    expect(previewGenerated).toMatchObject({
+      evidenceId: 'preview-fact:1',
+      quote: '作者修正：补充使用灵视'
+    })
+
+    fixture.service.applyRun(detail.id)
+    const persisted = persistedImpactPreviewItems(fixture.sqlite)
+    const newFact = queryRow<{ id: string }>(
+      fixture.sqlite,
+      'SELECT id FROM facts WHERE source_quote = ?',
+      '作者修正：补充使用灵视'
+    )
+    expect(newFact).toBeDefined()
+    const newFactId = newFact!.id
+    expect(newFactId).not.toMatch(/^preview-/)
+    const normalized = persisted.map((item) => ({
+      ...item,
+      evidence: item.evidence.map((evidence) => ({
+        ...evidence,
+        evidenceId:
+          evidence.evidenceId === newFactId ? 'preview-fact:1' : evidence.evidenceId
+      }))
+    }))
+    expect(normalized).toEqual(detail.impacts)
+  })
+
   it('returns no preview and rejects apply for a legacy conflicting stored run', () => {
     const fixture = createFixture()
     const runId = fixture.doctor.createRun({

@@ -1248,7 +1248,9 @@ M5 落地“修订章节 / 纠正事实 → 确定性影响 → 一致性债 →
   运行时打开项目、每次 canon 定稿（含首次）与每次事实修正都会重建；**预览不重建、不写库**。
   影响引擎按事实语义键 + 真值/叙事模式/有效期/时间精度做 diff（`removed`/`changed.before`
   为变更旧事实，`added` 为新事实）。对每个变更旧事实沿 active/uncertain 依赖边（忽略
-  `stale` 边）找直接下游：依赖事实缺失、同章或目标章 `order <= 改动章 order` 时跳过；
+  `stale` 边）找直接下游，同一目标事实的多条下游边按依赖事实的可观察字段（不含事实 id）确定性
+  排序以保证预览合成 id 与 apply 真实 id 顺序一致：依赖事实缺失、同章或目标章
+  `order <= 改动章 order` 时跳过；
   边为 uncertain 或 `confidence < 0.8` 时降级 `medium`，否则 `requires` 且依赖事实为
   `uses_ability`/`uses_item` 时为 `blocker`，其余为 `high`。被移除埋设且下游仍有回收的伏笔
   产生 `high` 影响。影响按目标章分组（每章一项、取最高严重度、原因以 `；` 连接、证据去重、
@@ -1617,9 +1619,10 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     `林昼 拥有能力：灵视`；无目标事实或缺失为 null）、`patch`（仅 replace）/`assertion`（仅 assert）、
     `status`/`overrideId`/`changeSetId`/时间戳。仅当 run 仍为 `proposed` 时，对全部提案调用一次
     `facts.previewCorrections()`（按提案顺序、在始终回滚的单事务内顺序应用并重建依赖，前一步状态
-    影响后续预览）并按提案顺序拼接 `Impacts`；若顺序模拟失败（账本漂移、旧冲突数据或损坏
-    payload），返回 `impacts: []` 而非误导性部分预览；非 `proposed` run 的 `impacts` 恒为 `[]`
-    （UI 仅对 `proposed` run 显示“影响预览”，应用/拒绝/撤销后隐藏该区域）。预览/读取不写任何表。
+    影响后续预览；尚未应用的生成事实使用确定性 preview-scoped 临时 id，重复读取输出一致）并按
+    提案顺序拼接 `Impacts`；若顺序模拟失败（账本漂移、旧冲突数据或损坏 payload），返回
+    `impacts: []` 而非误导性部分预览；非 `proposed` run 的 `impacts` 恒为 `[]`（UI 仅对
+    `proposed` run 显示“影响预览”，应用/拒绝/撤销后隐藏该区域）。预览/读取不写任何表。
   - `StoryDoctorJobService.startProposal({ message })`：写任务前先 trim 校验（空/超长同上）并调用
     `assertProposable()`，非法请求不创建任务行；随后 `jobs.start('story_doctor', { message }, ...,
     { targetType: 'project', targetId: projectId })`，进度 0.05 → 0.15 →（usage 后）0.85 → 0.95 →
@@ -1641,7 +1644,12 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     audit_log/依赖/`ledger_version` 均不变），返回 `{ summary, items: ImpactPreviewItem[] }`。
   - `previewCorrections(inputs)` 在一个始终回滚的单事务中按顺序调用 `applyCorrectionInTx()` 并
     捕获每步的 `{ summary, items }`（与 `previewCorrection()` 同形，含步骤间依赖重建效果），
-    不留下任何写入；任一真实校验/数据库错误向上抛出并回滚。
+    不留下任何写入；任一真实校验/数据库错误向上抛出并回滚。预览模拟期间新建的所有记录（新事实
+    `preview-fact:<n>`，以及 override/change set/影响项/证据/reveal/依赖/审计的 `preview-<n>`）
+    使用每次序列重置的确定性 preview-scoped 合成 id，不生成真实 UUID；已有真实事实与章节保持原
+    id。因此跨步骤证据中由前序步骤生成的事实引用是确定且可复现的 preview id（apply 时则为真实
+    持久化 UUID），且下游边按依赖事实的可观察语义字段（不含事实 id）排序，保证预览与 apply
+    的影响项/证据顺序一致。
   - `applyCorrections(inputs)` 在一个事务中按顺序调用 `applyCorrectionInTx()`，任一失败整批回滚。
     单条修正的原子写入：事实变异（suppress 置 `retconned`、`superseded_by_id=NULL`；replace 插入
     新 active 事实与“作者修正”reveal 后把旧事实置 `superseded` 并链接 `superseded_by_id`；assert

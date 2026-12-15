@@ -52,6 +52,28 @@ export interface FactCorrectionPreview {
   items: ImpactPreviewItem[]
 }
 
+/** Optional ID factories; previews pass deterministic preview-scoped generators. */
+export interface CorrectionIdFactories {
+  /** IDs for records other than facts (overrides, change sets, items, evidence, reveals, dependencies, audits). */
+  idFactory?: () => string
+  /** IDs for facts created by replace/assert mutations. */
+  factIdFactory?: () => string
+}
+
+/**
+ * Deterministic, preview-scoped ID generators shared across one preview
+ * sequence so generated facts/evidence are stable across calls and never
+ * resemble persisted UUIDs.
+ */
+function createPreviewIdFactories(): Required<CorrectionIdFactories> {
+  let recordSequence = 0
+  let factSequence = 0
+  return {
+    idFactory: () => `preview-${++recordSequence}`,
+    factIdFactory: () => `preview-fact:${++factSequence}`
+  }
+}
+
 /** Identifiers created by one applied fact correction. */
 export interface CorrectionApplyResult {
   overrideId: string
@@ -329,8 +351,9 @@ function planCorrection(
   executor: ImpactDbExecutor,
   input: FactCorrectionRequest,
   now: string,
-  mode: 'apply' | 'preview'
+  factories: CorrectionIdFactories = {}
 ): PlannedCorrection {
+  const nextId = factories.idFactory ?? newId
   const chapter = executor
     .select({
       id: chapters.id,
@@ -360,12 +383,13 @@ function planCorrection(
   const entityNames = snapshot.entityNames
   const existingFactIds = new Set(snapshot.facts.map((fact) => fact.id))
   const allocateFactId = (): string => {
-    if (mode === 'apply') {
+    const generate = factories.factIdFactory
+    if (generate === undefined) {
       return newId()
     }
-    let candidate = `preview-fact:${newId()}`
+    let candidate = generate()
     while (existingFactIds.has(candidate)) {
-      candidate = `preview-fact:${newId()}`
+      candidate = generate()
     }
     return candidate
   }
@@ -500,7 +524,7 @@ function planCorrection(
         updatedAt: now
       }
       const reveal: FactRevealInsert = {
-        id: newId(),
+        id: nextId(),
         factId: newFactId,
         chapterId: input.chapterId,
         order: chapter.order,
@@ -598,7 +622,7 @@ function planCorrection(
       updatedAt: now
     }
     const reveal: FactRevealInsert = {
-      id: newId(),
+      id: nextId(),
       factId: newFactId,
       chapterId: input.chapterId,
       order: chapter.order,
@@ -695,9 +719,11 @@ export function applyCorrectionInTx(
   tx: FactOverrideTx,
   input: FactCorrectionRequest,
   now: string,
-  onPreview?: (preview: FactCorrectionPreview) => void
+  onPreview?: (preview: FactCorrectionPreview) => void,
+  factories: CorrectionIdFactories = {}
 ): CorrectionApplyResult {
-  const planned = planCorrection(tx, input, now, 'apply')
+  const nextId = factories.idFactory ?? newId
+  const planned = planCorrection(tx, input, now, factories)
 
   if (planned.mutation.kind === 'suppress') {
     tx.update(facts)
@@ -718,7 +744,7 @@ export function applyCorrectionInTx(
     tx.insert(factReveals).values(reveal).run()
   }
 
-  const overrideId = newId()
+  const overrideId = nextId()
   tx.insert(factOverrides)
     .values({
       id: overrideId,
@@ -747,10 +773,11 @@ export function applyCorrectionInTx(
       summary: planned.summary,
       items: planned.items
     },
-    now
+    now,
+    nextId
   )
 
-  rebuildRuleDependenciesInTx(tx, now)
+  rebuildRuleDependenciesInTx(tx, now, nextId)
 
   const projectRow = tx
     .select({ ledgerVersion: project.ledgerVersion })
@@ -765,7 +792,7 @@ export function applyCorrectionInTx(
 
   tx.insert(auditLog)
     .values({
-      id: newId(),
+      id: nextId(),
       entityType: 'fact',
       entityId: planned.auditEntityId,
       action: 'update',
@@ -1154,7 +1181,7 @@ export class FactOverrideRepository {
    * items without writing any row, dependency, ledger version, or audit entry.
    */
   previewCorrection(input: FactCorrectionRequest): FactCorrectionPreview {
-    const planned = planCorrection(this.db, input, nowIso(), 'preview')
+    const planned = planCorrection(this.db, input, nowIso(), createPreviewIdFactories())
     return {
       summary: planned.summary,
       items: mapPreviewItems(planned.items)
@@ -1175,12 +1202,19 @@ export class FactOverrideRepository {
     const now = nowIso()
     const previews: FactCorrectionPreview[] = []
     const rollbackSentinel = { previewCorrectionsRollback: true }
+    const factories = createPreviewIdFactories()
     try {
       this.db.transaction((tx) => {
         for (const input of inputs) {
-          applyCorrectionInTx(tx, input, now, (preview) => {
-            previews.push(preview)
-          })
+          applyCorrectionInTx(
+            tx,
+            input,
+            now,
+            (preview) => {
+              previews.push(preview)
+            },
+            factories
+          )
         }
         throw rollbackSentinel
       })

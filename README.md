@@ -508,7 +508,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   `AI_INVALID_OUTPUT`。失败时**不持久化 run/proposal**，但每次返回用量的 provider 调用（含修复
   重试与失败前的调用）都会写入 `usage_ledger` 的 `story_doctor` 行并保留任务错误信息；未报告
   用量的传输/鉴权/取消失败不记用量。提案校验与读取 `getRun` 都按提案顺序在一次始终回滚的事务内
-  用与 apply 相同的修正路径顺序模拟整批提案（前一步的账本变更与依赖重建会影响后续预览），拼接
+  用与 apply 相同的修正路径顺序模拟整批提案（前一步的账本变更与依赖重建会影响后续预览；尚未
+  应用的生成事实使用确定性 `preview-` 前缀临时 id，重复预览完全一致），拼接
   各步只读影响预览（下游 blocker/影响项；suppress/replace 另追加本章正文不一致高严重度项，assert
   仅含引擎影响项）；`getRun` 在模拟失败（账本漂移、旧冲突数据或损坏 payload）时返回空 impacts 而
   不展示误导性部分预览；不写任何表、不递增 `ledger_version`、不改正文/摘要/版本。

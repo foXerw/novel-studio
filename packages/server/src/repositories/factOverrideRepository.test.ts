@@ -2407,7 +2407,7 @@ describe('FactOverrideRepository.previewCorrections', () => {
     }
   })
 
-  it('previews assert steps in a batch without leaking generated ids and rolls back', () => {
+  it('previews assert steps in a batch deterministically and rolls back', () => {
     const fixture = createFixture()
     try {
       seedAbilityDependency(fixture)
@@ -2440,7 +2440,10 @@ describe('FactOverrideRepository.previewCorrections', () => {
         summary: '事实修正：补充事实「林昼 拥有能力：预知」',
         items: []
       })
-      expect(JSON.stringify(previews)).not.toContain('preview-fact:')
+      expect(fixture.repo.previewCorrections(inputs)).toEqual(previews)
+      expect(JSON.stringify(previews)).not.toMatch(
+        /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+      )
 
       const results = fixture.repo.applyCorrections(inputs)
       const changeSets = readChangeSets(fixture.sqlite)
@@ -2452,6 +2455,122 @@ describe('FactOverrideRepository.previewCorrections', () => {
           previews[index]!.items
         )
       })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('uses deterministic preview-scoped ids for a fact created earlier in the batch and matches apply', () => {
+    const fixture = createFixture()
+    try {
+      insertFact(fixture.sqlite, {
+        id: 'fact-ability',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '灵视',
+        revealedInChapterId: fixture.chapterId,
+        revealedInOrder: 1,
+        assertedInChapterId: fixture.chapterId,
+        sourceRevisionId: fixture.revisionId,
+        sourceQuote: '林昼拥有灵视。'
+      })
+      expect(fixture.impact.rebuildRuleDependencies()).toBe(0)
+
+      const inputs: FactCorrectionRequest[] = [
+        {
+          chapterId: fixture.otherChapterId,
+          action: 'assert',
+          assertion: {
+            subjectId: fixture.heroId,
+            predicate: 'uses_ability',
+            value: '灵视'
+          },
+          reason: '补充使用灵视'
+        },
+        {
+          chapterId: fixture.chapterId,
+          action: 'suppress',
+          factId: 'fact-ability',
+          reason: '删除能力'
+        }
+      ]
+      const before = snapshotLedgerState(fixture.sqlite)
+
+      const first = fixture.repo.previewCorrections(inputs)
+      const second = fixture.repo.previewCorrections(inputs)
+
+      expect(second).toEqual(first)
+      expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+      expect(first).toHaveLength(2)
+      expect(first[0]).toEqual({
+        summary: '事实修正：补充事实「林昼 使用能力：灵视」',
+        items: []
+      })
+      const previewBlocker = first[1]!.items.find(
+        (item) => item.targetChapterId === fixture.otherChapterId
+      )
+      expect(previewBlocker).toBeDefined()
+      expect(previewBlocker!.severity).toBe('blocker')
+      expect(previewBlocker!.reason).toContain('仍依赖它')
+      const previewGenerated = previewBlocker!.evidence.filter(
+        (evidence) =>
+          evidence.evidenceType === 'fact' &&
+          evidence.evidenceId !== null &&
+          evidence.evidenceId.startsWith('preview-')
+      )
+      expect(previewGenerated).toEqual([
+        {
+          evidenceType: 'fact',
+          evidenceId: 'preview-fact:1',
+          quote: '作者修正：补充使用灵视'
+        }
+      ])
+      expect(JSON.stringify(first)).not.toMatch(
+        /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+      )
+      expect(
+        queryRow(fixture.sqlite, 'SELECT id FROM facts WHERE id = ?', 'preview-fact:1')
+      ).toBeUndefined()
+
+      const results = fixture.repo.applyCorrections(inputs)
+      expect(results).toHaveLength(2)
+      const changeSets = readChangeSets(fixture.sqlite)
+      const assertChangeSet = changeSets.find(
+        (row) => row.id === results[0]!.changeSetId
+      )!
+      const suppressChangeSet = changeSets.find(
+        (row) => row.id === results[1]!.changeSetId
+      )!
+      expect(assertChangeSet.summary).toBe(first[0]!.summary)
+      expect(mapPersistedPreviewItems(fixture.sqlite, results[0]!.changeSetId)).toEqual(
+        []
+      )
+      expect(suppressChangeSet.summary).toBe(first[1]!.summary)
+
+      const newFactId = assertChangeSet.target_id
+      expect(newFactId).not.toBe('preview-fact:1')
+      expect(newFactId).not.toMatch(
+        /^preview-/
+      )
+      expect(readFacts(fixture.sqlite).some((row) => row.id === newFactId)).toBe(true)
+      const appliedItems = mapPersistedPreviewItems(
+        fixture.sqlite,
+        results[1]!.changeSetId
+      )
+      const appliedEvidenceIds = appliedItems.flatMap((item) =>
+        item.evidence.map((evidence) => evidence.evidenceId)
+      )
+      expect(appliedEvidenceIds).toContain(newFactId)
+      expect(appliedEvidenceIds).not.toContain('preview-fact:1')
+      const normalizedApplied = appliedItems.map((item) => ({
+        ...item,
+        evidence: item.evidence.map((evidence) => ({
+          ...evidence,
+          evidenceId:
+            evidence.evidenceId === newFactId ? 'preview-fact:1' : evidence.evidenceId
+        }))
+      }))
+      expect(normalizedApplied).toEqual(first[1]!.items)
     } finally {
       dispose(fixture)
     }

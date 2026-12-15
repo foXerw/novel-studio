@@ -1182,7 +1182,8 @@ describe('analyzeChapterImpact', () => {
         chapterOrder: 1,
         oldFacts: [oldAbility],
         newFacts: [],
-        // Intentionally unsorted: the engine must traverse deterministically by fact id.
+        // Intentionally unsorted: the engine must traverse deterministically
+        // by the dependent facts' observable fields (independent of fact ids).
         dependencies: [
           edge({ fromFactId: depCh7.id, toFactId: oldAbility.id }),
           edge({ fromFactId: depCh4Use.id, toFactId: oldAbility.id }),
