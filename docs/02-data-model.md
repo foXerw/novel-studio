@@ -1505,6 +1505,190 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
   文风档案 UI；跨章并行/批量生成；多服务商管理；规划/锚点编辑；新实体抽取/合并/进展线；
   LLM 语义影响与递归依赖闭包；userData 路径迁移/清理。
 
+### 4.14 M7 故事医生与版本回滚实现说明
+
+M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 → 只读影响预览 → 原子应用/拒绝/撤销”
+与“章节版本历史 → 回滚为新草稿 → 正常分析+定稿”，以及 `project.db` v8 / `library.db` v3，
+以下为已实现约定：
+
+- **Schema v8 / library v3**：
+  - `project.db` v8（`008_story_doctor.sql`，forward-only，旧数据保留）：
+    - 新增 `story_doctor_runs`：`id`、`message`（NOT NULL）、`interpretation`（NOT NULL）、
+      `status`（CHECK `proposed`/`applied`/`rejected`/`undone`）、`model`、`prompt_version_id`、
+      `input_tokens`（NOT NULL 默认 0）、`output_tokens`（NOT NULL 默认 0）、`created_at`（NOT NULL）、
+      `resolved_at`；索引 `idx_story_doctor_runs_created_at(created_at)`。
+    - 新增 `fact_corrections`：`id`、`run_id`（NOT NULL，FK `story_doctor_runs(id) ON DELETE CASCADE`）、
+      `chapter_id`（NOT NULL）、`action`（CHECK `suppress`/`replace`/`assert`）、`fact_id`、
+      `payload_json`（NOT NULL 默认 `'{}'`；仓储契约：suppress 存 `{}`、replace 存
+      `{"patch":{...}}`、assert 存 `{"assertion":{...}}`）、`reason`、`explanation`、
+      `confidence`（REAL，NOT NULL）、`status`（默认 `proposed`，CHECK `proposed`/`applied`/
+      `rejected`/`undone`）、`override_id`、`change_set_id`、`created_at`、`resolved_at`；索引
+      `idx_fact_corrections_run_id(run_id)`、`idx_fact_corrections_status(status)`。
+    - 原地重建 `jobs` 表：`type` CHECK 加入 `'story_doctor'`（完整列表 `blueprint`、`plan`、
+      `generation`、`extraction`、`review`、`impact`、`summary`、`import`、`export`、`story_doctor`），
+      保留全部列、顺序、默认值、其余 CHECK 约束与既有行，重建 `idx_jobs_status`、`idx_jobs_type`、
+      `idx_jobs_created_at`。
+  - `library.db` v3（`003_story_doctor_usage.sql`，forward-only）：原地重建 `usage_ledger`，在
+    `feature` CHECK 中加入 `'story_doctor'`（完整列表含 blueprint/plan/generation/extraction/
+    review_l1/review_l2/review_l3/summary/impact/import/story_doctor/other），保留全部列、默认值
+    与既有行（v1–v3 无额外索引）。
+  - 两库版本高于当前支持时仍以 `SCHEMA_TOO_NEW` 拒绝打开；核心枚举新增 `STORY_DOCTOR_RUN_STATUSES`、
+    `STORY_DOCTOR_CORRECTION_STATUSES` 与 `USAGE_FEATURES` 的 `story_doctor`，`JobRepository.JOB_TYPES`
+    同步加入 `story_doctor`。
+- **故事医生快照与上下文**：
+  - `StoryDoctorRepository.loadSnapshot()` 返回：实体（按 rowid；`id`/`type`/`name`/解析后的
+    `aliases`）、已定稿章节（仅 `status='canon'`，按 `order ASC, rowid ASC`，左连接该章
+    `scope='chapter'`、`level=1`、`status='active'` 的摘要作为 `summary`，缺失为 `null`）、当前
+    active 事实（按 `revealed_in_order ASC NULLS LAST, rowid ASC`，带主体/对象实体名、解码后的
+    `value_json`、真伪/叙事模式/有效期、断言章节章序与标题；未关联章节的章序/标题为 `null`）。
+  - `buildStoryDoctorContext()` 为纯确定性函数，段落顺序固定：`author-message`（`作者的话`，
+    内容为 trim 后的作者消息，不可省略）、`entities`（`实体列表`，行格式
+    `- ${id}｜${name}（${type}${aliases.length > 0 ? `；别名：${aliases.join('、')}` : ''}）`，无实体时
+    省略）、`chapters`（`已定稿章节`，按章序，行格式
+    `- 第 ${order} 章《${title}》（id：${id}）${summary ? `：${summary}` : ''}`，无已定稿章节时省略）、
+    `facts`（`当前有效事实`，行格式 `- [${id}] ${subject ?? '世界'} ${谓词中文标签}
+    ${objectName ?? value ?? ''}（${真伪中文}·${叙事模式中文}；第 N 章《title》/未关联章节；
+    ${有效期}）`；有效期文案为 `有效期不限`、`故事时间 ${from}–${to}（含起点，不含终点）`、
+    `故事时间 ${from} 起`、`故事时间 ${to} 前（不含）`；无事实时省略）。段落以
+    `## ${label}\n${content}` 用空行连接。
+  - 上下文预算 `STORY_DOCTOR_CONTEXT_BUDGET_TOKENS=10000`、事实上限 `STORY_DOCTOR_MAX_FACTS=160`。
+    全部事实不超上限且估算 token（`estimateTokens`）不超预算时全量包含；否则按相关性排序选择：
+    作者消息包含该事实的非空主体名/对象名/值/`sourceQuote` 或任一实体名视为匹配，匹配事实优先，
+    其余按断言章序倒序（未关联章节最后）、id 升序；逐条尝试加入直至达到 160 条或 token 预算上限。
+    选中事实按断言章序升序（未关联最后）、id 升序渲染；有省略时在事实段末尾追加
+    `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`；返回 `includedFactIds`（渲染顺序）、
+    `omittedFacts` 与完整 `text`。**上下文从不读取或渲染章节正文/正文引文（`sourceQuote` 只用于相关性
+    判断，不进入提示词）。**
+- **故事医生提示词与输出校验**：
+  - `STORY_DOCTOR_PROMPT_VERSION_ID='story.doctor.v1'`；`STORY_DOCTOR_SYSTEM` 与
+    `buildStoryDoctorPrompt()` 要求模型只修正事实账本，绝不改写正文、摘要、计划、实体或伏笔；
+    只能引用上下文列出的已定稿章节 id、active 事实 id 与实体 id；说明 `suppress`（移除错误事实，
+    必须 factId、不得带 patch/assertion）、`replace`（修正既有事实的对象/值/真伪/叙事模式，必须
+    factId+patch）、`assert`（补充缺失事实，必须 assertion）语义；`reason`/`explanation` 为中文非空，
+    `confidence` 0–1；输出严格 JSON `{ interpretation, corrections }`（最多 8 条；无法定位则返回空
+    corrections 并解释）；`generateStructured` 以 `label='故事医生'`、`maxTokens=3000` 调用，结构化
+    输出不合规范时按共享 runner 自动修复重试一次，最终失败为
+    `AI_INVALID_OUTPUT('AI 生成的故事医生不符合结构要求：…')`。
+  - 核心 schema：`StoryDoctorAiCorrectionSchema`（严格对象；`action`、`chapterId`、可选 `factId`/
+    `patch`/`assertion`、`reason`/`explanation` trim 后 1–1000、`confidence` 0–1，动作字段约束复用
+    `FactCorrectionRequestSchema` 的 superRefine）；`StoryDoctorAiResultSchema`（严格对象；
+    `interpretation` trim 后 1–2000；`corrections` 最多 8 条，允许空数组）；持久化视图
+    `StoryDoctorProposalView`、`StoryDoctorRunSummaryView`、`StoryDoctorRunDetailView` 与其严格 schema。
+- **故事医生服务、任务与错误文案**：
+  - `StoryDoctorService.assertProposable()`：快照无 canon 章节 → `INVALID_INPUT('尚无已定稿章节，无法使用故事医生')`。
+  - `propose()`：消息 trim 后空 → `请描述要修正的内容`、长度 > 2000 → `描述不能超过 2000 字`；
+    校验 canon 后构建上下文并调用模型；累计每次 provider 回调的输入/输出 token 并逐个转发给
+    `onUsage`；provider 返回后若 `signal.aborted` 为真则抛 `AI_CANCELLED('AI 请求已取消')` 且不落库。
+    校验顺序：`corrections.length === 0` → `AI_INVALID_OUTPUT('未能从当前账本中定位到需要修正的事实，
+    请补充实体或章节信息后重试')`；逐条以 `FactCorrectionRequestSchema` 校验并调用
+    `facts.previewCorrection()`（与 apply 同一套校验/错误），任一失败统一转为
+    `AI_INVALID_OUTPUT('故事医生返回的修正提案无效，请重试')`。**任何失败都不创建 run/proposal**。
+    成功时 `StoryDoctorRepository.createRun()` 在单事务内写入 `status='proposed'` run（`message`、
+    trim 后的 `interpretation`、`model`、`promptVersionId='story.doctor.v1'`、累计 `inputTokens`/
+    `outputTokens`）与按输入顺序的 proposals（`payload_json` 按上述契约，`status='proposed'`，
+    `override_id`/`change_set_id`/`resolved_at` 为 null）。
+  - `listRuns()` 按 `created_at DESC, rowid DESC` 返回摘要与 `proposalCount`（子查询计数）。
+    `getRun(runId)`：不存在 → `NOT_FOUND('提案不存在')`；提案按 rowid 顺序映射 `chapterTitle`/
+    `chapterOrder`（章节缺失为 null）、`targetFactLabel`（用实体名解析为目标事实标签，如
+    `林昼 拥有能力：灵视`；无目标事实或缺失为 null）、`patch`（仅 replace）/`assertion`（仅 assert）、
+    `status`/`overrideId`/`changeSetId`/时间戳。仅当 run 仍为 `proposed` 时，按提案顺序逐条调用
+    `facts.previewCorrection()` 拼接 `Impacts` 预览；某条预览因账本漂移失败时跳过该条，不使整个
+    读取失败；非 `proposed` run 的 `impacts` 恒为 `[]`。预览/读取不写任何表。
+  - `StoryDoctorJobService.startProposal({ message })`：写任务前先 trim 校验（空/超长同上）并调用
+    `assertProposable()`，非法请求不创建任务行；随后 `jobs.start('story_doctor', { message }, ...,
+    { targetType: 'project', targetId: projectId })`，进度 0.05 → 0.15 →（usage 后）0.85 → 0.95 →
+    1，输出 `{ runId }`。每次 provider 用量回调写入 `library.db.usage_ledger`：
+    `projectId` 归属项目、`feature='story_doctor'`、`providerId`/`model`/输入/输出 token，
+    `cachedTokens` 存在时一并记录（含修复重试与最终失败前的调用；run 行只存输入/输出 token）。
+    失败时 JobRunner 将 `error.message` 写入任务 `error` 列，不产生 run/proposal 但保留用量行。
+    JobRunner 为 FIFO 并发 1；服务层不单独限制同时排队的故事医生任务数量，界面在轮询当前任务期间
+    禁用提交表单。
+- **事实修正预览、批量应用与撤销（共享 M5 管线）**：
+  - `FactOverrideRepository.previewCorrection(input)` 与 `applyCorrectionInTx()` 共用
+    `planCorrection()`：相同校验顺序/错误（章节不存在 `章节不存在`、非 canon `只有已定稿章节可以纠正
+    事实`、空理由 `修正理由不能为空`、事实不存在 `事实不存在`、替换字段/实体/补充主体谓词等），
+    纯计算账本变异、change set summary 与影响项；抑制/替换在引擎下游影响项前追加“本章正文不一致”
+    high 影响项（reason `正文与作者修正不一致：正文仍支持「…」，账本已按修正更新。`，suggestedFix
+    `修订本章正文使其与事实修正一致后重新定稿，或进行新的修正。`），并在证据中包含旧事实与本章。
+    `previewCorrection()` 不写任何行（facts/overrides/change_sets/impact_items/impact_evidence/
+    audit_log/依赖/`ledger_version` 均不变），返回 `{ summary, items: ImpactPreviewItem[] }`。
+  - `applyCorrections(inputs)` 在一个事务中按顺序调用 `applyCorrectionInTx()`，任一失败整批回滚。
+    单条修正的原子写入：事实变异（suppress 置 `retconned`、`superseded_by_id=NULL`；replace 插入
+    新 active 事实与“作者修正”reveal 后把旧事实置 `superseded` 并链接 `superseded_by_id`；assert
+    插入新 active 事实（`confidence=1`、`sourceQuote='作者修正：<reason>'` 截断至 300 字）与
+    “作者修正”reveal）、写入 `fact_overrides`（`chapter_id`、`revision_id=NULL`、`target_fact_id`
+    对 suppress/replace 为旧事实 id、assert 为 null、`match_key=factSemanticKey`、`action`、payload、
+    `scope='chapter'`、`reason`、`status='active'`、`created_by='user'`）、写入 `change_sets`
+    （`scope='fact'`，target 为旧事实 id 或 assert 新事实 id，base/new revision 为 null，summary
+    `事实修正：抑制/替换/补充事实「标签」`，有影响项时 `status='ready'`、无影响项时直接
+    `status='applied'` 并写 `applied_at`）、`impact_items`/`impact_evidence`、标记受影响章节 stale、
+    `rebuildRuleDependenciesInTx()`、`project.ledger_version + 1`、`audit_log`（`entity_type='fact'`、
+    `entity_id` 为审计事实 id、`action='update'`、`actor='user'`、reason 为作者理由、after_json
+    `{ overrideId, action, matchKey }`）。
+  - 故事医生 `applyRun(runId)`：单事务；run 不存在 → `NOT_FOUND('提案不存在')`；状态非 `proposed` →
+    `INVALID_INPUT('只能应用待处理的提案')`；按 proposal rowid 顺序重建请求并调用
+    `applyCorrectionInTx()`，逐条把 proposal 置 `applied` 并记录 `override_id`/`change_set_id`/
+    `resolved_at`，最后把 run 置 `applied`/`resolved_at=now`；任一失败整批回滚（含已应用的前序提案）。
+  - `rejectRun(runId)`：单事务；不存在 `提案不存在`；非 `proposed` → `只能拒绝待处理的提案`；
+    把该 run 的所有 proposal 与 run 置 `rejected`、`resolved_at=now`；不触碰账本、change set、正文或
+    审计。
+  - `undoRun(runId)` 与 `undoCorrectionInTx()`：单事务；run 不存在 → `提案不存在`；非 `applied` →
+    `只能撤销已应用的提案`；按 proposal rowid 顺序对每个 applied proposal 反向处理：override 必须
+    存在、`status='active'` 且 chapter/action 匹配（否则 `修正后的账本已发生变化，无法撤销`）；
+    change set 必须存在（否则同文案）；该 change set 的任一影响项状态非 `pending`（如已被应用/标为
+    例外）→ `修正后的影响已处理，无法撤销`；按动作恢复事实（suppress 目标事实需 `retconned`→`active`；
+    assert 新事实需 active 且属于本章→`retconned`；replace 替换事实需 active→`retconned` 且
+    `superseded_by_id=NULL`，旧事实需 `superseded` 且指向替换事实→`active` 且 `superseded_by_id=NULL`；
+    任一状态漂移 → `修正后的账本已发生变化，无法撤销`），将 override 置 `revoked`、change set 置
+    `dismissed`、其仍 `pending` 的影响项置 `dismissed` + `resolution_reason='故事医生修正已撤销'` +
+    `resolved_at`/`updated_at=now`（保留 `impact_evidence`）、重建规则依赖、`ledger_version + 1`、
+    写 `audit_log`（`entity_type='fact'`、实体 id 为被恢复/撤回事实、`action='rollback'`、
+    `actor='user'`、reason `故事医生修正已撤销`、after_json `{ overrideId, changeSetId, action }`），
+    最后把 proposals 与 run 置 `undone`、`resolved_at=now`；任一步失败整批回滚。
+  - 章节正文、章节摘要、章节版本、实体与伏笔不被故事医生任何生命周期改动；影响项被处理后不可再撤销。
+- **版本历史与回滚**：
+  - `ChapterRepository.listRevisions(chapterId)`（`ChapterService.listRevisions` 委托）：章节不存在 →
+    `NOT_FOUND('章节不存在')`；返回该章全部版本的 `ChapterRevisionView`（`revision_no DESC`，含正文、
+    格式、来源/模型/提示词版本、状态、字数、diffSummary、分析状态/错误与时间）。
+  - `ChapterRepository.rollbackToRevision(chapterId, targetRevisionId)`（`ChapterService.rollbackToRevision`
+    委托）在单事务内按以下顺序校验并执行：
+    1. 章节不存在 → `NOT_FOUND('章节不存在')`。
+    2. 章节 `status!=='canon'` 或 `canon_revision_id` 为空或 canon 版本行不属于本章 →
+       `INVALID_INPUT('只有已定稿章节可以回滚')`。
+    3. 存在 `revision_no > canon.revision_no` 的 `draft` 版本 → `INVALID_INPUT('章节已有未定稿的草稿')`
+       （注意：成功回滚后章节已翻为 `drafting`，再次回滚会先命中步骤 2 的
+       `只有已定稿章节可以回滚`）。
+    4. 目标版本不存在或不属于本章 → `NOT_FOUND('版本不存在')`；目标即当前 canon →
+       `INVALID_INPUT('目标版本已是当前定稿')`；目标 `status!=='superseded'` →
+       `INVALID_INPUT('只能回滚到历史定稿版本')`。
+    5. 摘要选择：在本章 `scope='chapter'`、`level=1` 的摘要中按 `version DESC, created_at DESC,
+       id DESC` 找 `source_revision_ids_json` 包含目标版本 id 的最新历史摘要取其内容；找不到则回退
+       当前 `status='active'` 的章节摘要；仍无 → `INTERNAL('定稿章节缺少摘要')`。
+    - 新建草稿版本：`id=newId()`、`revisionNo=max(revision_no)+1`、`parentRevisionId=canonRevisionId`、
+      `rootRevisionId=canon.rootRevisionId ?? canon.id`、`contentText=target.contentText`（逐字节）、
+      `format=target.format`、`wordCount=target.wordCount`、`source='human'`、`model=NULL`、
+      `promptVersionId=NULL`、`contextJson=NULL`、`status='draft'`、`diffSummary='回滚自第 N 版'`、
+      `analysisStatus='none'`、`analysisError=NULL`、`approvedAt=NULL`、`createdAt=now`。
+    - 摘要：把该章既有 `status='draft'` 摘要置 `superseded`；插入新草稿摘要（`scope='chapter'`、
+      `targetId=chapterId`、`level=1`、选中内容、`sourceRevisionIdsJson=[newRevisionId]`、
+      `version=max(全部该章摘要版本)+1`、`status='draft'`、`model=NULL`、时间 now）；章节表更新
+      `status='drafting'`、`wordCount=target.wordCount`、`summaryId=newSummaryId`；`canonRevisionId`、
+      canon 版本行与 active 摘要保持不变，事实账本与 `ledger_version` 不变。
+    - 审计：插入 `audit_log`（`entity_type='chapter'`、`entity_id=chapterId`、`action='rollback'`、
+      `before_json={ canonRevisionId, canonRevisionNo }`、
+      `after_json={ revisionId: newRevisionId, fromRevisionId: targetRevisionId, fromRevisionNo: target.revisionNo }`、
+      `actor='user'`、model/promptVersion null、`reason='回滚到第 N 版'`）。
+    - 返回 `this.get(chapterId)`。后续“重新分析”走普通 `extraction` 任务；定稿走普通
+      `ChapterRepository.commit()`（需分析 ready 且无 open L0 blocker）：新草稿成为 canon、旧 canon
+      版本置 `superseded`、其 active 摘要置 `superseded` 并提升回滚草稿摘要为 active（version 取非草稿
+      摘要最大值 +1）、按当前 canon 旧事实与新候选生成 chapter 范围 change set（base=旧 canon、
+      new=回滚版本；无下游影响时直接 `applied`）、替换账本事实、标记受影响下游 stale、重建规则依赖、
+      `ledger_version + 1`、写 `chapter`/`approve` 审计；所有旧版本行永久保留。
+- **M7 明确未实现 / M8+ 推迟**：手稿/文件夹导入；DOCX/ePub/PDF 导出；Bible/规划/锚点影响；LLM
+  语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出取消；自动 L2
+  触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；多服务商管理；userData
+  路径迁移/清理；故事医生批量/取消 UI；回滚 diff 查看器与自动分析/定稿。
+
 ---
 
 ## 5. 关键查询
