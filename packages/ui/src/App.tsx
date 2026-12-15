@@ -6,6 +6,7 @@ import { ChapterPage } from './pages/ChapterPage'
 import { ConsistencyPage } from './pages/ConsistencyPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { NewProjectPage } from './pages/NewProjectPage'
+import { ReviewInboxPage } from './pages/ReviewInboxPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { StudioPage } from './pages/StudioPage'
 
@@ -16,6 +17,7 @@ export type AppView =
   | 'blueprint'
   | 'studio'
   | 'consistency'
+  | 'reviews'
   | 'chapter'
 
 interface Banner {
@@ -145,6 +147,19 @@ export function App({ api }: { api: UiApi }) {
     )
   }
 
+  if (view === 'reviews') {
+    return (
+      <>
+        {bannerNode}
+        <ReviewInboxPage
+          api={api}
+          onBack={() => navigate('studio')}
+          onOpenChapter={openChapter}
+        />
+      </>
+    )
+  }
+
   if (view === 'chapter' && activeChapterId !== null) {
     return (
       <>
@@ -163,6 +178,7 @@ export function App({ api }: { api: UiApi }) {
         onBlueprint={() => navigate('blueprint')}
         onBack={backToLibrary}
         onConsistency={() => navigate('consistency')}
+        onReviews={() => navigate('reviews')}
       />
     </>
   )

@@ -12,6 +12,8 @@ import {
   makeImpactItemView,
   makePlanItem,
   makeProject,
+  makeProjectReviewIssueView,
+  makeReviewInboxView,
   makeStaleChapterView,
   mockApi
 } from './test/mockApi'
@@ -280,6 +282,60 @@ describe('App', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: '第一章 雨夜' })
     ).toBeInTheDocument()
+  })
+
+  it('routes from the studio to the review inbox, back, and opens a chapter from the inbox', async () => {
+    const inbox = vi.fn(async () =>
+      makeReviewInboxView({
+        issues: [
+          makeProjectReviewIssueView({
+            id: 'issue-1',
+            layer: 'L2',
+            severity: 'high',
+            category: 'pacing',
+            status: 'open',
+            title: '卷内节奏拖沓',
+            chapterId: 'chapter-1',
+            chapterTitle: '第一章 雨夜'
+          })
+        ]
+      })
+    )
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          },
+          reviews: { inbox }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: '审阅' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '审阅收件箱' })
+    ).toBeInTheDocument()
+    expect(await screen.findByText('第 1 章 · 第一章 雨夜')).toBeInTheDocument()
+    expect(inbox).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: '审阅' }))
+    await screen.findByRole('heading', { level: 1, name: '审阅收件箱' })
+    fireEvent.click(await screen.findByRole('button', { name: '打开章节' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '第一章 雨夜' })
+    ).toBeInTheDocument()
+    expect(inbox).toHaveBeenCalledTimes(2)
   })
 
   it('shows a Chinese banner when opening a project fails', async () => {

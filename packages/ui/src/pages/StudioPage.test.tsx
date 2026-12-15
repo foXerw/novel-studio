@@ -162,6 +162,7 @@ interface RenderStudioOptions {
   jobsGet?: UiApi['jobs']['get']
   cancel?: UiApi['jobs']['cancel']
   onConsistency?: () => void
+  onReviews?: () => void
   overview?: UiApi['consistency']['overview']
 }
 
@@ -214,6 +215,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
       onBlueprint={onBlueprint}
       onBack={onBack}
       onConsistency={options.onConsistency}
+      onReviews={options.onReviews}
     />
   )
 
@@ -569,6 +571,22 @@ describe('StudioPage', () => {
 
     expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '一致性' })).not.toBeInTheDocument()
+  })
+
+  it('shows the review inbox rail entry only when a handler is provided and invokes it', async () => {
+    const onReviews = vi.fn()
+    renderStudio({ onReviews })
+
+    const entry = await screen.findByRole('button', { name: '审阅' })
+    fireEvent.click(entry)
+    expect(onReviews).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the review inbox rail entry without a handler', async () => {
+    renderStudio()
+
+    expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '审阅' })).not.toBeInTheDocument()
   })
 
   it('marks stale chapters and shows the pending consistency debt indicator', async () => {

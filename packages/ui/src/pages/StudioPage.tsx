@@ -26,6 +26,7 @@ export interface StudioPageProps {
   onBlueprint: () => void
   onBack: () => void
   onConsistency?: () => void
+  onReviews?: () => void
 }
 
 type ChaptersState =
@@ -128,7 +129,8 @@ export function StudioPage({
   onOpenChapter,
   onBlueprint,
   onBack,
-  onConsistency
+  onConsistency,
+  onReviews
 }: StudioPageProps) {
   const [chaptersState, setChaptersState] = useState<ChaptersState>({ status: 'loading' })
   const [chaptersAttempt, setChaptersAttempt] = useState(0)
@@ -452,6 +454,9 @@ export function StudioPage({
     { id: 'blueprint', label: '蓝图纸', onSelect: onBlueprint },
     ...(onConsistency !== undefined
       ? [{ id: 'consistency', label: '一致性', onSelect: onConsistency }]
+      : []),
+    ...(onReviews !== undefined
+      ? [{ id: 'reviews', label: '审阅', onSelect: onReviews }]
       : [])
   ]
   const groups = chaptersState.status === 'ready' ? groupChapters(chaptersState.chapters) : []
