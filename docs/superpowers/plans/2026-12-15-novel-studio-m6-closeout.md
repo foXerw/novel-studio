@@ -72,12 +72,17 @@
      为 `林昼 拥有能力：灵视`、`林昼 位于：无光之城`、`林昼 身份/状态：警觉`，提示词不含
      原始实体 id。收件箱 L3 问题映射到第 3 章/第 2 卷，全局问题无章节/卷；`usage_ledger`
      写入一条归属项目的 `review_l3`（150/50、缓存 5）。
-   - 顾问性断言：所有 L2/L3 问题 severity 均非 `blocker`；L2/L3 前后 `facts` 行及内容、
-     `change_sets`（0）、`impact_items`（0）、canon revision id、`ledger_version`（3）与
-     `ImpactService.getOverview().impactItems` 完全不变。
+   - 顾问性断言：所有 L2/L3 问题 severity 均非 `blocker`；L2/L3 前后对全部项目表
+     （`facts`/`fact_reveals`/`knowledge`/`events`/`fact_dependencies`/`foreshadows`/
+     `foreshadow_links`/`summaries`/`chapters`/`chapter_revisions`/`change_sets`/
+     `impact_items`/`entities`/`bible_entries`/`anchors`/`style_profiles`/`project` 等，
+     仅排除 `review_runs`/`review_issues`/`jobs`）做全量快照比对，canon/账本/项目字段完全
+     不变；并在存在 open L2/L3 问题时直接调用 `ExportService.exportSnapshot({format:'markdown'})`
+     成功，证明建议性问题不阻断导出。
 3. **导出门禁、快照与导出账本**：
-   - 真实生成/定稿 3 章并创建第 4 章草稿（带草稿正文/摘要）；直插一条 `change_set` 与
-     `pending`/`blocker` 影响项后，`exportSnapshot({format:'markdown'})` 以
+   - 真实生成/定稿 3 章并创建第 4 章草稿（带草稿正文/摘要）；夹具以直插 SQL 确定性构造一条
+     `change_set` 与 `pending`/`blocker` 影响项（种子注释说明仅用于确定性夹具，断言仍经
+     真实 `ImpactService`/`ExportService`）；`exportSnapshot({format:'markdown'})` 以
      `INVALID_INPUT('存在未解决的高严重度一致性影响项，暂不能导出')` 拒绝，不产生目录内容、
      不写导出记录。
    - 通过 `ImpactService.resolveImpact(id,'dismiss','测试驳回')` 解除后，Markdown 导出成功：
@@ -120,7 +125,10 @@
   不阻断定稿或导出。`chapterOrder` 只映射范围内已定稿章节，其余归入卷/全书范围。
 - **导出限制**：仅 `markdown` 与 `json`；不包含 DOCX/ePub/PDF、封面/插图/排版/打包或导出
   取消；导出快照只含 canon 数据（计划项包含已规划但未定稿章节的计划元数据，草稿正文/摘要
-  永不进入）；失败路径在文件写出阶段清理目录并写 `error` 账本行。
+  永不进入）；进入写出阶段的尝试才写终态 `done`/`error` 账本行（schema 的 `running` 保留
+  未使用），格式/门禁/无 canon 等前置拒绝不写记录也不建目录；失败路径在文件写出阶段清理
+  目录并写 `error` 账本行。导出记录外键级联仅适用于物理删除项目行；当前应用删除项目为
+  软删除，library 项目行与导出记录保留。
 - **孤儿任务**：仅运行时构建时一次性把上一进程遗留的 queued/running/paused 任务标记 `error`，
   不恢复、不重试；存活任务门禁仍仅针对本进程任务（R17/R18）。
 - 详见 `README.md` 的“M6 范围与限制”与 `docs/02-data-model.md` §4.13。
@@ -137,8 +145,9 @@
 - **R4**：单一项目级文风档案；禁用表达与样章进入生成上下文（`style` 段，位于 entities 之后
   可裁剪）与 L1 提示词；人物作用域保留不开放。
 - **R5**：导出仅 Markdown（manuscript + manifest）与 JSON（bible/plan/facts/foreshadows/
-  summaries + manifest）；canon-only；pending blocker 门禁；`exports` 记录
-  `running→done/error`，失败清理半成品并抛 typed `INTERNAL`。
+  summaries + manifest）；canon-only；pending blocker 门禁；进入写出阶段的尝试写终态
+  `done`/`error` 行（schema 允许的 `running` 状态保留未使用），前置拒绝不写记录/不建目录，
+  写出失败清理半成品并抛 typed `INTERNAL`。
 - **R6**：运行时构建把上一进程遗留的 queued/running/paused 任务标为 `error` +
   `应用重启，任务已中断`；不阻塞项目打开/关闭/删除，不恢复。
 - **R7**：新增 7 个 IPC 通道（44→51）；`exports:snapshot` 接受完整 `ExportFormat` 枚举并由
@@ -187,7 +196,12 @@ L1/L2/L3 审阅与导出按钮点击链路，且按计划不启动 Electron。M6
 `npm run typecheck`、`npm run lint` 与 `npm run build`（main / preload / renderer）均通过。
 
 需要真实 provider 时可按 README“手动冒烟（Electron）”步骤 15–19 执行：保存文风档案并确认
-上下文预览 `文风档案` 段（以及 L1 审阅正常且不阻断）；运行 L2 卷级/ L3 全书审阅、在收件箱
-驳回并重跑验证去重与替换；在存在 pending blocker 影响项时验证导出被拒、解决后导出 Markdown/
-JSON 并核对快照只含已定稿章节与导出账本；可选地验证重启后遗留任务标记为 `error` 且不阻塞
-导航。`exports:snapshot` 未支持格式（DOCX/ePub/PDF）应以 typed 文案拒绝。
+上下文预览 `文风档案` 段（以及 L1 审阅正常且不阻断）；运行 L2 卷级/L3 全书审阅、在收件箱
+驳回并重跑验证去重与替换；在一致性页制造 pending blocker 影响项后，确认页面“导出”区的
+Markdown/JSON 按钮禁用并显示 `存在未处理的高严重度影响项，暂不能导出。`，解决后点击
+“导出 Markdown”/“导出 JSON”并核对 canon 章节/摘要/账本不含草稿（`plan.json` 仍包含全部
+已批准计划项）、导出账本 `done` 行与快照文件；`exports:snapshot` 的 typed 错误
+`存在未解决的高严重度一致性影响项，暂不能导出` 及 DOCX/ePub/PDF 的
+`只支持导出 Markdown 或 JSON 快照` 拒绝由服务/IPC 自动化测试覆盖（UI 仅渲染 Markdown/JSON
+两个导出按钮，无法从 Electron 触发未支持格式）；可选地验证重启后遗留任务标记为 `error`
+且不阻塞导航。

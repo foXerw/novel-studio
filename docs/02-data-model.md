@@ -1458,13 +1458,19 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
     （`{volumes,planItems}`）、`facts.jsonl`（每条 active 事实一行 JSON，可为空文件）、
     `foreshadows.json`（`{foreshadows}`）、`summaries.json`（`{summaries}`）及
     `manifest.json`（`schemaVersion:1`、`projectId`、`title`、`format:'json'`、
-    `exportedAt` 与排序后的 `files`）；JSON 文件均以 2 空格缩进并带尾换行。
+    `exportedAt` 与排序后的 `files`）；JSON 文档（`bible.json`/`plan.json`/
+    `foreshadows.json`/`summaries.json`/`manifest.json`）以 2 空格缩进并带尾换行，
+    `facts.jsonl` 则为紧凑的单行 JSON 对象（每行一条、带尾换行，无事实时为空文件）。
   - 成功写入后向 `library.db.exports` 写一行 `status='done'`（format/path/error=null）并
     返回 `ExportResultView`。文件写出阶段失败时尽力删除半成品目录、尽力记录一行
     `status='error'`（含错误文本）并抛出 `INTERNAL('导出失败，请稍后重试')`；格式不合法、
-    门禁、无 canon 章节等前置拒绝不写账本行。`ExportRecordRepository.list(projectId?)` 按
-    created_at 倒序 → rowid 倒序返回记录，可按项目过滤；删除项目时级联删除。草稿章节、
-    草稿摘要与 superseded 内容永不进入快照。
+    门禁、无 canon 章节等前置拒绝不写账本行也不创建目录。写出阶段只插入终态行
+    （`done` 或 `error`）；schema 允许的 `running` 状态当前保留未使用。
+    `ExportRecordRepository.list(projectId?)` 按 created_at 倒序 → rowid 倒序返回记录，
+    可按项目过滤。`exports.project_id` 外键为 `REFERENCES projects(id) ON DELETE CASCADE`，
+    仅在物理删除 `projects` 行时级联删除；当前应用删除项目为软删除（移入回收站并保留
+    library 项目行），不会触发级联，导出记录仍保留。草稿章节正文/摘要与 superseded 内容
+    永不进入快照（`plan.json`/`planItems` 仍包含全部已批准计划项，含未定稿章节的计划元数据）。
 - **孤儿任务清理**：`JobRepository.failOrphaned(now)` 把 `status IN ('queued','running','paused')`
   的任务更新为 `status='error'`、`error='应用重启，任务已中断'`、`finished_at=now`，其余
   字段与 `done`/`error`/`cancelled` 行保持不变；`JobRunner.failOrphaned()` 以当前时间调用。

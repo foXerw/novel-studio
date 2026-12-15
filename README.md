@@ -169,14 +169,19 @@ npm run typecheck && npm test && npm run lint && npm run build
     确认已驳回的问题不再出现、其余旧问题被“已被新一轮卷级审阅替换”关闭并生成新一轮问题。
     再运行全书（L3）审阅，确认出现 L3 问题、用量记录 `review_l2`/`review_l3`，且 L2/L3 问题
     不阻断定稿或导出。
-17. M6 导出门禁：在一致性页制造或保留一条未处理（pending）的 `blocker` 影响项，在工作室
-    导出区尝试导出 Markdown/JSON，确认被拒并提示“存在未解决的高严重度一致性影响项，暂不能
-    导出”；将影响项驳回或标为例外后重试。
-18. M6 导出：导出成功后确认项目文件夹 `exports/<id>/` 生成快照——Markdown 含
-    `manifest.json` 与 `manuscript/NNN-标题.md`，JSON 含 `bible.json`/`plan.json`/
-    `facts.jsonl`/`foreshadows.json`/`summaries.json` 与 `manifest.json`；确认只包含已定稿
-    章节（草稿章不出现）、正文与 canon 版本一致；`library.db` 导出账本按项目记录成功行。
-    尝试 DOCX/ePub/PDF 应收到“只支持导出 Markdown 或 JSON 快照”且不新增导出记录。
+17. M6 导出门禁：在一致性页保留或制造一条未处理（pending）的 `blocker` 影响项，确认一致性
+    页“导出”区的“导出 Markdown”/“导出 JSON”按钮禁用，并显示提示“存在未处理的高严重度
+    影响项，暂不能导出。”（`exports:snapshot` 服务端对直接调用返回的 typed 错误
+    `存在未解决的高严重度一致性影响项，暂不能导出` 由服务/IPC 自动化测试覆盖，界面在按钮
+    禁用时不会发起调用）；将影响项驳回或标为例外后按钮恢复可用。
+18. M6 导出：在一致性页“导出”区分别点击“导出 Markdown”与“导出 JSON”，确认项目文件夹
+    `exports/<id>/` 生成快照——Markdown 含 `manifest.json` 与 `manuscript/NNN-标题.md`，
+    JSON 含 `bible.json`/`plan.json`/`facts.jsonl`/`foreshadows.json`/`summaries.json`
+    与 `manifest.json`；确认 canon 章节正文/摘要/账本只包含已定稿内容（草稿正文、草稿摘要
+    不出现，正文与 canon 版本一致），但 `plan.json` 仍包含全部已批准计划项（含未定稿章节
+    的计划元数据）；成功写出后 `library.db` 导出账本新增一条 `done` 行（格式/门禁/无
+    canon 等前置拒绝不写记录、不建目录）。界面仅提供 Markdown/JSON 两个导出按钮；
+    DOCX/ePub/PDF 的 `只支持导出 Markdown 或 JSON 快照` 拒绝由服务/IPC 自动化测试验证。
 19. M6 孤儿任务（可选）：在任务运行期间直接退出应用后重新打开项目，确认遗留的
     queued/running/paused 任务被标记为 `error`（应用重启，任务已中断），不阻塞导航，也不会
     自动恢复。
@@ -316,7 +321,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   `review_runs.prompt_version_id`；M5 再前向迁移到 v6（见“M5 范围与限制”）。旧数据保留，
   较高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m4Flow.test.ts` 作为等价
-  验证：临时工作区 + 真实 `library.db`（v1）/`project.db`（当前 v6，含 M4 历史迁移）、
+  验证：临时工作区 + 真实 `library.db`（v2）/`project.db`（v7，含 M4 历史迁移）、
   仓储/服务/任务与 `FakeAiProvider`，覆盖 L1 审阅与驳回去重、候选接受/拒绝与定稿、上下文
   快照、项目用量，以及 L1 不阻断而 L0 blocker 仍阻断，全程无网络。
 
@@ -362,7 +367,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   货币成本与预算/限额、批量操作、新实体抽取/合并/实体进展线、导入与 DOCX/ePub/PDF 导出、
   多服务商管理、规划/锚点编辑等仍留待 M7+。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m5Flow.test.ts` 作为等价
-  验证：临时工作区 + 真实 `library.db`（v1）/`project.db`（v6）、仓储/服务/任务与
+  验证：临时工作区 + 真实 `library.db`（v2）/`project.db`（v7）、仓储/服务/任务与
   `FakeAiProvider`，覆盖修订 → 预览（无写入）→ 定稿 → 下游 stale → 修复草稿 → 重新定稿、
   事实抑制/替换/补充与重分析 override、L0 例外/撤销，以及首章定稿无 change set 与依赖重建，
   全程无网络。
@@ -375,11 +380,13 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **文风档案**：保存视角、时态、叙述距离、语气、句长节奏、用词偏好、对话风格、禁用表达与
   风格样章（`style_profiles`，`project.style_profile_id` 指向当前项目档案）；保存后进入生成
   上下文预览的 `style` 段（`文风档案`，位于锚点之后，超过预算时可被丢弃）与 L1 审阅提示词
-  的 `## 文风档案与禁用表达` 一节；未保存或字段全空时不出现，且不阻断定稿或任何流程。M6 仅
-  提供项目范围档案；人物级档案仅保留 schema，无编辑 UI。
+  的 `## 文风档案与禁用表达` 一节；未保存或字段全空时上下文预览不出现 `style` 段，L1 在
+  已保存档案（即使仅填写名称）时仍输出该节（字段全空时仅标题行，否则含可渲染字段行）；
+  档案不阻断定稿或任何流程。M6 仅提供项目范围档案；人物级档案仅保留 schema，无编辑 UI。
 - **L2/L3 长线审阅**：作者手动触发，作为持久化 `review` 任务运行；上下文预算化（L2 12k /
-  L3 16k tokens），只读卷/全书规划、已定稿章节摘要、状态切片事实/角色认知/伏笔与主要角色卡，
-  **从不读取章节正文**；超过预算按既定顺序丢弃并记录 `droppedFor`，存在待修复章节时附带
+  L3 16k tokens），只读卷/全书规划、已定稿章节摘要、状态切片事实（世界事实/声称）/伏笔与
+  已批准蓝图的主要角色卡，**从不读取章节正文**；超过预算按既定顺序丢弃并记录 `droppedFor`，
+  存在待修复章节时附带
   不可裁剪的一致性提示。L2 审阅卷内已定稿章节，L3 审阅全书已定稿章节；`review_runs` 记录
   `layer`/`scope`/`target_id`、`prompt_version_id`（`volume.reviewL2.v1`/`book.reviewL3.v1`）
   与输入/输出 token；用量按项目写入 `usage_ledger`（`review_l2`/`review_l3`）。L3 事实行与
@@ -396,13 +403,16 @@ npm run typecheck && npm test && npm run lint && npm run build
   `manuscript/NNN-标题.md`）与 `json`（`bible.json`/`plan.json`/`facts.jsonl`/
   `foreshadows.json`/`summaries.json` + `manifest.json`）；写出到
   `<项目文件夹>/exports/<exportId>/`（`manifest.json` 记录 `schemaVersion`/`projectId`/
-  `title`/`format`/`exportedAt`/章节或文件列表）。快照只包含已定稿章节的 canon 正文、
-  `active` 摘要与当前账本数据；草稿与 superseded 内容不会进入导出。存在任意 `pending` 的
-  `blocker` 影响项时以 `存在未解决的高严重度一致性影响项，暂不能导出` 拒绝；无已定稿章节时
-  以 `没有可导出的已定稿章节` 拒绝；DOCX/ePub/PDF 等未支持格式以
-  `只支持导出 Markdown 或 JSON 快照` 拒绝且不写记录。每次导出尝试记录到 `library.db.exports`
-  （成功 `done`/失败 `error`；失败时清理半成品目录并返回 `导出失败，请稍后重试`）。导出记录
-  按项目列出，删除项目时级联删除。
+  `title`/`format`/`exportedAt`/章节或文件列表）。canon 章节正文、`active` 摘要与当前账本
+  数据只包含已定稿内容；草稿章节正文/摘要与 superseded 内容不会进入导出，但
+  `plan.json`/`planItems` 仍包含全部已批准计划项（含未定稿章节的计划元数据）。存在任意
+  `pending` 的 `blocker` 影响项时以 `存在未解决的高严重度一致性影响项，暂不能导出` 拒绝；
+  无已定稿章节时以 `没有可导出的已定稿章节` 拒绝；DOCX/ePub/PDF 等未支持格式以
+  `只支持导出 Markdown 或 JSON 快照` 拒绝。这些前置拒绝不写导出记录、不创建目录。进入
+  写出阶段的尝试在 `library.db.exports` 记录一行（成功 `done`/写出失败 `error`；失败时清理
+  半成品目录并返回 `导出失败，请稍后重试`）；schema 中的 `running` 状态当前保留未使用。
+  导出记录按项目列出；外键 `ON DELETE CASCADE` 仅在物理删除项目行时生效，当前应用删除
+  项目为软删除（移入回收站并保留 library 项目行），因此导出记录仍保留。
 - **孤儿任务清理**：项目运行时构建（`handlers.ts getRuntime`）在 `JobRunner` 创建后调用
   `failOrphaned()`，把上一进程遗留的 `queued`/`running`/`paused` 任务标记为 `error`
   （`应用重启，任务已中断`，写入 `finishedAt`），不恢复任务；仍不阻塞打开/关闭/删除项目，
@@ -410,7 +420,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **Schema 版本**：`project.db` 升至 v7（新增 `style_profiles`）；`library.db` 升至 v2（新增
   `exports`）。均为 forward-only，旧数据保留；更高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
 - **限制与边界**：L2/L3 仅手动触发（无自动卷级/全书审阅，也无批量审阅/取消）；长线审阅
-  上下文只来自摘要/规划/状态切片/伏笔/角色卡，不读取草稿正文；导出仅 Markdown/JSON，不包含
+  上下文只来自摘要/规划/状态切片事实/伏笔/角色卡，不读取草稿正文；导出仅 Markdown/JSON，不包含
   封面/插图/排版/电子书打包，不做导出取消；文风档案仅项目级且不提供评分或质量门禁；L1
   审阅仍使用完整上下文（无独立 token 预算）；影响引擎仍只覆盖确定性事实依赖；成本只记录
   token，无货币估算/预算限额。

@@ -396,6 +396,30 @@ function readFactsSnapshot(db: SqliteDatabase): FactSnapshotRow[] {
   )
 }
 
+/** Tables L2/L3 jobs legitimately write (review results + persisted job rows). */
+const LONG_REVIEW_MUTABLE_TABLES = new Set(['review_runs', 'review_issues', 'jobs'])
+
+/**
+ * Full project-DB snapshot excluding only the tables long-review jobs are
+ * allowed to mutate (`review_runs`, `review_issues`, `jobs`). Ordering by
+ * rowid keeps the comparison deterministic across snapshot calls.
+ */
+function snapshotProjectState(db: SqliteDatabase): Record<string, unknown[]> {
+  const tables = queryRows<{ name: string }>(
+    db,
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+  )
+  const snapshot: Record<string, unknown[]> = {}
+  for (const table of tables) {
+    if (LONG_REVIEW_MUTABLE_TABLES.has(table.name)) continue
+    snapshot[table.name] = queryRows<Record<string, unknown>>(
+      db,
+      `SELECT * FROM "${table.name}" ORDER BY rowid`
+    )
+  }
+  return snapshot
+}
+
 function readFactsCount(db: SqliteDatabase): number {
   return countRows(db, 'facts')
 }
@@ -833,6 +857,8 @@ async function readAllFiles(root: string, files: readonly string[]): Promise<str
 }
 
 function seedPendingBlocker(flow: M6Flow, targetChapterId: string): string {
+  // Direct SQL seed keeps fixture setup deterministic; the assertions below
+  // still exercise the real ImpactService resolve path and ExportService gate.
   const changeSetId = newId()
   const impactItemId = newId()
   const now = nowIso()
@@ -988,6 +1014,15 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
           outputTokens: 30
         })
       )
+      expect(l1Usage).toContainEqual(
+        expect.objectContaining({
+          feature: 'review_l1',
+          providerId: FAKE_PROVIDER_ID,
+          model: FAKE_MODEL,
+          inputTokens: 30,
+          outputTokens: 5
+        })
+      )
     } finally {
       flow.dispose()
     }
@@ -1025,10 +1060,35 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
         factRows: readFactsSnapshot(flow.db),
         changeSets: countRows(flow.db, 'change_sets'),
         impactItems: countRows(flow.db, 'impact_items'),
-        canon: canonRevisionIds(flow)
+        canon: canonRevisionIds(flow),
+        projectState: snapshotProjectState(flow.db)
       }
       expect(before).toMatchObject({ facts: 4, changeSets: 0, impactItems: 0 })
       expect(before.canon.every((id) => id !== null)).toBe(true)
+      expect(Object.keys(before.projectState)).toEqual(
+        expect.arrayContaining([
+          'facts',
+          'fact_reveals',
+          'knowledge',
+          'events',
+          'fact_dependencies',
+          'foreshadows',
+          'foreshadow_links',
+          'summaries',
+          'chapters',
+          'chapter_revisions',
+          'change_sets',
+          'impact_items',
+          'entities',
+          'bible_entries',
+          'anchors',
+          'style_profiles',
+          'project'
+        ])
+      )
+      expect(before.projectState.review_runs).toBeUndefined()
+      expect(before.projectState.review_issues).toBeUndefined()
+      expect(before.projectState.jobs).toBeUndefined()
 
       // --- First L2 volume review through the persisted job service ---
       const callsBeforeL2 = flow.provider.calls.length
@@ -1184,6 +1244,7 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
       expect(flow.ledgerVersion()).toBe(3)
       expect(canonRevisionIds(flow)).toEqual(before.canon)
       expect(flow.impactService.getOverview().impactItems).toEqual([])
+      expect(snapshotProjectState(flow.db)).toEqual(before.projectState)
 
       // --- Dismiss one issue and re-run with the same multi-issue output ---
       const afterDismiss = flow.longReviews.dismissIssue(issueA.id, '测试驳回')
@@ -1406,6 +1467,19 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
       expect(flow.ledgerVersion()).toBe(3)
       expect(canonRevisionIds(flow)).toEqual(before.canon)
       expect(flow.impactService.getOverview().impactItems).toEqual([])
+      expect(snapshotProjectState(flow.db)).toEqual(before.projectState)
+
+      // Open L2/L3 issues never gate export; the markdown snapshot still succeeds.
+      const openLongIssues = longIssues.filter((issue) => issue.status === 'open')
+      expect(openLongIssues.some((issue) => issue.layer === 'L2')).toBe(true)
+      expect(openLongIssues.some((issue) => issue.layer === 'L3')).toBe(true)
+      const advisoryExport = await flow.exportsService.exportSnapshot({
+        format: 'markdown'
+      })
+      expect(advisoryExport).toMatchObject({ status: 'done', format: 'markdown' })
+      expect(dirname(advisoryExport.path)).toBe(join(flow.projectFolder, 'exports'))
+      expect((await listRelativeFiles(advisoryExport.path)).length).toBeGreaterThan(0)
+      expect(snapshotProjectState(flow.db)).toEqual(before.projectState)
     } finally {
       flow.dispose()
     }
