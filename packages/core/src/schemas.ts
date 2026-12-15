@@ -53,10 +53,13 @@ import {
   REVIEW_PRESETS,
   REVIEW_RUN_STATUSES,
   REVIEW_SCOPES,
+  STORY_DOCTOR_CORRECTION_STATUSES,
+  STORY_DOCTOR_RUN_STATUSES,
   STYLE_PROFILE_SCOPES,
   SUMMARY_STATUSES,
   TRUTH_STATUSES,
-  USAGE_FEATURES
+  USAGE_FEATURES,
+  type FactOverrideAction
 } from './enums'
 import type {
   AiProviderInput,
@@ -124,6 +127,11 @@ import type {
   ReviewRunView,
   StaleChapterView,
   StoryContract,
+  StoryDoctorAiCorrection,
+  StoryDoctorAiResult,
+  StoryDoctorProposalView,
+  StoryDoctorRunDetailView,
+  StoryDoctorRunSummaryView,
   StyleProfileInput,
   StyleProfileView,
   UsageFeatureSummary,
@@ -191,6 +199,8 @@ export const FactOverrideScopeSchema = z.enum(FACT_OVERRIDE_SCOPES)
 export const FactOverrideStatusSchema = z.enum(FACT_OVERRIDE_STATUSES)
 export const ConsistencyExceptionTargetTypeSchema = z.enum(CONSISTENCY_EXCEPTION_TARGET_TYPES)
 export const ConsistencyExceptionScopeSchema = z.enum(CONSISTENCY_EXCEPTION_SCOPES)
+export const StoryDoctorRunStatusSchema = z.enum(STORY_DOCTOR_RUN_STATUSES)
+export const StoryDoctorCorrectionStatusSchema = z.enum(STORY_DOCTOR_CORRECTION_STATUSES)
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -995,6 +1005,89 @@ export const ChapterFactsViewSchema: z.ZodType<ChapterFactsView> = z
   })
   .strict()
 
+type FactCorrectionActionFields = {
+  action: FactOverrideAction
+  factId?: string
+  patch?: FactOverridePayload
+  assertion?: FactOverridePayload
+}
+
+/** Shared action-specific validation for author requests and Story Doctor proposals. */
+function addFactCorrectionActionIssues(
+  value: FactCorrectionActionFields,
+  ctx: z.RefinementCtx
+): void {
+  if (value.action === 'suppress') {
+    if (value.factId === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '抑制事实需要提供 factId',
+        path: ['factId']
+      })
+    }
+    if (value.patch !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '抑制事实不需要 patch',
+        path: ['patch']
+      })
+    }
+    if (value.assertion !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '抑制事实不需要 assertion',
+        path: ['assertion']
+      })
+    }
+    return
+  }
+  if (value.action === 'replace') {
+    if (value.factId === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '替换事实需要提供 factId',
+        path: ['factId']
+      })
+    }
+    if (value.patch === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '替换事实需要提供 patch',
+        path: ['patch']
+      })
+    }
+    if (value.assertion !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '替换事实不需要 assertion',
+        path: ['assertion']
+      })
+    }
+    return
+  }
+  if (value.assertion === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '补充事实需要提供 assertion',
+      path: ['assertion']
+    })
+  }
+  if (value.factId !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '补充事实不需要 factId',
+      path: ['factId']
+    })
+  }
+  if (value.patch !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '补充事实不需要 patch',
+      path: ['patch']
+    })
+  }
+}
+
 // R16-style boundary: reason length is bounded here, but blank reasons reach
 // the repository so its Chinese `修正理由不能为空` error can surface.
 export const FactCorrectionRequestSchema: z.ZodType<FactCorrectionRequest> = z
@@ -1007,77 +1100,7 @@ export const FactCorrectionRequestSchema: z.ZodType<FactCorrectionRequest> = z
     reason: z.string().max(1000)
   })
   .strict()
-  .superRefine((request, ctx) => {
-    if (request.action === 'suppress') {
-      if (request.factId === undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: '抑制事实需要提供 factId',
-          path: ['factId']
-        })
-      }
-      if (request.patch !== undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: '抑制事实不需要 patch',
-          path: ['patch']
-        })
-      }
-      if (request.assertion !== undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: '抑制事实不需要 assertion',
-          path: ['assertion']
-        })
-      }
-      return
-    }
-    if (request.action === 'replace') {
-      if (request.factId === undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: '替换事实需要提供 factId',
-          path: ['factId']
-        })
-      }
-      if (request.patch === undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: '替换事实需要提供 patch',
-          path: ['patch']
-        })
-      }
-      if (request.assertion !== undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: '替换事实不需要 assertion',
-          path: ['assertion']
-        })
-      }
-      return
-    }
-    if (request.assertion === undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: '补充事实需要提供 assertion',
-        path: ['assertion']
-      })
-    }
-    if (request.factId !== undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: '补充事实不需要 factId',
-        path: ['factId']
-      })
-    }
-    if (request.patch !== undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: '补充事实不需要 patch',
-        path: ['patch']
-      })
-    }
-  })
+  .superRefine((request, ctx) => addFactCorrectionActionIssues(request, ctx))
 
 // ---------------------------------------------------------------------------
 // Style profiles, review inbox, and exports (M6)
@@ -1223,6 +1246,82 @@ export const ExportRecordViewSchema: z.ZodType<ExportRecordView> = z
     status: ExportRecordStatusSchema,
     error: z.string().nullable(),
     createdAt: z.string()
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Story Doctor (M7)
+// ---------------------------------------------------------------------------
+
+/** Strict model-output correction; reason/explanation are trimmed non-empty copy. */
+export const StoryDoctorAiCorrectionSchema: z.ZodType<StoryDoctorAiCorrection> = z
+  .object({
+    action: FactOverrideActionSchema,
+    chapterId: ExtractionIdSchema,
+    factId: ExtractionIdSchema.optional(),
+    patch: FactOverridePayloadSchema.optional(),
+    assertion: FactOverridePayloadSchema.optional(),
+    reason: z.string().trim().min(1).max(1000),
+    explanation: z.string().trim().min(1).max(1000),
+    confidence: z.number().min(0).max(1)
+  })
+  .strict()
+  .superRefine((correction, ctx) => addFactCorrectionActionIssues(correction, ctx))
+
+/** Strict model-output root; empty corrections are allowed for the service's error copy. */
+export const StoryDoctorAiResultSchema: z.ZodType<StoryDoctorAiResult> = z
+  .object({
+    interpretation: z.string().trim().min(1).max(2000),
+    corrections: z.array(StoryDoctorAiCorrectionSchema).max(8)
+  })
+  .strict()
+
+export const StoryDoctorProposalViewSchema: z.ZodType<StoryDoctorProposalView> = z
+  .object({
+    id: ExtractionIdSchema,
+    runId: ExtractionIdSchema,
+    chapterId: ExtractionIdSchema,
+    chapterTitle: z.string().nullable(),
+    chapterOrder: z.number().int().positive().nullable(),
+    action: FactOverrideActionSchema,
+    targetFactId: ExtractionIdSchema.nullable(),
+    targetFactLabel: z.string().nullable(),
+    patch: FactOverridePayloadSchema.nullable(),
+    assertion: FactOverridePayloadSchema.nullable(),
+    reason: z.string(),
+    explanation: z.string(),
+    confidence: z.number().min(0).max(1),
+    status: StoryDoctorCorrectionStatusSchema,
+    overrideId: ExtractionIdSchema.nullable(),
+    changeSetId: ExtractionIdSchema.nullable(),
+    createdAt: z.string(),
+    resolvedAt: z.string().nullable()
+  })
+  .strict()
+
+const StoryDoctorRunSummaryShape = {
+  id: ExtractionIdSchema,
+  message: z.string(),
+  interpretation: z.string(),
+  status: StoryDoctorRunStatusSchema,
+  model: z.string().nullable(),
+  promptVersionId: z.string().nullable(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  proposalCount: z.number().int().nonnegative(),
+  createdAt: z.string(),
+  resolvedAt: z.string().nullable()
+}
+
+export const StoryDoctorRunSummaryViewSchema: z.ZodType<StoryDoctorRunSummaryView> = z
+  .object(StoryDoctorRunSummaryShape)
+  .strict()
+
+export const StoryDoctorRunDetailViewSchema: z.ZodType<StoryDoctorRunDetailView> = z
+  .object({
+    ...StoryDoctorRunSummaryShape,
+    proposals: z.array(StoryDoctorProposalViewSchema),
+    impacts: z.array(ImpactPreviewItemSchema)
   })
   .strict()
 

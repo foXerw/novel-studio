@@ -219,7 +219,7 @@ interface FactRevealRow {
 }
 
 /**
- * Real file-backed M4 stack: temp workspace, library DB (v1), project DB (v5),
+ * Real file-backed M4 stack: temp workspace, library DB (v3), project DB (v8),
  * the approved 2-chapter blueprint, chapter/analysis/review services, a
  * persisted job runner, and a fake AI provider behind the real `resolveAi`
  * injection point. Nothing reaches the network.
@@ -602,8 +602,8 @@ describe('M4 review end-to-end flow with a fake provider', () => {
     const flow = createM4Flow()
     try {
       // --- Real databases and approved 2-chapter blueprint -----------------
-      expect(flow.librarySchemaVersion()).toBe(2)
-      expect(flow.projectSchemaVersion()).toBe(7)
+      expect(flow.librarySchemaVersion()).toBe(3)
+      expect(flow.projectSchemaVersion()).toBe(8)
 
       const chapters = flow.chapterService.list()
       expect(chapters).toHaveLength(2)

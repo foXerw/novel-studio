@@ -3,8 +3,8 @@ import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core
 
 /**
  * Drizzle mirror of the `library.db` tables created by
- * `migrations/library/001_init.sql` (M1) and `002_exports.sql` (M6); see
- * `docs/02-data-model.md` §2.
+ * `migrations/library/001_init.sql` (M1), `002_exports.sql` (M6), and
+ * `003_story_doctor_usage.sql` (M7); see `docs/02-data-model.md` §2.
  *
  * The SQL migrations own the physical schema; these definitions provide typed
  * query building. `series`, `editor_sessions`, and `templates` are deferred to

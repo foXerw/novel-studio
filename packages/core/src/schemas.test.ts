@@ -25,6 +25,7 @@ import type {
   ImpactEvidenceView,
   ImpactItemView,
   ImpactPreview,
+  ImpactPreviewItem,
   L0Issue,
   L1IssuePayload,
   L1Review,
@@ -39,6 +40,11 @@ import type {
   ReviewIssueView,
   ReviewRunView,
   StaleChapterView,
+  StoryDoctorAiCorrection,
+  StoryDoctorAiResult,
+  StoryDoctorProposalView,
+  StoryDoctorRunDetailView,
+  StoryDoctorRunSummaryView,
   StyleProfileInput,
   StyleProfileView,
   UsageSummary
@@ -83,6 +89,11 @@ import {
   ReviewIssueViewSchema,
   ReviewRunViewSchema,
   StaleChapterViewSchema,
+  StoryDoctorAiCorrectionSchema,
+  StoryDoctorAiResultSchema,
+  StoryDoctorProposalViewSchema,
+  StoryDoctorRunDetailViewSchema,
+  StoryDoctorRunSummaryViewSchema,
   StyleProfileInputSchema,
   StyleProfileViewSchema,
   UsageSummarySchema
@@ -92,7 +103,10 @@ import {
   EXPORT_RECORD_STATUSES,
   REVIEW_ISSUE_LAYERS,
   REVIEW_SCOPES,
-  STYLE_PROFILE_SCOPES
+  STORY_DOCTOR_CORRECTION_STATUSES,
+  STORY_DOCTOR_RUN_STATUSES,
+  STYLE_PROFILE_SCOPES,
+  USAGE_FEATURES
 } from './enums'
 
 const validProject: ProjectCreateInput = {
@@ -1927,5 +1941,385 @@ describe('ExportRecordViewSchema', () => {
     const missingError: Partial<ExportRecordView> = { ...validExportRecord }
     delete missingError.error
     expect(ExportRecordViewSchema.safeParse(missingError).success).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Story Doctor contracts (M7)
+// ---------------------------------------------------------------------------
+
+describe('M7 enums', () => {
+  it('exports the story doctor statuses and usage feature', () => {
+    expect(STORY_DOCTOR_RUN_STATUSES).toEqual(['proposed', 'applied', 'rejected', 'undone'])
+    expect(STORY_DOCTOR_CORRECTION_STATUSES).toEqual([
+      'proposed',
+      'applied',
+      'rejected',
+      'undone'
+    ])
+    expect(USAGE_FEATURES).toContain('story_doctor')
+  })
+})
+
+const validStoryDoctorSuppress: StoryDoctorAiCorrection = {
+  action: 'suppress',
+  chapterId: 'chapter-1',
+  factId: 'fact-1',
+  reason: '重复事实',
+  explanation: '同一事实在账本中存在两条记录',
+  confidence: 0.9
+}
+
+const validStoryDoctorReplace: StoryDoctorAiCorrection = {
+  action: 'replace',
+  chapterId: 'chapter-1',
+  factId: 'fact-1',
+  patch: { value: '新视' },
+  reason: '统一名称',
+  explanation: '前文使用新视，账本仍记录灵视',
+  confidence: 0.85
+}
+
+const validStoryDoctorAssert: StoryDoctorAiCorrection = {
+  action: 'assert',
+  chapterId: 'chapter-2',
+  assertion: { subjectId: 'entity-1', predicate: 'has_ability', objectId: 'entity-2' },
+  reason: '补充事实',
+  explanation: '第二章明确写到他获得新能力',
+  confidence: 0.8
+}
+
+const validStoryDoctorAiResult: StoryDoctorAiResult = {
+  interpretation: '作者希望把灵视统一为新视。',
+  corrections: [validStoryDoctorReplace]
+}
+
+const validStoryDoctorProposal: StoryDoctorProposalView = {
+  id: 'corr-1',
+  runId: 'run-1',
+  chapterId: 'chapter-1',
+  chapterTitle: '第一章 雨夜',
+  chapterOrder: 1,
+  action: 'replace',
+  targetFactId: 'fact-1',
+  targetFactLabel: '林昼 拥有能力：灵视',
+  patch: { value: '新视' },
+  assertion: null,
+  reason: '统一名称',
+  explanation: '前文使用新视',
+  confidence: 0.85,
+  status: 'proposed',
+  overrideId: null,
+  changeSetId: null,
+  createdAt: '2026-12-16T00:00:00.000Z',
+  resolvedAt: null
+}
+
+const validStoryDoctorRunSummary: StoryDoctorRunSummaryView = {
+  id: 'run-1',
+  message: '把灵视统一为新视',
+  interpretation: '作者希望统一能力名称。',
+  status: 'proposed',
+  model: 'model-a',
+  promptVersionId: 'story.doctor.v1',
+  inputTokens: 320,
+  outputTokens: 140,
+  proposalCount: 1,
+  createdAt: '2026-12-16T00:00:00.000Z',
+  resolvedAt: null
+}
+
+const validStoryDoctorImpact: ImpactPreviewItem = {
+  targetChapterId: 'chapter-2',
+  targetChapterTitle: '第二章 无光之城',
+  targetChapterOrder: 2,
+  severity: 'high',
+  reason: '下游章节仍引用旧事实',
+  suggestedFix: '修订第二章',
+  evidence: [{ evidenceType: 'fact', evidenceId: 'fact-2', quote: '他仍在使用灵视。' }]
+}
+
+const validStoryDoctorRunDetail: StoryDoctorRunDetailView = {
+  ...validStoryDoctorRunSummary,
+  proposals: [validStoryDoctorProposal],
+  impacts: [validStoryDoctorImpact]
+}
+
+describe('StoryDoctorAiCorrectionSchema', () => {
+  it('accepts suppress, replace, and assert shapes and trims reason/explanation', () => {
+    expect(StoryDoctorAiCorrectionSchema.parse(validStoryDoctorSuppress)).toEqual(
+      validStoryDoctorSuppress
+    )
+    expect(StoryDoctorAiCorrectionSchema.parse(validStoryDoctorReplace)).toEqual(
+      validStoryDoctorReplace
+    )
+    expect(StoryDoctorAiCorrectionSchema.parse(validStoryDoctorAssert)).toEqual(
+      validStoryDoctorAssert
+    )
+    expect(
+      StoryDoctorAiCorrectionSchema.parse({
+        ...validStoryDoctorSuppress,
+        reason: '  重复事实  ',
+        explanation: '  解释  '
+      })
+    ).toMatchObject({ reason: '重复事实', explanation: '解释' })
+  })
+
+  it('enforces action-specific factId, patch, and assertion requirements', () => {
+    const invalidCases: unknown[] = [
+      { ...validStoryDoctorSuppress, factId: undefined },
+      { ...validStoryDoctorSuppress, patch: { value: '新视' } },
+      { ...validStoryDoctorSuppress, assertion: { predicate: 'owns' } },
+      { ...validStoryDoctorReplace, factId: undefined },
+      { ...validStoryDoctorReplace, patch: undefined },
+      { ...validStoryDoctorReplace, assertion: { predicate: 'owns' } },
+      { ...validStoryDoctorAssert, assertion: undefined },
+      { ...validStoryDoctorAssert, factId: 'fact-1' },
+      { ...validStoryDoctorAssert, patch: { value: '新视' } },
+      { ...validStoryDoctorSuppress, action: 'delete' },
+      { ...validStoryDoctorSuppress, chapterId: '' },
+      { ...validStoryDoctorSuppress, factId: '' },
+      { ...validStoryDoctorReplace, patch: { predicate: 'bogus' } },
+      { ...validStoryDoctorSuppress, extra: true }
+    ]
+    for (const candidate of invalidCases) {
+      expect(StoryDoctorAiCorrectionSchema.safeParse(candidate).success).toBe(false)
+    }
+  })
+
+  it('bounds reason, explanation, confidence, and strict fields', () => {
+    for (const invalid of [
+      { reason: '' },
+      { reason: '   ' },
+      { reason: '理'.repeat(1001) },
+      { explanation: '' },
+      { explanation: '  ' },
+      { explanation: '解'.repeat(1001) },
+      { confidence: -0.01 },
+      { confidence: 1.01 },
+      { confidence: '0.5' }
+    ]) {
+      expect(
+        StoryDoctorAiCorrectionSchema.safeParse({ ...validStoryDoctorSuppress, ...invalid })
+          .success
+      ).toBe(false)
+    }
+    expect(
+      StoryDoctorAiCorrectionSchema.safeParse({
+        ...validStoryDoctorSuppress,
+        reason: '理'.repeat(1000),
+        explanation: '解'.repeat(1000),
+        confidence: 0
+      }).success
+    ).toBe(true)
+    expect(
+      StoryDoctorAiCorrectionSchema.safeParse({ ...validStoryDoctorSuppress, confidence: 1 }).success
+    ).toBe(true)
+  })
+})
+
+describe('StoryDoctorAiResultSchema', () => {
+  it('accepts a result and an empty corrections array', () => {
+    expect(StoryDoctorAiResultSchema.parse(validStoryDoctorAiResult)).toEqual(
+      validStoryDoctorAiResult
+    )
+    expect(
+      StoryDoctorAiResultSchema.parse({ interpretation: '无需修正', corrections: [] })
+    ).toEqual({ interpretation: '无需修正', corrections: [] })
+    expect(
+      StoryDoctorAiResultSchema.parse({
+        interpretation: '  统一名称  ',
+        corrections: [validStoryDoctorReplace]
+      })
+    ).toMatchObject({ interpretation: '统一名称' })
+  })
+
+  it('rejects invalid interpretation, too many corrections, invalid corrections, and extra keys', () => {
+    for (const interpretation of ['', '   ', '解'.repeat(2001)]) {
+      expect(
+        StoryDoctorAiResultSchema.safeParse({ interpretation, corrections: [] }).success
+      ).toBe(false)
+    }
+    expect(
+      StoryDoctorAiResultSchema.safeParse({
+        interpretation: '解'.repeat(2000),
+        corrections: []
+      }).success
+    ).toBe(true)
+    const eight = Array.from({ length: 8 }, () => validStoryDoctorReplace)
+    expect(
+      StoryDoctorAiResultSchema.safeParse({ interpretation: '八条', corrections: eight }).success
+    ).toBe(true)
+    expect(
+      StoryDoctorAiResultSchema.safeParse({
+        interpretation: '九条',
+        corrections: [...eight, validStoryDoctorReplace]
+      }).success
+    ).toBe(false)
+    expect(
+      StoryDoctorAiResultSchema.safeParse({
+        interpretation: '坏提案',
+        corrections: [{ ...validStoryDoctorSuppress, factId: undefined }]
+      }).success
+    ).toBe(false)
+    expect(StoryDoctorAiResultSchema.safeParse({ ...validStoryDoctorAiResult, extra: true }).success).toBe(
+      false
+    )
+  })
+})
+
+describe('StoryDoctorProposalViewSchema', () => {
+  it('accepts action-specific proposal views with nullable fields', () => {
+    expect(StoryDoctorProposalViewSchema.parse(validStoryDoctorProposal)).toEqual(
+      validStoryDoctorProposal
+    )
+    const assertProposal: StoryDoctorProposalView = {
+      ...validStoryDoctorProposal,
+      id: 'corr-2',
+      chapterId: 'chapter-2',
+      chapterTitle: null,
+      chapterOrder: null,
+      action: 'assert',
+      targetFactId: null,
+      targetFactLabel: null,
+      patch: null,
+      assertion: { subjectId: 'entity-1', predicate: 'has_ability', objectId: 'entity-2' },
+      status: 'applied',
+      overrideId: 'override-1',
+      changeSetId: 'change-set-1',
+      resolvedAt: '2026-12-16T01:00:00.000Z'
+    }
+    expect(StoryDoctorProposalViewSchema.parse(assertProposal)).toEqual(assertProposal)
+  })
+
+  it('rejects invalid enums, bounds, missing fields, and unknown keys', () => {
+    const invalidCases: Array<Record<string, unknown>> = [
+      { status: 'pending' },
+      { action: 'delete' },
+      { confidence: -0.1 },
+      { confidence: 1.1 },
+      { chapterOrder: 0 },
+      { chapterOrder: -1 },
+      { chapterOrder: 1.5 },
+      { id: '' },
+      { runId: '' },
+      { chapterId: '' },
+      { targetFactId: '' },
+      { overrideId: '' },
+      { changeSetId: '' },
+      { patch: { predicate: 'bogus' } },
+      { assertion: { predicate: 'bogus' } },
+      { extra: true }
+    ]
+    for (const patch of invalidCases) {
+      expect(
+        StoryDoctorProposalViewSchema.safeParse({ ...validStoryDoctorProposal, ...patch }).success
+      ).toBe(false)
+    }
+    const missingResolvedAt: Partial<StoryDoctorProposalView> = { ...validStoryDoctorProposal }
+    delete missingResolvedAt.resolvedAt
+    expect(StoryDoctorProposalViewSchema.safeParse(missingResolvedAt).success).toBe(false)
+  })
+})
+
+describe('StoryDoctorRunSummaryViewSchema', () => {
+  it('accepts proposed and resolved summaries', () => {
+    expect(StoryDoctorRunSummaryViewSchema.parse(validStoryDoctorRunSummary)).toEqual(
+      validStoryDoctorRunSummary
+    )
+    const resolved: StoryDoctorRunSummaryView = {
+      ...validStoryDoctorRunSummary,
+      status: 'undone',
+      model: null,
+      promptVersionId: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      proposalCount: 0,
+      resolvedAt: '2026-12-16T01:00:00.000Z'
+    }
+    expect(StoryDoctorRunSummaryViewSchema.parse(resolved)).toEqual(resolved)
+  })
+
+  it('rejects invalid enums, counts, missing fields, and unknown keys', () => {
+    const invalidCases: Array<Record<string, unknown>> = [
+      { status: 'done' },
+      { inputTokens: -1 },
+      { inputTokens: 1.5 },
+      { outputTokens: -1 },
+      { proposalCount: -1 },
+      { proposalCount: 0.5 },
+      { message: 123 },
+      { extra: true }
+    ]
+    for (const patch of invalidCases) {
+      expect(
+        StoryDoctorRunSummaryViewSchema.safeParse({ ...validStoryDoctorRunSummary, ...patch })
+          .success
+      ).toBe(false)
+    }
+    const missingResolvedAt: Partial<StoryDoctorRunSummaryView> = {
+      ...validStoryDoctorRunSummary
+    }
+    delete missingResolvedAt.resolvedAt
+    expect(StoryDoctorRunSummaryViewSchema.safeParse(missingResolvedAt).success).toBe(false)
+  })
+})
+
+describe('StoryDoctorRunDetailViewSchema', () => {
+  it('accepts details with proposals and impacts, including empty arrays', () => {
+    expect(StoryDoctorRunDetailViewSchema.parse(validStoryDoctorRunDetail)).toEqual(
+      validStoryDoctorRunDetail
+    )
+    expect(
+      StoryDoctorRunDetailViewSchema.parse({
+        ...validStoryDoctorRunSummary,
+        proposals: [],
+        impacts: []
+      })
+    ).toEqual({ ...validStoryDoctorRunSummary, proposals: [], impacts: [] })
+  })
+
+  it('rejects invalid nested proposals and impacts, missing arrays, and unknown keys', () => {
+    expect(
+      StoryDoctorRunDetailViewSchema.safeParse({
+        ...validStoryDoctorRunDetail,
+        proposals: [{ ...validStoryDoctorProposal, status: 'pending' }]
+      }).success
+    ).toBe(false)
+    expect(
+      StoryDoctorRunDetailViewSchema.safeParse({
+        ...validStoryDoctorRunDetail,
+        impacts: [{ ...validStoryDoctorImpact, severity: 'info' }]
+      }).success
+    ).toBe(false)
+    expect(
+      StoryDoctorRunDetailViewSchema.safeParse({
+        ...validStoryDoctorRunDetail,
+        impacts: [{ ...validStoryDoctorImpact, targetChapterOrder: 0 }]
+      }).success
+    ).toBe(false)
+    expect(
+      StoryDoctorRunDetailViewSchema.safeParse({
+        ...validStoryDoctorRunDetail,
+        impacts: [{ ...validStoryDoctorImpact, extra: true }]
+      }).success
+    ).toBe(false)
+    expect(
+      StoryDoctorRunDetailViewSchema.safeParse({
+        ...validStoryDoctorRunDetail,
+        impacts: [
+          {
+            ...validStoryDoctorImpact,
+            evidence: [{ ...validStoryDoctorImpact.evidence[0]!, evidenceId: null }]
+          }
+        ]
+      }).success
+    ).toBe(true)
+    expect(
+      StoryDoctorRunDetailViewSchema.safeParse({ ...validStoryDoctorRunDetail, extra: true }).success
+    ).toBe(false)
+    const missingImpacts: Partial<StoryDoctorRunDetailView> = { ...validStoryDoctorRunDetail }
+    delete missingImpacts.impacts
+    expect(StoryDoctorRunDetailViewSchema.safeParse(missingImpacts).success).toBe(false)
   })
 })

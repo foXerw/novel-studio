@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { AppError } from '@novel-studio/core'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { describe, expect, it } from 'vitest'
-import { exportRecords, projects } from './librarySchema'
+import { exportRecords, projects, usageLedger } from './librarySchema'
 import { LIBRARY_MIGRATIONS, applyLibraryMigrations } from './libraryMigrations'
+import { applyMigrationList } from './migrate'
 import { openSqlite, type SqliteDatabase } from './sqlite'
 
 interface LibraryFixture {
@@ -44,7 +46,7 @@ describe('librarySchema', () => {
   it('bundles the library migration SQL for packaged builds', () => {
     // R9: the SQL is imported with `?raw` so it ships inside `out/main/index.js`;
     // there is no migrations directory next to the packaged entry point.
-    expect(LIBRARY_MIGRATIONS).toHaveLength(2)
+    expect(LIBRARY_MIGRATIONS).toHaveLength(3)
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE projects')
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE backups')
     expect(LIBRARY_MIGRATIONS[1]).toMatchObject({
@@ -54,6 +56,18 @@ describe('librarySchema', () => {
     })
     expect(LIBRARY_MIGRATIONS[1].sql).toContain('CREATE TABLE exports')
     expect(LIBRARY_MIGRATIONS[1].sql).not.toContain('ALTER TABLE')
+    expect(LIBRARY_MIGRATIONS[2]).toMatchObject({
+      version: 3,
+      description: 'story doctor usage',
+      name: '003_story_doctor_usage.sql'
+    })
+    expect(LIBRARY_MIGRATIONS[2].sql).toContain('CREATE TABLE usage_ledger_new')
+    expect(LIBRARY_MIGRATIONS[2].sql).toContain('INSERT INTO usage_ledger_new')
+    expect(LIBRARY_MIGRATIONS[2].sql).toContain('DROP TABLE usage_ledger')
+    expect(LIBRARY_MIGRATIONS[2].sql).toContain(
+      'ALTER TABLE usage_ledger_new RENAME TO usage_ledger'
+    )
+    expect(LIBRARY_MIGRATIONS[2].sql).toContain("'story_doctor'")
   })
 
   it('creates the v2 exports table with documented columns, indexes, and checks', () => {
@@ -90,7 +104,8 @@ describe('librarySchema', () => {
         .all()
       expect(rows).toEqual([
         { version: 1, description: 'init' },
-        { version: 2, description: 'exports' }
+        { version: 2, description: 'exports' },
+        { version: 3, description: 'story doctor usage' }
       ])
 
       const now = new Date().toISOString()
@@ -212,6 +227,350 @@ describe('librarySchema', () => {
       expect(() =>
         insert.run(crypto.randomUUID(), 'Bad Status', join(fixture.dir, 'bad-status'), 'deleted', now, now)
       ).toThrow(/CHECK/)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('creates the v3 usage_ledger with documented columns and feature checks', () => {
+    const fixture = createLibraryFixture()
+    try {
+      const columns = fixture.sqlite
+        .prepare<[], { name: string }>('PRAGMA table_info(usage_ledger)')
+        .all()
+        .map((row) => row.name)
+      expect(columns).toEqual([
+        'id',
+        'project_id',
+        'feature',
+        'provider_id',
+        'model',
+        'input_tokens',
+        'output_tokens',
+        'cached_tokens',
+        'cost_estimate',
+        'created_at'
+      ])
+      // No indexes exist on usage_ledger in v1-v3.
+      expect(
+        fixture.sqlite
+          .prepare<[], { name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'usage_ledger' AND name NOT LIKE 'sqlite_%'"
+          )
+          .all()
+      ).toEqual([])
+
+      const now = new Date().toISOString()
+      const project = newProjectInput(fixture.dir)
+      fixture.db.insert(projects).values(project).run()
+      const insertUsage = fixture.sqlite.prepare<
+        [
+          string,
+          string | null,
+          string,
+          string | null,
+          string | null,
+          number,
+          number,
+          number,
+          number | null,
+          string
+        ]
+      >(
+        `INSERT INTO usage_ledger (
+           id, project_id, feature, provider_id, model, input_tokens, output_tokens,
+           cached_tokens, cost_estimate, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertUsage.run(
+        'usage-1',
+        project.id,
+        'story_doctor',
+        'provider-1',
+        'model-a',
+        100,
+        40,
+        5,
+        0.02,
+        now
+      )
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            {
+              project_id: string | null
+              feature: string
+              input_tokens: number
+              output_tokens: number
+              cached_tokens: number
+            }
+          >(
+            `SELECT project_id, feature, input_tokens, output_tokens, cached_tokens
+             FROM usage_ledger WHERE id = ?`
+          )
+          .get('usage-1')
+      ).toEqual({
+        project_id: project.id,
+        feature: 'story_doctor',
+        input_tokens: 100,
+        output_tokens: 40,
+        cached_tokens: 5
+      })
+
+      const insertDefaults = fixture.sqlite.prepare<[string, string, string]>(
+        'INSERT INTO usage_ledger (id, feature, created_at) VALUES (?, ?, ?)'
+      )
+      for (const feature of [
+        'blueprint',
+        'plan',
+        'generation',
+        'extraction',
+        'review_l1',
+        'review_l2',
+        'review_l3',
+        'summary',
+        'impact',
+        'import',
+        'other'
+      ]) {
+        expect(() => insertDefaults.run(`usage-${feature}`, feature, now)).not.toThrow()
+      }
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            {
+              project_id: string | null
+              provider_id: string | null
+              input_tokens: number
+              output_tokens: number
+              cached_tokens: number
+              cost_estimate: number | null
+            }
+          >(
+            `SELECT project_id, provider_id, input_tokens, output_tokens, cached_tokens,
+                    cost_estimate
+             FROM usage_ledger WHERE id = ?`
+          )
+          .get('usage-other')
+      ).toEqual({
+        project_id: null,
+        provider_id: null,
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_tokens: 0,
+        cost_estimate: null
+      })
+      expect(() => insertDefaults.run('usage-bad', 'review', now)).toThrow(/CHECK/)
+      expect(() => insertDefaults.run('usage-bad-2', 'doctor', now)).toThrow(/CHECK/)
+
+      // Deleting a project still nulls usage_ledger.project_id.
+      fixture.db.delete(projects).run()
+      expect(
+        fixture.sqlite
+          .prepare<[string], { project_id: string | null }>(
+            'SELECT project_id FROM usage_ledger WHERE id = ?'
+          )
+          .get('usage-1')
+      ).toEqual({ project_id: null })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('upgrades an existing v2 library database preserving usage rows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-library-v2-upgrade-'))
+    const sqlite = openSqlite(join(dir, 'library.db'))
+    try {
+      applyMigrationList(sqlite, LIBRARY_MIGRATIONS.slice(0, 2), 'library')
+      const now = new Date().toISOString()
+      sqlite
+        .prepare<[string, string, string, string, string]>(
+          'INSERT INTO projects (id, name, folder_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('project-1', '旧项目', join(dir, 'old-project'), now, now)
+      const insertUsage = sqlite.prepare<
+        [
+          string,
+          string | null,
+          string,
+          string | null,
+          string | null,
+          number,
+          number,
+          number,
+          number | null,
+          string
+        ]
+      >(
+        `INSERT INTO usage_ledger (
+           id, project_id, feature, provider_id, model, input_tokens, output_tokens,
+           cached_tokens, cost_estimate, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertUsage.run(
+        'usage-1',
+        'project-1',
+        'review_l2',
+        'provider-1',
+        'model-a',
+        60,
+        20,
+        7,
+        0.01,
+        now
+      )
+      insertUsage.run('usage-2', null, 'other', null, null, 1, 2, 0, null, '2026-12-15T10:00:00.000Z')
+      expect(
+        sqlite
+          .prepare<[], { version: number }>(
+            'SELECT version FROM schema_migrations ORDER BY version'
+          )
+          .all()
+      ).toEqual([{ version: 1 }, { version: 2 }])
+
+      applyLibraryMigrations(sqlite)
+
+      expect(
+        sqlite
+          .prepare<[], { version: number; description: string }>(
+            'SELECT version, description FROM schema_migrations ORDER BY version'
+          )
+          .all()
+      ).toEqual([
+        { version: 1, description: 'init' },
+        { version: 2, description: 'exports' },
+        { version: 3, description: 'story doctor usage' }
+      ])
+      expect(
+        sqlite
+          .prepare<[], Record<string, unknown>>('SELECT * FROM usage_ledger ORDER BY id')
+          .all()
+      ).toEqual([
+        {
+          id: 'usage-1',
+          project_id: 'project-1',
+          feature: 'review_l2',
+          provider_id: 'provider-1',
+          model: 'model-a',
+          input_tokens: 60,
+          output_tokens: 20,
+          cached_tokens: 7,
+          cost_estimate: 0.01,
+          created_at: now
+        },
+        {
+          id: 'usage-2',
+          project_id: null,
+          feature: 'other',
+          provider_id: null,
+          model: null,
+          input_tokens: 1,
+          output_tokens: 2,
+          cached_tokens: 0,
+          cost_estimate: null,
+          created_at: '2026-12-15T10:00:00.000Z'
+        }
+      ])
+
+      // story_doctor is accepted after the rebuild; invalid values stay rejected.
+      sqlite
+        .prepare<[string, string, string]>(
+          'INSERT INTO usage_ledger (id, feature, created_at) VALUES (?, ?, ?)'
+        )
+        .run('usage-doctor', 'story_doctor', now)
+      expect(
+        sqlite
+          .prepare<[string], { feature: string }>('SELECT feature FROM usage_ledger WHERE id = ?')
+          .get('usage-doctor')
+      ).toEqual({ feature: 'story_doctor' })
+      expect(() =>
+        sqlite
+          .prepare<[string, string, string]>(
+            'INSERT INTO usage_ledger (id, feature, created_at) VALUES (?, ?, ?)'
+          )
+          .run('usage-bad', 'story-doctor', now)
+      ).toThrow(/CHECK/)
+
+      // The project foreign key survives the rebuild.
+      expect(() =>
+        sqlite
+          .prepare<[string, string, string]>(
+            `INSERT INTO usage_ledger (id, project_id, feature, created_at)
+             VALUES (?, ?, 'story_doctor', ?)`
+          )
+          .run('usage-missing-project', 'missing-project', now)
+      ).toThrow(/FOREIGN KEY/)
+    } finally {
+      sqlite.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('mirrors story_doctor in the usage_ledger Drizzle enum', () => {
+    const fixture = createLibraryFixture()
+    try {
+      const now = new Date().toISOString()
+      fixture.db
+        .insert(usageLedger)
+        .values({
+          id: 'usage-doctor',
+          projectId: null,
+          feature: 'story_doctor',
+          providerId: 'provider-1',
+          model: 'model-a',
+          inputTokens: 100,
+          outputTokens: 40,
+          cachedTokens: 5,
+          costEstimate: 0.02,
+          createdAt: now
+        })
+        .run()
+      expect(fixture.db.select().from(usageLedger).all()).toEqual([
+        {
+          id: 'usage-doctor',
+          projectId: null,
+          feature: 'story_doctor',
+          providerId: 'provider-1',
+          model: 'model-a',
+          inputTokens: 100,
+          outputTokens: 40,
+          cachedTokens: 5,
+          costEstimate: 0.02,
+          createdAt: now
+        }
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('refuses a library database written by a newer schema', () => {
+    const fixture = createLibraryFixture()
+    try {
+      fixture.sqlite
+        .prepare<[number, string, string]>(
+          'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
+        )
+        .run(4, 'future', new Date().toISOString())
+      let error: unknown
+      try {
+        applyLibraryMigrations(fixture.sqlite)
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect((error as AppError).message).toContain('版本 4')
+      expect(
+        fixture.sqlite
+          .prepare<[], { version: number }>(
+            'SELECT version FROM schema_migrations ORDER BY version'
+          )
+          .all()
+          .map((row) => row.version)
+      ).toEqual([1, 2, 3, 4])
     } finally {
       dispose(fixture)
     }

@@ -313,7 +313,7 @@ interface FactSnapshotRow {
 }
 
 /**
- * Real file-backed M6 stack: temp workspace, library DB (v2), project DB (v7),
+ * Real file-backed M6 stack: temp workspace, library DB (v3), project DB (v8),
  * approved 2-volume/4-chapter blueprint, registry/repositories/services, a
  * persisted job runner, and a fake AI provider behind the real `resolveAi`
  * injection point. Nothing reaches the network.
@@ -915,8 +915,8 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
   it('saves a style profile, injects it into preview and L1 review, and leaves absent-profile flows unchanged', async () => {
     const flow = createM6Flow()
     try {
-      expect(flow.librarySchemaVersion()).toBe(2)
-      expect(flow.projectSchemaVersion()).toBe(7)
+      expect(flow.librarySchemaVersion()).toBe(3)
+      expect(flow.projectSchemaVersion()).toBe(8)
 
       const ch1 = flow.chapterIds.c1
       const draft = flow.chapters.createDraft(

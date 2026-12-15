@@ -14,7 +14,8 @@ export const JOB_TYPES = [
   'impact',
   'summary',
   'import',
-  'export'
+  'export',
+  'story_doctor'
 ] as const
 export type JobType = (typeof JOB_TYPES)[number]
 

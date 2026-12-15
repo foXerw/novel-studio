@@ -14,6 +14,7 @@ import {
   consistencyExceptions,
   entities,
   entityAliases,
+  factCorrections,
   factDependencies,
   factOverrides,
   impactEvidence,
@@ -23,6 +24,7 @@ import {
   project,
   reviewIssues,
   reviewRuns,
+  storyDoctorRuns,
   styleProfiles
 } from './projectSchema'
 import { openSqlite, type SqliteDatabase } from './sqlite'
@@ -81,6 +83,7 @@ const PROJECT_TABLES = [
   'events',
   'extraction_runs',
   'fact_candidates',
+  'fact_corrections',
   'fact_dependencies',
   'fact_overrides',
   'fact_reveals',
@@ -97,6 +100,7 @@ const PROJECT_TABLES = [
   'review_issues',
   'review_runs',
   'schema_migrations',
+  'story_doctor_runs',
   'style_profiles',
   'summaries',
   'volumes'
@@ -126,9 +130,18 @@ const V6_REVISION_TABLES = [
 
 const V7_QUALITY_TABLES = ['style_profiles']
 
+const V8_STORY_DOCTOR_TABLES = ['fact_corrections', 'story_doctor_runs']
+
 function columnNames(db: SqliteDatabase, table: string): string[] {
   return db
     .prepare<[], { name: string }>(`PRAGMA table_info(${table})`)
+    .all()
+    .map((row) => row.name)
+}
+
+function indexColumns(db: SqliteDatabase, index: string): string[] {
+  return db
+    .prepare<[], { name: string }>(`PRAGMA index_info(${index})`)
     .all()
     .map((row) => row.name)
 }
@@ -143,17 +156,18 @@ function indexNames(db: SqliteDatabase): string[] {
 }
 
 describe('applyProjectMigrations', () => {
-  it('creates exactly the v7 project tables from bundled SQL', () => {
+  it('creates exactly the v8 project tables from bundled SQL', () => {
     const fixture = createFixture()
     try {
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V3_CONSISTENCY_TABLES))
       expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V6_REVISION_TABLES))
       expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V7_QUALITY_TABLES))
+      expect(tableNames(fixture.sqlite)).toEqual(expect.arrayContaining(V8_STORY_DOCTOR_TABLES))
 
       // The migration SQL is imported as a string by Vite (`?raw`), not read from
       // a filesystem path that would be missing under electron-vite's `out/`.
-      expect(PROJECT_MIGRATIONS).toHaveLength(7)
+      expect(PROJECT_MIGRATIONS).toHaveLength(8)
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE entities')
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE jobs')
       expect(PROJECT_MIGRATIONS[0]!.sql).not.toContain('CREATE TABLE chapters')
@@ -226,9 +240,23 @@ describe('applyProjectMigrations', () => {
         'CREATE INDEX idx_style_profiles_entity'
       )
       expect(PROJECT_MIGRATIONS[6]!.sql).not.toContain('ALTER TABLE')
+      expect(PROJECT_MIGRATIONS[7]).toMatchObject({
+        version: 8,
+        description: 'story doctor',
+        name: '008_story_doctor.sql'
+      })
+      // v8 adds two story doctor tables and rebuilds jobs to admit story_doctor.
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE TABLE story_doctor_runs')
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE TABLE fact_corrections')
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('INSERT INTO jobs_new')
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('DROP TABLE jobs')
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('ALTER TABLE jobs_new RENAME TO jobs')
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE INDEX idx_jobs_status')
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE INDEX idx_jobs_type')
+      expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE INDEX idx_jobs_created_at')
 
       const rows = migrationRows(fixture.sqlite)
-      expect(rows).toHaveLength(7)
+      expect(rows).toHaveLength(8)
       expect(rows[0]).toMatchObject({ version: 1, description: 'init' })
       expect(rows[1]).toMatchObject({ version: 2, description: 'chapters' })
       expect(rows[2]).toMatchObject({ version: 3, description: 'consistency' })
@@ -236,6 +264,7 @@ describe('applyProjectMigrations', () => {
       expect(rows[4]).toMatchObject({ version: 5, description: 'review prompt version' })
       expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
       expect(rows[6]).toMatchObject({ version: 7, description: 'quality' })
+      expect(rows[7]).toMatchObject({ version: 8, description: 'story doctor' })
       expect(Number.isFinite(Date.parse(rows[0]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[1]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[2]!.applied_at))).toBe(true)
@@ -243,6 +272,7 @@ describe('applyProjectMigrations', () => {
       expect(Number.isFinite(Date.parse(rows[4]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[5]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[6]!.applied_at))).toBe(true)
+      expect(Number.isFinite(Date.parse(rows[7]!.applied_at))).toBe(true)
     } finally {
       dispose(fixture)
     }
@@ -1233,7 +1263,438 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('migrates v1 to v7 with chapter, volume, revision, summary, and consistency tables', () => {
+  it('creates the v8 story doctor tables with the documented columns', () => {
+    const fixture = createFixture()
+    try {
+      expect(columnNames(fixture.sqlite, 'story_doctor_runs')).toEqual([
+        'id',
+        'message',
+        'interpretation',
+        'status',
+        'model',
+        'prompt_version_id',
+        'input_tokens',
+        'output_tokens',
+        'created_at',
+        'resolved_at'
+      ])
+      expect(columnNames(fixture.sqlite, 'fact_corrections')).toEqual([
+        'id',
+        'run_id',
+        'chapter_id',
+        'action',
+        'fact_id',
+        'payload_json',
+        'reason',
+        'explanation',
+        'confidence',
+        'status',
+        'override_id',
+        'change_set_id',
+        'created_at',
+        'resolved_at'
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('adds the documented v8 story doctor indexes and preserves the job indexes', () => {
+    const fixture = createFixture()
+    try {
+      expect(indexNames(fixture.sqlite)).toEqual(
+        expect.arrayContaining([
+          'idx_story_doctor_runs_created_at',
+          'idx_fact_corrections_run_id',
+          'idx_fact_corrections_status',
+          'idx_jobs_status',
+          'idx_jobs_type',
+          'idx_jobs_created_at'
+        ])
+      )
+      expect(indexColumns(fixture.sqlite, 'idx_story_doctor_runs_created_at')).toEqual([
+        'created_at'
+      ])
+      expect(indexColumns(fixture.sqlite, 'idx_fact_corrections_run_id')).toEqual(['run_id'])
+      expect(indexColumns(fixture.sqlite, 'idx_fact_corrections_status')).toEqual(['status'])
+      expect(indexColumns(fixture.sqlite, 'idx_jobs_status')).toEqual(['status'])
+      expect(indexColumns(fixture.sqlite, 'idx_jobs_type')).toEqual(['type'])
+      expect(indexColumns(fixture.sqlite, 'idx_jobs_created_at')).toEqual(['created_at'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('enforces v8 story doctor defaults, checks, foreign keys, and cascade', () => {
+    const fixture = createFixture()
+    try {
+      const now = nowIso()
+      const insertRun = fixture.sqlite.prepare<[string, string, string, string, string]>(
+        `INSERT INTO story_doctor_runs (id, message, interpretation, status, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      insertRun.run('run-1', '主角不该杀死师父', '理解为修正事实', 'proposed', now)
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            {
+              model: string | null
+              prompt_version_id: string | null
+              input_tokens: number
+              output_tokens: number
+              resolved_at: string | null
+              status: string
+            }
+          >(
+            `SELECT model, prompt_version_id, input_tokens, output_tokens, resolved_at, status
+             FROM story_doctor_runs WHERE id = ?`
+          )
+          .get('run-1')
+      ).toEqual({
+        model: null,
+        prompt_version_id: null,
+        input_tokens: 0,
+        output_tokens: 0,
+        resolved_at: null,
+        status: 'proposed'
+      })
+      for (const status of ['proposed', 'applied', 'rejected', 'undone']) {
+        expect(() =>
+          fixture.sqlite
+            .prepare<[string, string]>('UPDATE story_doctor_runs SET status = ? WHERE id = ?')
+            .run(status, 'run-1')
+        ).not.toThrow()
+      }
+      expect(() =>
+        fixture.sqlite
+          .prepare<[string, string]>('UPDATE story_doctor_runs SET status = ? WHERE id = ?')
+          .run('pending', 'run-1')
+      ).toThrow(/CHECK/)
+      expect(() => insertRun.run('run-bad', '消息', '解释', 'pending', now)).toThrow(/CHECK/)
+
+      const insertCorrection = fixture.sqlite.prepare<
+        [string, string, string, string, string, string, number, string]
+      >(
+        `INSERT INTO fact_corrections (
+           id, run_id, chapter_id, action, reason, explanation, confidence, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertCorrection.run('corr-1', 'run-1', 'chapter-1', 'suppress', '重复事实', '模型解释', 0.9, now)
+      expect(
+        fixture.sqlite
+          .prepare<
+            [string],
+            {
+              payload_json: string
+              status: string
+              fact_id: string | null
+              override_id: string | null
+              change_set_id: string | null
+              resolved_at: string | null
+            }
+          >(
+            `SELECT payload_json, status, fact_id, override_id, change_set_id, resolved_at
+             FROM fact_corrections WHERE id = ?`
+          )
+          .get('corr-1')
+      ).toEqual({
+        payload_json: '{}',
+        status: 'proposed',
+        fact_id: null,
+        override_id: null,
+        change_set_id: null,
+        resolved_at: null
+      })
+      for (const action of ['suppress', 'replace', 'assert']) {
+        expect(() =>
+          insertCorrection.run(
+            `corr-${action}`,
+            'run-1',
+            'chapter-1',
+            action,
+            '理由',
+            '解释',
+            0.5,
+            now
+          )
+        ).not.toThrow()
+      }
+      for (const status of ['proposed', 'applied', 'rejected', 'undone']) {
+        expect(() =>
+          fixture.sqlite
+            .prepare<[string, string]>('UPDATE fact_corrections SET status = ? WHERE id = ?')
+            .run(status, 'corr-1')
+        ).not.toThrow()
+      }
+      expect(() =>
+        fixture.sqlite
+          .prepare<[string, string]>('UPDATE fact_corrections SET status = ? WHERE id = ?')
+          .run('done', 'corr-1')
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertCorrection.run(
+          'corr-bad-action',
+          'run-1',
+          'chapter-1',
+          'delete',
+          '理由',
+          '解释',
+          0.5,
+          now
+        )
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertCorrection.run(
+          'corr-bad-run',
+          'missing-run',
+          'chapter-1',
+          'suppress',
+          '理由',
+          '解释',
+          0.5,
+          now
+        )
+      ).toThrow(/FOREIGN KEY/)
+
+      // Deleting a run cascades its corrections.
+      fixture.sqlite.prepare<[string]>('DELETE FROM story_doctor_runs WHERE id = ?').run('run-1')
+      expect(
+        fixture.sqlite
+          .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM fact_corrections')
+          .get()
+      ).toEqual({ count: 0 })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('upgrades an existing v7 database preserving jobs rows and indexes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v8-upgrade-'))
+    const db = openSqlite(join(dir, 'project.db'))
+    try {
+      applyMigrationList(db, PROJECT_MIGRATIONS.slice(0, 7), 'project')
+      const now = nowIso()
+      const insertJob = db.prepare<
+        [
+          string,
+          string,
+          string | null,
+          string | null,
+          string,
+          number,
+          number,
+          string | null,
+          string | null,
+          string | null,
+          string | null,
+          number,
+          number,
+          number | null,
+          string | null,
+          number,
+          string,
+          string | null,
+          string | null
+        ]
+      >(
+        `INSERT INTO jobs (
+           id, type, target_type, target_id, status, priority, progress, input_json,
+           output_json, model, prompt_version_id, input_tokens, output_tokens,
+           cost_estimate, error, cancel_requested, created_at, started_at, finished_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      insertJob.run(
+        'job-done',
+        'review',
+        'chapter',
+        'chapter-1',
+        'done',
+        3,
+        1,
+        '{"scope":"all"}',
+        '{"ok":true}',
+        'model-a',
+        'review.l1.v1',
+        120,
+        45,
+        0.012,
+        null,
+        0,
+        now,
+        '2026-12-16T00:00:00.000Z',
+        '2026-12-16T00:01:00.000Z'
+      )
+      insertJob.run(
+        'job-running',
+        'generation',
+        'chapter',
+        'chapter-2',
+        'running',
+        1,
+        0.4,
+        '{"chapterId":"chapter-2"}',
+        null,
+        'model-b',
+        null,
+        80,
+        0,
+        null,
+        null,
+        1,
+        now,
+        '2026-12-16T00:02:00.000Z',
+        null
+      )
+      const before = db
+        .prepare<[], Record<string, unknown>>('SELECT * FROM jobs ORDER BY id')
+        .all()
+      expect(before).toHaveLength(2)
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+
+      applyProjectMigrations(db)
+
+      const after = db
+        .prepare<[], Record<string, unknown>>('SELECT * FROM jobs ORDER BY id')
+        .all()
+      expect(after).toEqual(before)
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+      expect(migrationRows(db)[7]).toMatchObject({ version: 8, description: 'story doctor' })
+      expect(tableNames(db)).toEqual(PROJECT_TABLES)
+
+      // Rebuilt indexes still exist and serve queries.
+      expect(indexNames(db)).toEqual(
+        expect.arrayContaining(['idx_jobs_status', 'idx_jobs_type', 'idx_jobs_created_at'])
+      )
+      expect(
+        db
+          .prepare<[string], { id: string }>(
+            'SELECT id FROM jobs INDEXED BY idx_jobs_type WHERE type = ?'
+          )
+          .all('review')
+      ).toEqual([{ id: 'job-done' }])
+      expect(
+        db
+          .prepare<[string], { id: string }>(
+            'SELECT id FROM jobs INDEXED BY idx_jobs_status WHERE status = ?'
+          )
+          .all('running')
+      ).toEqual([{ id: 'job-running' }])
+      expect(
+        db
+          .prepare<[string], { id: string }>(
+            'SELECT id FROM jobs INDEXED BY idx_jobs_created_at WHERE created_at = ?'
+          )
+          .all(now)
+      ).toHaveLength(2)
+      expect(db.pragma('integrity_check', { simple: true })).toBe('ok')
+
+      // story_doctor is accepted after the rebuild; invalid types stay rejected.
+      db.prepare<[string, string, string]>(
+        'INSERT INTO jobs (id, type, created_at) VALUES (?, ?, ?)'
+      ).run('job-doctor', 'story_doctor', now)
+      expect(db.prepare('SELECT type, status FROM jobs WHERE id = ?').get('job-doctor')).toEqual({
+        type: 'story_doctor',
+        status: 'queued'
+      })
+      expect(() =>
+        db
+          .prepare<[string, string, string]>(
+            'INSERT INTO jobs (id, type, created_at) VALUES (?, ?, ?)'
+          )
+          .run('job-bad', 'doctor', now)
+      ).toThrow(/CHECK/)
+
+      // New v8 tables are writable after the upgrade.
+      db.prepare<[string, string, string, string, string]>(
+        `INSERT INTO story_doctor_runs (id, message, interpretation, status, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run('run-1', '消息', '解释', 'proposed', now)
+      db.prepare<[string, string, string, string, string, string, number, string]>(
+        `INSERT INTO fact_corrections (
+           id, run_id, chapter_id, action, reason, explanation, confidence, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run('corr-1', 'run-1', 'chapter-1', 'assert', '补充', '解释', 0.8, now)
+      expect(
+        db.prepare('SELECT action, status FROM fact_corrections WHERE id = ?').get('corr-1')
+      ).toEqual({ action: 'assert', status: 'proposed' })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('mirrors the v8 story doctor tables in the Drizzle schema', () => {
+    const fixture = createFixture()
+    try {
+      const now = nowIso()
+      fixture.db
+        .insert(storyDoctorRuns)
+        .values({
+          id: 'run-1',
+          message: '修正主角能力',
+          interpretation: '把灵视改为灵感',
+          status: 'proposed',
+          model: 'model-a',
+          promptVersionId: 'story.doctor.v1',
+          inputTokens: 300,
+          outputTokens: 120,
+          createdAt: now,
+          resolvedAt: null
+        })
+        .run()
+      fixture.db
+        .insert(factCorrections)
+        .values({
+          id: 'corr-1',
+          runId: 'run-1',
+          chapterId: 'chapter-1',
+          action: 'replace',
+          factId: 'fact-1',
+          payloadJson: '{"patch":{"value":"灵感"}}',
+          reason: '统一能力名',
+          explanation: '前后文使用不同能力名',
+          confidence: 0.92,
+          status: 'proposed',
+          overrideId: null,
+          changeSetId: null,
+          createdAt: now,
+          resolvedAt: null
+        })
+        .run()
+
+      expect(
+        fixture.db
+          .select({
+            status: storyDoctorRuns.status,
+            inputTokens: storyDoctorRuns.inputTokens,
+            promptVersionId: storyDoctorRuns.promptVersionId
+          })
+          .from(storyDoctorRuns)
+          .where(eq(storyDoctorRuns.id, 'run-1'))
+          .get()
+      ).toEqual({ status: 'proposed', inputTokens: 300, promptVersionId: 'story.doctor.v1' })
+      expect(
+        fixture.db
+          .select({
+            action: factCorrections.action,
+            payloadJson: factCorrections.payloadJson,
+            confidence: factCorrections.confidence
+          })
+          .from(factCorrections)
+          .where(eq(factCorrections.id, 'corr-1'))
+          .get()
+      ).toEqual({
+        action: 'replace',
+        payloadJson: '{"patch":{"value":"灵感"}}',
+        confidence: 0.92
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('migrates v1 to v8 with chapter, volume, revision, summary, and consistency tables', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v2-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1265,7 +1726,7 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 7 })
+      ).toEqual({ version: 8 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -1305,14 +1766,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 7 })
+      ).toEqual({ version: 8 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v2 database to v7 without losing data', () => {
+  it('upgrades an existing v2 database to v8 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v3-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1356,14 +1817,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 7 })
+      ).toEqual({ version: 8 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v3 database to v7 without losing data', () => {
+  it('upgrades an existing v3 database to v8 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v4-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1387,7 +1848,7 @@ describe('applyProjectMigrations', () => {
 
       applyProjectMigrations(db)
 
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
       expect(
         db
           .prepare<
@@ -1417,7 +1878,7 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('upgrades an existing v5 database to v7 without losing data', () => {
+  it('upgrades an existing v5 database to v8 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v6-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1452,9 +1913,10 @@ describe('applyProjectMigrations', () => {
       applyProjectMigrations(db)
 
       const rows = migrationRows(db)
-      expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+      expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
       expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
       expect(rows[6]).toMatchObject({ version: 7, description: 'quality' })
+      expect(rows[7]).toMatchObject({ version: 8, description: 'story doctor' })
       expect(tableNames(db)).toEqual(PROJECT_TABLES)
       for (const table of V6_REVISION_TABLES) {
         expect(
@@ -1462,6 +1924,11 @@ describe('applyProjectMigrations', () => {
         ).toEqual({ count: 0 })
       }
       for (const table of V7_QUALITY_TABLES) {
+        expect(
+          db.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()
+        ).toEqual({ count: 0 })
+      }
+      for (const table of V8_STORY_DOCTOR_TABLES) {
         expect(
           db.prepare<[], { count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).get()
         ).toEqual({ count: 0 })
@@ -1508,6 +1975,26 @@ describe('applyProjectMigrations', () => {
       expect(
         db.prepare('SELECT scope, name FROM style_profiles WHERE id = ?').get('style-1')
       ).toEqual({ scope: 'project', name: '升级后的文风' })
+
+      // New v8 tables are writable and jobs accept story_doctor after the upgrade.
+      db.prepare<[string, string, string, string, string]>(
+        `INSERT INTO story_doctor_runs (id, message, interpretation, status, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run('run-1', '升级后的消息', '升级后的解读', 'proposed', now)
+      db.prepare<[string, string, string, string, string, string, number, string]>(
+        `INSERT INTO fact_corrections (
+           id, run_id, chapter_id, action, reason, explanation, confidence, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run('corr-1', 'run-1', 'chapter-1', 'assert', '补充', '解释', 0.8, now)
+      expect(
+        db.prepare('SELECT action, status FROM fact_corrections WHERE id = ?').get('corr-1')
+      ).toEqual({ action: 'assert', status: 'proposed' })
+      db.prepare<[string, string, string]>(
+        'INSERT INTO jobs (id, type, created_at) VALUES (?, ?, ?)'
+      ).run('job-doctor', 'story_doctor', now)
+      expect(db.prepare('SELECT type FROM jobs WHERE id = ?').get('job-doctor')).toEqual({
+        type: 'story_doctor'
+      })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -1521,7 +2008,7 @@ describe('applyProjectMigrations', () => {
       applyProjectMigrations(db)
       db.prepare<[number, string, string]>(
         'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
-      ).run(8, 'future', nowIso())
+      ).run(9, 'future', nowIso())
 
       let error: unknown
       try {
@@ -1532,8 +2019,8 @@ describe('applyProjectMigrations', () => {
 
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect((error as AppError).message).toContain('版本 8')
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+      expect((error as AppError).message).toContain('版本 9')
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -1779,7 +2266,9 @@ describe('applyProjectMigrations', () => {
         .run()
 
       expect(() => applyProjectMigrations(fixture.sqlite)).not.toThrow()
-      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+      expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([
+        1, 2, 3, 4, 5, 6, 7, 8
+      ])
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(fixture.db.select().from(entities).all()).toHaveLength(1)
     } finally {
@@ -2050,15 +2539,18 @@ describe('applyProjectMigrations', () => {
           'project'
         )
 
-      apply(8, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
+      apply(9, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
       expect(tableNames(fixture.sqlite)).toContain('bundled_ok')
 
       expect(() =>
-        apply(9, 'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);')
-      ).toThrow(/009_test\.sql/)
+        apply(
+          10,
+          'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);'
+        )
+      ).toThrow(/010_test\.sql/)
       expect(tableNames(fixture.sqlite)).not.toContain('bundled_bad')
       expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([
-        1, 2, 3, 4, 5, 6, 7, 8
+        1, 2, 3, 4, 5, 6, 7, 8, 9
       ])
     } finally {
       dispose(fixture)

@@ -238,6 +238,7 @@ export const USAGE_FEATURES = [
   'summary',
   'impact',
   'import',
+  'story_doctor',
   'other'
 ] as const
 export type UsageFeature = (typeof USAGE_FEATURES)[number]
@@ -326,3 +327,18 @@ export type ExportFormat = (typeof EXPORT_FORMATS)[number]
 
 export const EXPORT_RECORD_STATUSES = ['running', 'done', 'error'] as const
 export type ExportRecordStatus = (typeof EXPORT_RECORD_STATUSES)[number]
+
+// ---------------------------------------------------------------------------
+// Story Doctor and rollback (M7)
+// ---------------------------------------------------------------------------
+
+export const STORY_DOCTOR_RUN_STATUSES = ['proposed', 'applied', 'rejected', 'undone'] as const
+export type StoryDoctorRunStatus = (typeof STORY_DOCTOR_RUN_STATUSES)[number]
+
+export const STORY_DOCTOR_CORRECTION_STATUSES = [
+  'proposed',
+  'applied',
+  'rejected',
+  'undone'
+] as const
+export type StoryDoctorCorrectionStatus = (typeof STORY_DOCTOR_CORRECTION_STATUSES)[number]

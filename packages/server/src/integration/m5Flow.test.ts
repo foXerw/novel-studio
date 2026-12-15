@@ -168,7 +168,7 @@ interface M5EntityIds {
 }
 
 /**
- * Real file-backed M5 stack: temp workspace, library DB (v1), project DB (v6),
+ * Real file-backed M5 stack: temp workspace, library DB (v3), project DB (v8),
  * the approved 3-chapter blueprint, registry/repositories/services, a persisted
  * job runner, and a fake AI provider behind the real `resolveAi` injection
  * point. Nothing reaches the network.
@@ -869,8 +869,8 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
   it('revises chapter 1 through preview, impact repair, and downstream recommit', async () => {
     const flow = createM5Flow()
     try {
-      expect(flow.librarySchemaVersion()).toBe(2)
-      expect(flow.projectSchemaVersion()).toBe(7)
+      expect(flow.librarySchemaVersion()).toBe(3)
+      expect(flow.projectSchemaVersion()).toBe(8)
       const ch1 = flow.chapterIds[0]!
       const ch2 = flow.chapterIds[1]!
       const ch3 = flow.chapterIds[2]!

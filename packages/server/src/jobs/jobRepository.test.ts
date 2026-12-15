@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
-import { JobRepository, ORPHANED_JOB_ERROR } from './jobRepository'
+import { JOB_TYPES, JobRepository, ORPHANED_JOB_ERROR } from './jobRepository'
 
 const NOW = '2026-12-15T10:00:00.000Z'
 
@@ -165,6 +165,31 @@ describe('JobRepository.failOrphaned', () => {
 
       expect(fixture.repo.failOrphaned(NOW)).toBe(0)
       expect(fixture.repo.get(done.id)).toMatchObject({ status: 'done' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('supports story_doctor jobs and rejects invalid job types', () => {
+    const fixture = createFixture()
+    try {
+      expect(JOB_TYPES).toContain('story_doctor')
+      const job = fixture.repo.create({
+        type: 'story_doctor',
+        targetType: 'project',
+        targetId: 'p1',
+        inputJson: '{"message":"修正主角能力"}'
+      })
+      expect(job).toMatchObject({ type: 'story_doctor', status: 'queued' })
+      expect(rawRow(fixture.sqlite, job.id).type).toBe('story_doctor')
+
+      expect(() =>
+        fixture.sqlite
+          .prepare<[string, string, string]>(
+            'INSERT INTO jobs (id, type, created_at) VALUES (?, ?, ?)'
+          )
+          .run('job-bad', 'doctor', NOW)
+      ).toThrow(/CHECK/)
     } finally {
       dispose(fixture)
     }

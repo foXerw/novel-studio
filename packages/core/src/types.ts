@@ -48,6 +48,8 @@ import type {
   ReviewPreset,
   ReviewRunStatus,
   ReviewScope,
+  StoryDoctorCorrectionStatus,
+  StoryDoctorRunStatus,
   StyleProfileScope,
   TruthStatus,
   UsageFeature
@@ -890,4 +892,69 @@ export interface JobRecord {
   createdAt: string
   startedAt?: string
   finishedAt?: string
+}
+
+// ---------------------------------------------------------------------------
+// Story Doctor and rollback (M7)
+// ---------------------------------------------------------------------------
+
+/** One validated fact-correction proposal returned by the Story Doctor model. */
+export interface StoryDoctorAiCorrection {
+  action: FactOverrideAction
+  chapterId: string
+  factId?: string
+  patch?: FactOverridePayload
+  assertion?: FactOverridePayload
+  reason: string
+  explanation: string
+  confidence: number
+}
+
+/** Strict structured-output contract for one Story Doctor call. */
+export interface StoryDoctorAiResult {
+  interpretation: string
+  corrections: StoryDoctorAiCorrection[]
+}
+
+/** Persisted Story Doctor proposal joined with chapter/target context. */
+export interface StoryDoctorProposalView {
+  id: string
+  runId: string
+  chapterId: string
+  chapterTitle: string | null
+  chapterOrder: number | null
+  action: FactOverrideAction
+  targetFactId: string | null
+  targetFactLabel: string | null
+  patch: FactOverridePayload | null
+  assertion: FactOverridePayload | null
+  reason: string
+  explanation: string
+  confidence: number
+  status: StoryDoctorCorrectionStatus
+  overrideId: string | null
+  changeSetId: string | null
+  createdAt: string
+  resolvedAt: string | null
+}
+
+/** Story Doctor run row with its persisted proposal count. */
+export interface StoryDoctorRunSummaryView {
+  id: string
+  message: string
+  interpretation: string
+  status: StoryDoctorRunStatus
+  model: string | null
+  promptVersionId: string | null
+  inputTokens: number
+  outputTokens: number
+  proposalCount: number
+  createdAt: string
+  resolvedAt: string | null
+}
+
+/** Story Doctor run detail; `impacts` is populated only for proposed runs. */
+export interface StoryDoctorRunDetailView extends StoryDoctorRunSummaryView {
+  proposals: StoryDoctorProposalView[]
+  impacts: ImpactPreviewItem[]
 }

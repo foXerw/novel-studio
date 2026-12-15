@@ -42,6 +42,8 @@ import {
   REVIEW_LAYERS,
   REVIEW_PRESETS,
   REVIEW_RUN_STATUSES,
+  STORY_DOCTOR_CORRECTION_STATUSES,
+  STORY_DOCTOR_RUN_STATUSES,
   STYLE_PROFILE_SCOPES,
   SUMMARY_SCOPES,
   SUMMARY_STATUSES,
@@ -64,14 +66,14 @@ import {
  * Drizzle mirror of the `project.db` tables created by
  * `migrations/project/001_init.sql` (M1), `002_chapters.sql` (M2),
  * `003_consistency.sql` (M3), `004_review.sql` (M4),
- * `005_review_prompt_version.sql` (M4), `006_revision.sql` (M5), and
- * `007_quality.sql` (M6); see
+ * `005_review_prompt_version.sql` (M4), `006_revision.sql` (M5),
+ * `007_quality.sql` (M6), and `008_story_doctor.sql` (M7); see
  * `docs/02-data-model.md` §3.2, §4.1, §4.2, §4.3, §4.4, §4.5, §4.6, §4.7, §4.8.
  *
  * The SQL migration owns the physical schema; these definitions provide typed
  * query building. `schema_migrations` is created by the migration runner and is
- * intentionally not mirrored here. `arcs`, `scenes`, `fact_corrections`,
- * `job_events`, and the M7+ Bible/plan/anchor link tables remain deferred.
+ * intentionally not mirrored here. `arcs`, `scenes`, `job_events`, and the
+ * M7+ Bible/plan/anchor link tables remain deferred.
  */
 
 export const ENTITY_ALIAS_KINDS = ['name', 'nickname', 'title', 'pronoun', 'other'] as const
@@ -874,6 +876,57 @@ export const styleProfiles = sqliteTable(
   ]
 )
 
+// ---------------------------------------------------------------------------
+// Story Doctor (M7, migration 008)
+// ---------------------------------------------------------------------------
+
+/** One Story Doctor interpretation and its proposal lifecycle (docs/02-data-model.md §4.12). */
+export const storyDoctorRuns = sqliteTable(
+  'story_doctor_runs',
+  {
+    id: text('id').primaryKey(),
+    message: text('message').notNull(),
+    interpretation: text('interpretation').notNull(),
+    status: text('status', { enum: STORY_DOCTOR_RUN_STATUSES }).notNull(),
+    model: text('model'),
+    promptVersionId: text('prompt_version_id'),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    createdAt: text('created_at').notNull(),
+    resolvedAt: text('resolved_at')
+  },
+  (table) => [index('idx_story_doctor_runs_created_at').on(table.createdAt)]
+)
+
+/** One persisted fact-correction proposal; `payload_json` is raw JSON text. */
+export const factCorrections = sqliteTable(
+  'fact_corrections',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => storyDoctorRuns.id, { onDelete: 'cascade' }),
+    chapterId: text('chapter_id').notNull(),
+    action: text('action', { enum: FACT_OVERRIDE_ACTIONS }).notNull(),
+    factId: text('fact_id'),
+    payloadJson: text('payload_json').notNull().default('{}'),
+    reason: text('reason').notNull(),
+    explanation: text('explanation').notNull(),
+    confidence: real('confidence').notNull(),
+    status: text('status', { enum: STORY_DOCTOR_CORRECTION_STATUSES })
+      .notNull()
+      .default('proposed'),
+    overrideId: text('override_id'),
+    changeSetId: text('change_set_id'),
+    createdAt: text('created_at').notNull(),
+    resolvedAt: text('resolved_at')
+  },
+  (table) => [
+    index('idx_fact_corrections_run_id').on(table.runId),
+    index('idx_fact_corrections_status').on(table.status)
+  ]
+)
+
 export const jobs = sqliteTable(
   'jobs',
   {
@@ -947,6 +1000,8 @@ export const projectSchema = {
   consistencyExceptions,
   factOverrides,
   styleProfiles,
+  storyDoctorRuns,
+  factCorrections,
   jobs,
   auditLog
 }

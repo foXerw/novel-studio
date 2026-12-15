@@ -174,6 +174,7 @@ const USAGE_FEATURE_LABELS: Record<UsageFeature, string> = {
   summary: '摘要',
   impact: '影响分析',
   import: '导入',
+  story_doctor: '故事医生',
   other: '其他'
 }
 
