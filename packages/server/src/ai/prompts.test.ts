@@ -1,6 +1,9 @@
 import {
+  FACT_PREDICATES,
   L1_CATEGORIES,
   L1_SEVERITIES,
+  NARRATIVE_MODES,
+  TRUTH_STATUSES,
   type AnchorRow,
   type ChapterContextPreview,
   type ChapterPlan,
@@ -11,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
 import type { LongReviewContext } from '../services/longReviewContext'
 import type { StateSlice } from '../services/stateSlice'
+import type { StoryDoctorContext } from '../services/storyDoctorContext'
 import {
   L1_REVIEW_PROMPT_VERSION_ID,
   L1_REVIEW_RUBRIC,
@@ -21,10 +25,13 @@ import {
   L3_REVIEW_SYSTEM,
   REPAIR_PROMPT_VERSION_ID,
   REPAIR_SYSTEM,
+  STORY_DOCTOR_PROMPT_VERSION_ID,
+  STORY_DOCTOR_SYSTEM,
   buildChapterPrompt,
   buildL1ReviewPrompt,
   buildL2ReviewPrompt,
-  buildL3ReviewPrompt
+  buildL3ReviewPrompt,
+  buildStoryDoctorPrompt
 } from './prompts'
 
 const TIMESTAMP = '2026-01-01T00:00:00.000Z'
@@ -647,5 +654,144 @@ describe('REPAIR_SYSTEM', () => {
     expect(prompt).toContain('## 本章计划\n第一章 雨夜')
     expect(prompt).toContain('## 作者指令\n修复目标：上游事实已变更。')
     expect(prompt).not.toContain('不应出现')
+  })
+})
+
+describe('Story Doctor prompts', () => {
+  function makeStoryDoctorContext(): StoryDoctorContext {
+    const sections: StoryDoctorContext['sections'] = [
+      {
+        id: 'author-message',
+        label: '作者的话',
+        content: '把林昼的能力改为听见影低语。'
+      },
+      {
+        id: 'entities',
+        label: '实体列表',
+        content: '- hero-id｜林昼（character）'
+      },
+      {
+        id: 'chapters',
+        label: '已定稿章节',
+        content: '- 第 1 章《雨夜》（id：chapter-1）'
+      },
+      {
+        id: 'facts',
+        label: '当前有效事实',
+        content:
+          '- [fact-1] 林昼 拥有能力：听见影子说话（真实·现实；第 1 章《雨夜》；有效期不限）'
+      }
+    ]
+    return {
+      sections,
+      text: sections
+        .map((section) => `## ${section.label}\n${section.content}`)
+        .join('\n\n'),
+      includedFactIds: ['fact-1'],
+      omittedFacts: 0
+    }
+  }
+
+  it('defines the Story Doctor prompt version', () => {
+    expect(STORY_DOCTOR_PROMPT_VERSION_ID).toBe('story.doctor.v1')
+  })
+
+  it('STORY_DOCTOR_SYSTEM covers ledger-only scope, actions, IDs, and strict JSON', () => {
+    expect(STORY_DOCTOR_SYSTEM).toContain('故事医生')
+    expect(STORY_DOCTOR_SYSTEM).toContain('事实账本')
+    expect(STORY_DOCTOR_SYSTEM).toContain('不改写')
+    expect(STORY_DOCTOR_SYSTEM).toContain('章节正文')
+    expect(STORY_DOCTOR_SYSTEM).toContain('摘要')
+    expect(STORY_DOCTOR_SYSTEM).toContain('不能修改')
+
+    for (const action of ['suppress', 'replace', 'assert']) {
+      expect(STORY_DOCTOR_SYSTEM).toContain(action)
+    }
+    expect(STORY_DOCTOR_SYSTEM).toContain('移除')
+    expect(STORY_DOCTOR_SYSTEM).toContain('纠正')
+    expect(STORY_DOCTOR_SYSTEM).toContain('补充')
+
+    for (const key of [
+      '"interpretation"',
+      '"corrections"',
+      '"action"',
+      '"chapterId"',
+      '"factId"',
+      '"patch"',
+      '"assertion"',
+      '"reason"',
+      '"explanation"',
+      '"confidence"',
+      '"subjectId"',
+      '"predicate"',
+      '"objectId"',
+      '"value"',
+      '"truthStatus"',
+      '"narrativeMode"'
+    ]) {
+      expect(STORY_DOCTOR_SYSTEM).toContain(key)
+    }
+
+    expect(STORY_DOCTOR_SYSTEM).toContain('不能为空')
+    expect(STORY_DOCTOR_SYSTEM).toContain('已定稿章节')
+    expect(STORY_DOCTOR_SYSTEM).toContain('当前有效事实')
+    expect(STORY_DOCTOR_SYSTEM).toContain('实体列表')
+    expect(STORY_DOCTOR_SYSTEM).toContain('只能引用')
+    expect(STORY_DOCTOR_SYSTEM).toContain('不得发明')
+    expect(STORY_DOCTOR_SYSTEM).toContain('最多 8 条')
+    expect(STORY_DOCTOR_SYSTEM).toContain('"corrections": []')
+    expect(STORY_DOCTOR_SYSTEM).toContain('只输出 JSON')
+    expect(STORY_DOCTOR_SYSTEM).toContain('Markdown')
+    expect(STORY_DOCTOR_SYSTEM).toContain('不写赞美')
+    expect(STORY_DOCTOR_SYSTEM).toContain('0 到 1')
+    expect(STORY_DOCTOR_SYSTEM).toContain('中文')
+    expect(STORY_DOCTOR_SYSTEM).toContain('objectId')
+    expect(STORY_DOCTOR_SYSTEM).toContain('truthStatus')
+    expect(STORY_DOCTOR_SYSTEM).toContain('narrativeMode')
+
+    for (const predicate of FACT_PREDICATES) {
+      expect(STORY_DOCTOR_SYSTEM).toContain(predicate)
+    }
+    for (const truth of TRUTH_STATUSES) {
+      expect(STORY_DOCTOR_SYSTEM).toContain(truth)
+    }
+    for (const mode of NARRATIVE_MODES) {
+      expect(STORY_DOCTOR_SYSTEM).toContain(mode)
+    }
+  })
+
+  it('buildStoryDoctorPrompt includes context text and strict output requirements', () => {
+    const context = makeStoryDoctorContext()
+    const prompt = buildStoryDoctorPrompt({ context })
+
+    expect(prompt.startsWith(context.text)).toBe(true)
+    expect(prompt).toContain(
+      '## 当前有效事实\n- [fact-1] 林昼 拥有能力：听见影子说话（真实·现实；第 1 章《雨夜》；有效期不限）'
+    )
+    expect(prompt).toContain('## 输出要求')
+    expect(prompt).toContain('只输出 JSON')
+    expect(prompt).toContain('"interpretation"')
+    expect(prompt).toContain('"corrections"')
+    expect(prompt).toContain('"corrections": []')
+    expect(prompt).toContain('1–8')
+    expect(prompt).toContain('chapterId')
+    expect(prompt).toContain('factId')
+    expect(prompt).toContain('patch')
+    expect(prompt).toContain('assertion')
+    expect(prompt).toContain('suppress')
+    expect(prompt).toContain('replace')
+    expect(prompt).toContain('assert')
+    expect(prompt).toContain('只能使用上下文中列出的 id')
+    expect(prompt).toContain('不改写章节正文或摘要')
+    expect(prompt).toContain('Markdown')
+    expect(prompt).toContain('confidence')
+    expect(prompt).toContain('0 到 1')
+  })
+
+  it('buildStoryDoctorPrompt is deterministic', () => {
+    const context = makeStoryDoctorContext()
+    expect(buildStoryDoctorPrompt({ context })).toBe(
+      buildStoryDoctorPrompt({ context })
+    )
   })
 })

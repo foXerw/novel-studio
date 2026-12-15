@@ -17,6 +17,7 @@ import {
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
 import type { LongReviewContext } from '../services/longReviewContext'
 import type { StateSlice } from '../services/stateSlice'
+import type { StoryDoctorContext } from '../services/storyDoctorContext'
 
 /**
  * Prompt versions recorded with generated artifacts. Bump a version whenever
@@ -41,6 +42,9 @@ export const L2_REVIEW_PROMPT_VERSION_ID = 'volume.reviewL2.v1'
 
 /** Prompt version recorded on every book-level (L3) review run. */
 export const L3_REVIEW_PROMPT_VERSION_ID = 'book.reviewL3.v1'
+
+/** Prompt version recorded on every Story Doctor proposal run. */
+export const STORY_DOCTOR_PROMPT_VERSION_ID = 'story.doctor.v1'
 
 const JSON_ONLY_RULE = '只输出 JSON，不要 Markdown 围栏，不要任何解释文字。'
 
@@ -794,6 +798,82 @@ ${JSON_ONLY_RULE}
 - chapterOrder 必须为 null 或全书范围内已定稿章节的章节序号（整数）；无法对应具体章节时用 null。
 - confidence 为 0 到 1 之间的小数；证据不足时降低 confidence，不要编造。
 - 只报告问题，不写赞美；所有建议都不阻断定稿、提交或导出。`
+}
+
+// ---------------------------------------------------------------------------
+// Story Doctor (M7): fact-ledger correction proposals
+// ---------------------------------------------------------------------------
+
+/** System prompt for one Story Doctor fact-ledger correction call. */
+export const STORY_DOCTOR_SYSTEM = `你是故事医生（Story Doctor），只负责根据作者的话修正故事的事实账本。你会收到作者的话、实体列表、已定稿章节与当前有效事实等上下文。你只能提出事实账本修正提案，绝不能改写、续写或润色任何章节正文，也不能修改章节摘要、章节计划、实体或伏笔。
+
+${JSON_ONLY_RULE}
+
+JSON 必须严格符合以下结构（未使用的可选字段必须省略，不要输出空对象或无意义的字段）：
+{
+  "interpretation": "你对作者意图的理解（中文字符串，不能为空）",
+  "corrections": [
+    {
+      "action": "suppress | replace | assert",
+      "chapterId": "已定稿章节 id",
+      "factId": "当前有效事实 id（仅 suppress/replace）",
+      "patch": {
+        "objectId": "实体 id 或 null",
+        "value": "字符串或 null",
+        "truthStatus": "${TRUTH_STATUSES.join(' | ')}",
+        "narrativeMode": "${NARRATIVE_MODES.join(' | ')}"
+      },
+      "assertion": {
+        "subjectId": "实体 id",
+        "predicate": "${FACT_PREDICATES.join(' | ')}",
+        "objectId": "实体 id 或 null",
+        "value": "字符串或 null",
+        "validFromTick": 整数或 null,
+        "validToTick": 整数或 null,
+        "timePrecision": "exact | approx | unknown",
+        "truthStatus": "${TRUTH_STATUSES.join(' | ')}",
+        "narrativeMode": "${NARRATIVE_MODES.join(' | ')}"
+      },
+      "reason": "给作者看的简短中文理由（不能为空）",
+      "explanation": "你如何理解作者意图以及为何提出该修正（不能为空）",
+      "confidence": 0.9
+    }
+  ]
+}
+
+要求：
+- 只修正事实账本：绝不改写章节正文、章节摘要、章节计划、实体或伏笔；不要提出对正文或摘要的修改。
+- 只能引用上下文中列出的 id：chapterId 必须来自“已定稿章节”列表；factId 必须来自“当前有效事实”列表；patch 与 assertion 中的实体 id 必须来自“实体列表”。不得发明、猜测或改写任何 id。若事实列表标注了已省略事实，只能引用上方列出的事实 id。
+- action 语义：
+  - suppress：移除当前账本中错误或不应存在的事实；必须提供 factId，不得提供 patch 或 assertion。
+  - replace：纠正当前账本中已有事实的对象、值、真值或叙事模式；必须提供 factId 与 patch，不得提供 assertion。patch 只允许包含 objectId、value、truthStatus、narrativeMode 中至少一个字段，且只放需要修改的字段。
+  - assert：补充当前账本中缺失的事实；必须提供 assertion，不得提供 factId 或 patch。assertion 必须包含 subjectId 与 predicate，可选包含 objectId、value、validFromTick、validToTick、timePrecision、truthStatus、narrativeMode。
+- chapterId 必须是“已定稿章节”列表中列出的已定稿章节 id：suppress 与 replace 使用断言目标事实的章节（事实行中的“第 N 章《标题》”对应列表中的章节 id）；若目标事实未关联章节，则选择上下文中合适且列出的已定稿章节；assert 选择适合断言该新事实的已定稿章节。
+- assertion.subjectId 必须是“实体列表”中的实体 id；objectId 可以是“实体列表”中的实体 id 或 null；validFromTick 与 validToTick 为整数或 null。
+- patch 与 assertion 中的枚举字段必须使用上面列出的英文原值：predicate 取 ${FACT_PREDICATES.join('、')}；truthStatus 取 ${TRUTH_STATUSES.join('、')}；narrativeMode 取 ${NARRATIVE_MODES.join('、')}；timePrecision 取 exact、approx、unknown。不要翻译这些枚举值。
+- reason 是给作者看的简短中文修正理由；explanation 说明你如何理解作者意图以及为何提出该修正；confidence 为 0 到 1 之间的小数，不确定时降低 confidence，不要编造。
+- corrections 最多 8 条；每条修正都应有明确的上下文依据。若无法从当前账本中定位任何需要修正的事实，返回空的 corrections（"corrections": []），并在 interpretation 中说明原因。
+- 只依据提供的上下文判断，不要臆测未提供的正文细节。
+- 不写赞美、寒暄或评语；不要输出 Markdown 围栏、标题或列表，只输出严格 JSON。`
+
+export interface StoryDoctorPromptInput {
+  context: StoryDoctorContext
+}
+
+/**
+ * User prompt for the Story Doctor: the rendered context sections followed by
+ * strict JSON output rules mirroring the system prompt.
+ */
+export function buildStoryDoctorPrompt(input: StoryDoctorPromptInput): string {
+  return `${input.context.text}
+
+## 输出要求
+${JSON_ONLY_RULE}
+- 只输出 {"interpretation": "...", "corrections": [...]}；需要修正时提供 1–8 条 corrections；无法修正时输出 {"interpretation": "...", "corrections": []} 并说明原因。
+- 只能使用上下文中列出的 id：chapterId 必须来自“已定稿章节”，factId 必须来自“当前有效事实”，实体 id 必须来自“实体列表”；不得发明或改写 id。
+- suppress 只提供 factId；replace 只提供 factId 与 patch；assert 只提供 assertion；未使用的可选字段必须省略。
+- 只修正事实账本，不改写章节正文或摘要；不要写赞美或解释性散文，不要输出 Markdown 围栏，只输出严格 JSON。
+- reason 与 explanation 使用中文；predicate、truthStatus、narrativeMode、timePrecision 使用英文原值；confidence 为 0 到 1 之间的小数。`
 }
 
 /**
