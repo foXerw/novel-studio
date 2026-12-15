@@ -760,6 +760,21 @@ describe('Story Doctor prompts', () => {
     }
   })
 
+  it('STORY_DOCTOR_SYSTEM states schema caps, patch/assertion split, and canon chapter mapping', () => {
+    expect(STORY_DOCTOR_SYSTEM).toContain('最多 2000 字')
+    expect(STORY_DOCTOR_SYSTEM).toContain('最多 1000 字')
+    expect(STORY_DOCTOR_SYSTEM).toContain('最多 8 条')
+    expect(STORY_DOCTOR_SYSTEM).toContain('patch 只能包含 objectId、value、truthStatus、narrativeMode')
+    expect(STORY_DOCTOR_SYSTEM).toContain('assertion 必须包含 subjectId 与 predicate')
+    expect(STORY_DOCTOR_SYSTEM).toContain(
+      '“当前有效事实”中的每条事实都断言于某个已列出的已定稿章节'
+    )
+    expect(STORY_DOCTOR_SYSTEM).toContain('不能出现在 patch 中')
+    expect(STORY_DOCTOR_SYSTEM).not.toContain('未关联章节')
+    expect(STORY_DOCTOR_SYSTEM).not.toContain('选择上下文中合适且列出的已定稿章节')
+    expect(STORY_DOCTOR_SYSTEM).not.toContain('若目标事实未关联章节')
+  })
+
   it('buildStoryDoctorPrompt includes context text and strict output requirements', () => {
     const context = makeStoryDoctorContext()
     const prompt = buildStoryDoctorPrompt({ context })
@@ -786,6 +801,14 @@ describe('Story Doctor prompts', () => {
     expect(prompt).toContain('Markdown')
     expect(prompt).toContain('confidence')
     expect(prompt).toContain('0 到 1')
+    expect(prompt).toContain('最多 2000 字')
+    expect(prompt).toContain('最多 1000 字')
+    expect(prompt).toContain('最多 8 条')
+    expect(prompt).toContain(
+      'patch 只能包含 objectId、value、truthStatus、narrativeMode；assertion 必须包含 subjectId 与 predicate'
+    )
+    expect(prompt).toContain('每条事实都断言于“已定稿章节”中列出的某章')
+    expect(prompt).not.toContain('未关联章节')
   })
 
   it('buildStoryDoctorPrompt is deterministic', () => {

@@ -675,32 +675,34 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
                       )}
                     </div>
 
-                    <div className="doctor-impacts">
-                      <h3 className="doctor-subsection-title">影响预览</h3>
-                      {detail.impacts.length === 0 ? (
-                        <p className="doctor-empty">未影响下游章节</p>
-                      ) : (
-                        <ul className="doctor-impact-list" aria-label="影响预览列表">
-                          {detail.impacts.map((impact, index) => (
-                            <li
-                              key={`${impact.targetChapterId}-${index}`}
-                              className="doctor-impact"
-                              data-severity={impact.severity}
-                            >
-                              <div className="doctor-impact-head">
-                                <Badge tone={SEVERITY_TONES[impact.severity]}>
-                                  {SEVERITY_LABELS[impact.severity]}
-                                </Badge>
-                                <strong className="doctor-impact-chapter">
-                                  {`第 ${impact.targetChapterOrder} 章 · ${impact.targetChapterTitle}`}
-                                </strong>
-                              </div>
-                              <p className="doctor-impact-reason">{impact.reason}</p>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
+                    {detail.status === 'proposed' ? (
+                      <div className="doctor-impacts">
+                        <h3 className="doctor-subsection-title">影响预览</h3>
+                        {detail.impacts.length === 0 ? (
+                          <p className="doctor-empty">未影响下游章节</p>
+                        ) : (
+                          <ul className="doctor-impact-list" aria-label="影响预览列表">
+                            {detail.impacts.map((impact, index) => (
+                              <li
+                                key={`${impact.targetChapterId}-${index}`}
+                                className="doctor-impact"
+                                data-severity={impact.severity}
+                              >
+                                <div className="doctor-impact-head">
+                                  <Badge tone={SEVERITY_TONES[impact.severity]}>
+                                    {SEVERITY_LABELS[impact.severity]}
+                                  </Badge>
+                                  <strong className="doctor-impact-chapter">
+                                    {`第 ${impact.targetChapterOrder} 章 · ${impact.targetChapterTitle}`}
+                                  </strong>
+                                </div>
+                                <p className="doctor-impact-reason">{impact.reason}</p>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ) : null}
 
                     {detail.status === 'proposed' ? (
                       <div className="doctor-actions">

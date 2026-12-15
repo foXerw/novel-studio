@@ -811,7 +811,7 @@ ${JSON_ONLY_RULE}
 
 JSON 必须严格符合以下结构（未使用的可选字段必须省略，不要输出空对象或无意义的字段）：
 {
-  "interpretation": "你对作者意图的理解（中文字符串，不能为空）",
+  "interpretation": "你对作者意图的理解（中文字符串，不能为空，最多 2000 字）",
   "corrections": [
     {
       "action": "suppress | replace | assert",
@@ -834,8 +834,8 @@ JSON 必须严格符合以下结构（未使用的可选字段必须省略，不
         "truthStatus": "${TRUTH_STATUSES.join(' | ')}",
         "narrativeMode": "${NARRATIVE_MODES.join(' | ')}"
       },
-      "reason": "给作者看的简短中文理由（不能为空）",
-      "explanation": "你如何理解作者意图以及为何提出该修正（不能为空）",
+      "reason": "给作者看的简短中文理由（不能为空，最多 1000 字）",
+      "explanation": "你如何理解作者意图以及为何提出该修正（不能为空，最多 1000 字）",
       "confidence": 0.9
     }
   ]
@@ -846,13 +846,15 @@ JSON 必须严格符合以下结构（未使用的可选字段必须省略，不
 - 只能引用上下文中列出的 id：chapterId 必须来自“已定稿章节”列表；factId 必须来自“当前有效事实”列表；patch 与 assertion 中的实体 id 必须来自“实体列表”。不得发明、猜测或改写任何 id。若事实列表标注了已省略事实，只能引用上方列出的事实 id。
 - action 语义：
   - suppress：移除当前账本中错误或不应存在的事实；必须提供 factId，不得提供 patch 或 assertion。
-  - replace：纠正当前账本中已有事实的对象、值、真值或叙事模式；必须提供 factId 与 patch，不得提供 assertion。patch 只允许包含 objectId、value、truthStatus、narrativeMode 中至少一个字段，且只放需要修改的字段。
+  - replace：纠正当前账本中已有事实的对象、值、真值或叙事模式；必须提供 factId 与 patch，不得提供 assertion。patch 只能包含 objectId、value、truthStatus、narrativeMode 中至少一个字段（只放需要修改的字段），不得包含 subjectId、predicate、validFromTick、validToTick 或 timePrecision。
   - assert：补充当前账本中缺失的事实；必须提供 assertion，不得提供 factId 或 patch。assertion 必须包含 subjectId 与 predicate，可选包含 objectId、value、validFromTick、validToTick、timePrecision、truthStatus、narrativeMode。
-- chapterId 必须是“已定稿章节”列表中列出的已定稿章节 id：suppress 与 replace 使用断言目标事实的章节（事实行中的“第 N 章《标题》”对应列表中的章节 id）；若目标事实未关联章节，则选择上下文中合适且列出的已定稿章节；assert 选择适合断言该新事实的已定稿章节。
-- assertion.subjectId 必须是“实体列表”中的实体 id；objectId 可以是“实体列表”中的实体 id 或 null；validFromTick 与 validToTick 为整数或 null。
-- patch 与 assertion 中的枚举字段必须使用上面列出的英文原值：predicate 取 ${FACT_PREDICATES.join('、')}；truthStatus 取 ${TRUTH_STATUSES.join('、')}；narrativeMode 取 ${NARRATIVE_MODES.join('、')}；timePrecision 取 exact、approx、unknown。不要翻译这些枚举值。
+- chapterId 必须是“已定稿章节”列表中列出的已定稿章节 id：“当前有效事实”中的每条事实都断言于某个已列出的已定稿章节；suppress 与 replace 必须使用该事实行“第 N 章《标题》”对应的已定稿章节 id；assert 选择适合断言该新事实的已定稿章节 id。不得使用未列出的章节 id。
+- assertion.subjectId 必须是“实体列表”中的实体 id；predicate 取 ${FACT_PREDICATES.join('、')}；objectId 可以是“实体列表”中的实体 id 或 null；validFromTick 与 validToTick 为整数或 null；timePrecision 取 exact、approx、unknown。
+- patch 与 assertion 的字段分工：patch 只能包含 objectId、value、truthStatus、narrativeMode；assertion 必须包含 subjectId 与 predicate，并可选包含 objectId、value、truthStatus、narrativeMode、validFromTick、validToTick、timePrecision。predicate、subjectId、validFromTick、validToTick 与 timePrecision 只能出现在 assertion 中，不能出现在 patch 中。
+- patch 与 assertion 中的枚举字段必须使用上面列出的英文原值，不要翻译：truthStatus 取 ${TRUTH_STATUSES.join('、')}；narrativeMode 取 ${NARRATIVE_MODES.join('、')}；predicate 取 ${FACT_PREDICATES.join('、')}；timePrecision 取 exact、approx、unknown。
+- 长度与数量上限：interpretation 最多 2000 字；每条修正的 reason 与 explanation 各最多 1000 字；corrections 最多 8 条。
 - reason 是给作者看的简短中文修正理由；explanation 说明你如何理解作者意图以及为何提出该修正；confidence 为 0 到 1 之间的小数，不确定时降低 confidence，不要编造。
-- corrections 最多 8 条；每条修正都应有明确的上下文依据。若无法从当前账本中定位任何需要修正的事实，返回空的 corrections（"corrections": []），并在 interpretation 中说明原因。
+- 每条修正都应有明确的上下文依据。若无法从当前账本中定位任何需要修正的事实，返回空的 corrections（"corrections": []），并在 interpretation 中说明原因。
 - 只依据提供的上下文判断，不要臆测未提供的正文细节。
 - 不写赞美、寒暄或评语；不要输出 Markdown 围栏、标题或列表，只输出严格 JSON。`
 
@@ -871,7 +873,9 @@ export function buildStoryDoctorPrompt(input: StoryDoctorPromptInput): string {
 ${JSON_ONLY_RULE}
 - 只输出 {"interpretation": "...", "corrections": [...]}；需要修正时提供 1–8 条 corrections；无法修正时输出 {"interpretation": "...", "corrections": []} 并说明原因。
 - 只能使用上下文中列出的 id：chapterId 必须来自“已定稿章节”，factId 必须来自“当前有效事实”，实体 id 必须来自“实体列表”；不得发明或改写 id。
-- suppress 只提供 factId；replace 只提供 factId 与 patch；assert 只提供 assertion；未使用的可选字段必须省略。
+- suppress 只提供 factId；replace 只提供 factId 与 patch；assert 只提供 assertion；未使用的可选字段必须省略。patch 只能包含 objectId、value、truthStatus、narrativeMode；assertion 必须包含 subjectId 与 predicate，可选 objectId、value、truthStatus、narrativeMode、validFromTick、validToTick、timePrecision。
+- “当前有效事实”中的每条事实都断言于“已定稿章节”中列出的某章：suppress/replace 的 chapterId 必须使用该事实行“第 N 章《标题》”对应的章节 id；assert 选择列出的合适章节 id。
+- 输出上限：interpretation 最多 2000 字；每条修正的 reason 与 explanation 各最多 1000 字；corrections 最多 8 条。
 - 只修正事实账本，不改写章节正文或摘要；不要写赞美或解释性散文，不要输出 Markdown 围栏，只输出严格 JSON。
 - reason 与 explanation 使用中文；predicate、truthStatus、narrativeMode、timePrecision 使用英文原值；confidence 为 0 到 1 之间的小数。`
 }

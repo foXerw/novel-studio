@@ -770,7 +770,7 @@ describe('StoryDoctorRepository.loadSnapshot', () => {
     }
   })
 
-  it('loads active facts ordered by reveal order (nulls last) with names, decoded values, and asserted chapter', () => {
+  it('loads active facts asserted in canon chapters ordered by reveal order (nulls last)', () => {
     const fixture = createFixture()
     try {
       const sqlite = fixture.sqlite
@@ -799,7 +799,7 @@ describe('StoryDoctorRepository.loadSnapshot', () => {
         value: '钥匙',
         revealedInChapterId: null,
         revealedInOrder: null,
-        assertedInChapterId: null,
+        assertedInChapterId: CHAPTER_1,
         sourceQuote: null
       })
       insertFact(sqlite, {
@@ -970,24 +970,6 @@ describe('StoryDoctorRepository.loadSnapshot', () => {
           sourceQuote: '影与林昼相连。'
         },
         {
-          id: 'fact-missing',
-          subjectId: 'missing-entity',
-          subjectName: null,
-          predicate: 'relation',
-          objectId: 'missing-object',
-          objectName: null,
-          value: null,
-          truthStatus: 'true',
-          narrativeMode: 'reality',
-          validFromTick: null,
-          validToTick: null,
-          revealedInOrder: 5,
-          assertedInChapterId: 'missing-chapter',
-          assertedChapterOrder: null,
-          assertedChapterTitle: null,
-          sourceQuote: null
-        },
-        {
           id: 'fact-unrevealed',
           subjectId: KEY_ID,
           subjectName: '青铜钥匙',
@@ -1000,12 +982,61 @@ describe('StoryDoctorRepository.loadSnapshot', () => {
           validFromTick: null,
           validToTick: null,
           revealedInOrder: null,
-          assertedInChapterId: null,
-          assertedChapterOrder: null,
-          assertedChapterTitle: null,
+          assertedInChapterId: CHAPTER_1,
+          assertedChapterOrder: 1,
+          assertedChapterTitle: '雨夜',
           sourceQuote: null
         }
       ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('excludes active facts asserted in drafting chapters or with no asserted chapter', () => {
+    const fixture = createFixture()
+    try {
+      const sqlite = fixture.sqlite
+      insertFact(sqlite, {
+        id: 'fact-canon',
+        subjectId: HERO_ID,
+        predicate: 'has_ability',
+        value: '灵视',
+        revealedInOrder: 1,
+        assertedInChapterId: CHAPTER_1
+      })
+      insertFact(sqlite, {
+        id: 'fact-drafting',
+        subjectId: HERO_ID,
+        predicate: 'has_ability',
+        value: '草稿能力',
+        revealedInOrder: 2,
+        assertedInChapterId: CHAPTER_3
+      })
+      insertFact(sqlite, {
+        id: 'fact-unassociated',
+        subjectId: HERO_ID,
+        predicate: 'status',
+        value: '未关联',
+        revealedInOrder: 3,
+        assertedInChapterId: null
+      })
+      insertFactWithMissingReferences(sqlite, {
+        id: 'fact-missing-chapter',
+        subjectId: HERO_ID,
+        predicate: 'status',
+        value: '缺失章节',
+        revealedInOrder: 4,
+        assertedInChapterId: 'missing-chapter'
+      })
+
+      const snapshot = fixture.repo.loadSnapshot()
+      expect(snapshot.facts.map((fact) => fact.id)).toEqual(['fact-canon'])
+      expect(snapshot.facts[0]).toMatchObject({
+        assertedInChapterId: CHAPTER_1,
+        assertedChapterOrder: 1,
+        assertedChapterTitle: '雨夜'
+      })
     } finally {
       dispose(fixture)
     }
@@ -1840,6 +1871,58 @@ describe('StoryDoctorRepository.applyRun', () => {
       expect(snapshotAll(fixture.sqlite)).toEqual(before)
       expect(findFactById(readFacts(fixture.sqlite), 'fact-ability').status).toBe('active')
       expect(readRun(fixture.sqlite, runId)!.status).toBe('proposed')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects conflicting same-fact proposals before applying anything', () => {
+    const fixture = createFixture()
+    try {
+      seedLedgerFacts(fixture)
+      const sqlite = fixture.sqlite
+      const conflictingRuns = [
+        makeRunInput([
+          makeProposal({
+            action: 'suppress',
+            chapterId: CHAPTER_1,
+            factId: 'fact-ability',
+            reason: '先抑制灵视'
+          }),
+          makeProposal({
+            action: 'replace',
+            chapterId: CHAPTER_1,
+            factId: 'fact-ability',
+            patch: { value: '新灵视' },
+            reason: '再替换灵视'
+          })
+        ]),
+        makeRunInput([
+          makeProposal({
+            action: 'suppress',
+            chapterId: CHAPTER_1,
+            factId: 'fact-ability',
+            reason: '重复抑制灵视一'
+          }),
+          makeProposal({
+            action: 'suppress',
+            chapterId: CHAPTER_1,
+            factId: 'fact-ability',
+            reason: '重复抑制灵视二'
+          })
+        ])
+      ]
+
+      for (const input of conflictingRuns) {
+        const runId = fixture.repo.createRun(input)
+        const before = snapshotAll(sqlite)
+        const error = captureError(() => fixture.repo.applyRun(runId))
+        expect(error.code).toBe('INVALID_INPUT')
+        expect(error.message).toBe('修正提案存在冲突，无法应用')
+        expect(snapshotAll(sqlite)).toEqual(before)
+        expect(readRun(sqlite, runId)?.status).toBe('proposed')
+        expect(findFactById(readFacts(sqlite), 'fact-ability').status).toBe('active')
+      }
     } finally {
       dispose(fixture)
     }

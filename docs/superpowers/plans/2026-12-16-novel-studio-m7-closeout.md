@@ -183,16 +183,16 @@ GREEN（1 file / 2 tests passed，约 0.3–0.5s）；集成未暴露生产缺�
 
 Task 10 未执行 Electron 手动冒烟：当前环境没有真实 provider/key，无法完成真实的生成、抽取、
 故事医生提案与回滚按钮点击链路，且按计划不启动 Electron。M7 行为由自动化测试与构建覆盖：
-`npm test` 共 76 files / 1335 tests（core 5/139；server 55/869，含新增 `m7Flow.test.ts` 2 个端到端
-场景、`storyDoctorRepository` 19、`storyDoctorService` 12、`storyDoctorJobService` 7、
-`storyDoctorContext` 11、`factOverrideRepository` 25、`chapterRepository` 84、`handlers` 70；
+`npm test` 共 76 files / 1348 tests（core 5/139；server 55/882，含新增 `m7Flow.test.ts` 2 个端到端
+场景、`storyDoctorRepository` 21、`storyDoctorService` 14、`storyDoctorJobService` 8、
+`storyDoctorContext` 18、`factOverrideRepository` 25、`chapterRepository` 84、`handlers` 70；
 ui 16/327，含 `StoryDoctorPage.test.tsx` 18、`ChapterPage.test.tsx` 54、`StudioPage.test.tsx` 31、
 `App.test.tsx` 11），`npm run typecheck`、`npm run lint` 与 `npm run build`（main / preload /
 renderer）均通过。
 
 需要真实 provider 时可按 README“手动冒烟（Electron）”步骤 20–21 执行：在工作室侧栏进入
 “故事医生”，提交自然语言修正并确认待处理提案的“理解”“影响预览”；点“应用修正”后确认 run
-变为“已应用”、页面影响区显示 `未影响下游章节`，在章节“事实”页查看目标事实与 override、在
+变为“已应用”、页面不再展示“影响预览”区域（仅待处理 run 显示；无影响时显示 `未影响下游章节`），在章节“事实”页查看目标事实与 override、在
 “一致性”页查看本章正文不一致（仅抑制/替换）与下游影响项，且正文/摘要不变；点“撤销修正”后
 确认事实恢复、override 撤销、一致性页待处理影响项关闭（`故事医生修正已撤销`），以及拒绝提案
 与无效 AI 输出的 typed 错误。在已定稿章节先“修订本章”并修改正文、重新分析后就绪再定稿形成

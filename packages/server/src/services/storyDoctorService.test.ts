@@ -799,6 +799,59 @@ describe('StoryDoctorService.propose', () => {
     expect(snapshotLedger(fixture.sqlite)).toEqual(ledgerBefore)
   })
 
+  it('rejects suppress followed by replace on the same fact and persists nothing', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    provider.enqueue(
+      {
+        interpretation: '移除并替换灵视',
+        corrections: [
+          makeSuppress(),
+          makeReplace({ factId: 'fact-ability', patch: { value: '新灵视' } })
+        ]
+      },
+      { inputTokens: 12, outputTokens: 6 }
+    )
+    const chaptersBefore = snapshotChapterContent(fixture.sqlite)
+    const ledgerBefore = snapshotLedger(fixture.sqlite)
+
+    const error = await captureRejection(
+      fixture.service.propose({ message: '修正灵视', provider, model: 'test-model' })
+    )
+
+    expectAppError(error, 'AI_INVALID_OUTPUT', '故事医生返回的修正提案无效，请重试')
+    expect(provider.calls).toHaveLength(1)
+    expect(readRuns(fixture.sqlite)).toHaveLength(0)
+    expect(readAllProposals(fixture.sqlite)).toHaveLength(0)
+    expect(snapshotChapterContent(fixture.sqlite)).toEqual(chaptersBefore)
+    expect(snapshotLedger(fixture.sqlite)).toEqual(ledgerBefore)
+  })
+
+  it('rejects duplicate suppress proposals on the same fact and persists nothing', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    provider.enqueue(
+      {
+        interpretation: '重复移除灵视',
+        corrections: [makeSuppress(), makeSuppress({ reason: '再次移除灵视' })]
+      },
+      { inputTokens: 12, outputTokens: 6 }
+    )
+    const chaptersBefore = snapshotChapterContent(fixture.sqlite)
+    const ledgerBefore = snapshotLedger(fixture.sqlite)
+
+    const error = await captureRejection(
+      fixture.service.propose({ message: '移除灵视', provider, model: 'test-model' })
+    )
+
+    expectAppError(error, 'AI_INVALID_OUTPUT', '故事医生返回的修正提案无效，请重试')
+    expect(provider.calls).toHaveLength(1)
+    expect(readRuns(fixture.sqlite)).toHaveLength(0)
+    expect(readAllProposals(fixture.sqlite)).toHaveLength(0)
+    expect(snapshotChapterContent(fixture.sqlite)).toEqual(chaptersBefore)
+    expect(snapshotLedger(fixture.sqlite)).toEqual(ledgerBefore)
+  })
+
   it('throws AI_CANCELLED without persisting when aborted after generation', async () => {
     const fixture = createFixture()
     const provider = new FakeAiProvider()

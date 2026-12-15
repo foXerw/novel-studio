@@ -1539,36 +1539,51 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
   - `StoryDoctorRepository.loadSnapshot()` 返回：实体（按 rowid；`id`/`type`/`name`/解析后的
     `aliases`）、已定稿章节（仅 `status='canon'`，按 `order ASC, rowid ASC`，左连接该章
     `scope='chapter'`、`level=1`、`status='active'` 的摘要作为 `summary`，缺失为 `null`）、当前
-    active 事实（按 `revealed_in_order ASC NULLS LAST, rowid ASC`，带主体/对象实体名、解码后的
-    `value_json`、真伪/叙事模式/有效期、断言章节章序与标题；未关联章节的章序/标题为 `null`）。
-  - `buildStoryDoctorContext()` 为纯确定性函数，段落顺序固定：`author-message`（`作者的话`，
-    内容为 trim 后的作者消息，不可省略）、`entities`（`实体列表`，行格式
+    可修正 active 事实（仅 `status='active'` 且通过 inner join `chapters` 限定断言章节存在且
+    `chapters.status='canon'`；草稿/非 canon 章节事实与未关联章节事实均被排除；按
+    `revealed_in_order ASC NULLS LAST, rowid ASC`，带主体/对象实体名、解码后的 `value_json`、
+    真伪/叙事模式/有效期、断言章节章序与标题）。
+  - `buildStoryDoctorContext()` 为纯确定性函数，先防御性地把输入事实过滤为
+    `assertedInChapterId` 属于输入 canon 章节集合的事实；段落顺序固定：`author-message`（`作者的话`，
+    内容为 trim 后的作者消息，不可省略；超长时防御性截断）、`entities`（`实体列表`，行格式
     `- ${id}｜${name}（${type}${aliases.length > 0 ? `；别名：${aliases.join('、')}` : ''}）`，无实体时
     省略）、`chapters`（`已定稿章节`，按章序，行格式
     `- 第 ${order} 章《${title}》（id：${id}）${summary ? `：${summary}` : ''}`，无已定稿章节时省略）、
     `facts`（`当前有效事实`，行格式 `- [${id}] ${subject ?? '世界'} ${谓词中文标签}
-    ${objectName ?? value ?? ''}（${真伪中文}·${叙事模式中文}；第 N 章《title》/未关联章节；
+    ${objectName ?? value ?? ''}（${真伪中文}·${叙事模式中文}；第 N 章《title》；
     ${有效期}）`；有效期文案为 `有效期不限`、`故事时间 ${from}–${to}（含起点，不含终点）`、
     `故事时间 ${from} 起`、`故事时间 ${to} 前（不含）`；无事实时省略）。段落以
-    `## ${label}\n${content}` 用空行连接。
+    `## ${label}\n${content}` 用空行连接。所有段落不超预算时输出与旧版一致。
   - 上下文预算 `STORY_DOCTOR_CONTEXT_BUDGET_TOKENS=10000`、事实上限 `STORY_DOCTOR_MAX_FACTS=160`。
-    全部事实不超上限且估算 token（`estimateTokens`）不超预算时全量包含；否则按相关性排序选择：
-    作者消息包含该事实的非空主体名/对象名/值/`sourceQuote` 或任一实体名视为匹配，匹配事实优先，
-    其余按断言章序倒序（未关联章节最后）、id 升序；按该顺序逐条尝试加入：加入后估算 token 超过
-    10000 的事实被跳过，后续更小的事实仍可继续加入，已选满 160 条即停止；作者的话/实体/章节等
-    基础段与省略提示行不截断。选中事实按断言章序升序（未关联最后）、id 升序渲染；有省略时在
-    事实段末尾追加 `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`；返回
-    `includedFactIds`（渲染顺序）、`omittedFacts` 与完整 `text`。**上下文不读取章节正文，
-    `sourceQuote` 仅从事实行取出用于相关性匹配，不会渲染进上下文或提示词（提示词只包含作者的
-    话、实体、章节摘要与事实行）。**
+    完整渲染文本（含所有标题、空行与省略标记）始终满足 `estimateTokens(text) <= 10000`
+    （等价字符上限 20000）；此时按确定性优先级裁剪（小上下文保持原格式）：
+    1. 作者的话始终保留；章节核心行优先，若核心行无法全部放入则保留前缀、从末尾截断并追加
+       `（已省略 K 个章节）`；实体不足时按名称/别名出现在作者消息中的优先、其余按输入顺序保留，
+       追加 `（已省略 K 个实体）`（仅当标记本身可放入预算，否则省去该段）；章节摘要为可选内容，
+       最后按章序贪心加入，仅在总预算仍允许时保留。
+    2. 事实仍按原相关性排序选择：作者消息包含该事实的非空主体名/对象名/值/`sourceQuote` 或任一
+       实体名视为匹配，匹配优先，其余按断言章序倒序、id 升序；按该顺序逐条尝试加入（加入后连同
+       事实段标题与省略标记的完整文本须不超预算），超预算的事实跳过并继续尝试后续更小的事实，
+       选满 160 条即停止；选中事实按断言章序升序、id 升序渲染。有省略且至少渲染一条事实时，
+       事实段末尾追加 `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`；若没有任何事实
+       （含标记）能放入预算，则整段省略事实段且不渲染标记，`omittedFacts` 记录输入事实总数。
+       返回 `includedFactIds`（渲染顺序）、`omittedFacts` 与完整 `text`。**上下文不读取章节正文，
+       `sourceQuote` 仅从事实行取出用于相关性匹配，不会渲染进上下文或提示词（提示词只包含作者的
+       话、实体、章节摘要与事实行）。**
 - **故事医生提示词与输出校验**：
   - `STORY_DOCTOR_PROMPT_VERSION_ID='story.doctor.v1'`；`STORY_DOCTOR_SYSTEM` 与
     `buildStoryDoctorPrompt()` 要求模型只修正事实账本，绝不改写正文、摘要、计划、实体或伏笔；
     只能引用上下文列出的已定稿章节 id、active 事实 id 与实体 id；说明 `suppress`（移除错误事实，
     必须 factId、不得带 patch/assertion）、`replace`（修正既有事实的对象/值/真伪/叙事模式，必须
-    factId+patch）、`assert`（补充缺失事实，必须 assertion）语义；`reason`/`explanation` 为中文非空，
-    `confidence` 0–1；输出严格 JSON `{ interpretation, corrections }`（最多 8 条；无法定位则返回空
-    corrections 并解释）；`generateStructured` 以 `label='故事医生'`、`maxTokens=3000` 调用，结构化
+    factId+patch）、`assert`（补充缺失事实，必须 assertion）语义；明确每条 `当前有效事实` 均断言于
+    列出的已定稿章节，suppress/replace 的 `chapterId` 必须是该事实行“第 N 章《标题》”对应的
+    已定稿章节 id，assert 选择列出的合适已定稿章节 id；`patch` 仅含 objectId/value/truthStatus/
+    narrativeMode，`assertion` 必须含 subjectId 与 predicate（可含 objectId/value/truthStatus/
+    narrativeMode/validFromTick/validToTick/timePrecision），predicate 与时间字段不能出现在 patch；
+    声明长度/数量上限（`interpretation` 最多 2000 字，`reason` 与 `explanation` 各最多 1000 字，
+    `corrections` 最多 8 条；`reason`/`explanation` 为中文非空，`confidence` 0–1）；输出严格 JSON
+    `{ interpretation, corrections }`（无法定位则返回空 corrections 并解释）；
+    `generateStructured` 以 `label='故事医生'`、`maxTokens=3000` 调用，结构化
     输出不合规范时按共享 runner 自动修复重试一次，最终失败为
     `AI_INVALID_OUTPUT('AI 生成的故事医生不符合结构要求：…')`。
   - 核心 schema：`StoryDoctorAiCorrectionSchema`（严格对象；`action`、`chapterId`、可选 `factId`/
@@ -1582,8 +1597,9 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     校验 canon 后构建上下文并调用模型；累计每次 provider 回调的输入/输出 token 并逐个转发给
     `onUsage`；provider 返回后若 `signal.aborted` 为真则抛 `AI_CANCELLED('AI 请求已取消')` 且不落库。
     校验顺序：`corrections.length === 0` → `AI_INVALID_OUTPUT('未能从当前账本中定位到需要修正的事实，
-    请补充实体或章节信息后重试')`；逐条以 `FactCorrectionRequestSchema` 校验并调用
-    `facts.previewCorrection()`（与 apply 同一套校验/错误），任一失败统一转为
+    请补充实体或章节信息后重试')`；逐条以 `FactCorrectionRequestSchema` 校验；若同一非空 factId 在
+    同一批 suppress/replace 提案中出现多次（冲突提案），或逐条调用
+    `facts.previewCorrection()`（与 apply 同一套校验/错误）任一失败，统一转为
     `AI_INVALID_OUTPUT('故事医生返回的修正提案无效，请重试')`。**任何失败都不创建 run/proposal**。
     成功时 `StoryDoctorRepository.createRun()` 在单事务内写入 `status='proposed'` run（`message`、
     trim 后的 `interpretation`、`model`、`promptVersionId='story.doctor.v1'`、累计 `inputTokens`/
@@ -1595,7 +1611,8 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     `林昼 拥有能力：灵视`；无目标事实或缺失为 null）、`patch`（仅 replace）/`assertion`（仅 assert）、
     `status`/`overrideId`/`changeSetId`/时间戳。仅当 run 仍为 `proposed` 时，按提案顺序逐条调用
     `facts.previewCorrection()` 拼接 `Impacts` 预览；某条预览因账本漂移失败时跳过该条，不使整个
-    读取失败；非 `proposed` run 的 `impacts` 恒为 `[]`。预览/读取不写任何表。
+    读取失败；非 `proposed` run 的 `impacts` 恒为 `[]`（UI 仅对 `proposed` run 显示“影响预览”，
+    应用/拒绝/撤销后隐藏该区域）。预览/读取不写任何表。
   - `StoryDoctorJobService.startProposal({ message })`：写任务前先 trim 校验（空/超长同上）并调用
     `assertProposable()`，非法请求不创建任务行；随后 `jobs.start('story_doctor', { message }, ...,
     { targetType: 'project', targetId: projectId })`，进度 0.05 → 0.15 →（usage 后）0.85 → 0.95 →
@@ -1629,7 +1646,9 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     `entity_id` 为审计事实 id、`action='update'`、`actor='user'`、reason 为作者理由、after_json
     `{ overrideId, action, matchKey }`）。
   - 故事医生 `applyRun(runId)`：单事务；run 不存在 → `NOT_FOUND('提案不存在')`；状态非 `proposed` →
-    `INVALID_INPUT('只能应用待处理的提案')`；按 proposal rowid 顺序重建请求并调用
+    `INVALID_INPUT('只能应用待处理的提案')`；应用前先重建并校验全部提案请求，若同一非空 factId 在
+    suppress/replace 提案中重复出现（损坏或旧数据）→
+    `INVALID_INPUT('修正提案存在冲突，无法应用')`，不应用任何提案；否则按 proposal rowid 顺序调用
     `applyCorrectionInTx()`，逐条把 proposal 置 `applied` 并记录 `override_id`/`change_set_id`/
     `resolved_at`，最后把 run 置 `applied`/`resolved_at=now`；任一失败整批回滚（含已应用的前序提案）。
   - `rejectRun(runId)`：单事务；不存在 `提案不存在`；非 `proposed` → `只能拒绝待处理的提案`；

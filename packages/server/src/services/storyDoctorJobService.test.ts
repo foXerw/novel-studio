@@ -746,6 +746,57 @@ describe('StoryDoctorJobService.startProposal', () => {
     expect(snapshotChapterContent(fixture)).toEqual(chaptersBefore)
   })
 
+  it('fails the job without persisting a run when corrections conflict on the same fact', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    const response: StoryDoctorAiResult = {
+      interpretation: '移除并替换灵视',
+      corrections: [
+        {
+          action: 'suppress',
+          chapterId: CHAPTER_1,
+          factId: 'fact-ability',
+          reason: '移除灵视',
+          explanation: '作者明确灵视不应存在',
+          confidence: 0.9
+        },
+        {
+          action: 'replace',
+          chapterId: CHAPTER_1,
+          factId: 'fact-ability',
+          patch: { value: '新灵视' },
+          reason: '替换灵视',
+          explanation: '作者希望替换灵视',
+          confidence: 0.9
+        }
+      ]
+    }
+    provider.enqueue(response, { inputTokens: 30, outputTokens: 10 })
+    const chaptersBefore = snapshotChapterContent(fixture)
+    const jobService = createJobService(fixture, provider)
+
+    const job = jobService.startProposal({ message: '修正灵视' })
+    const errored = await waitForJob(fixture, job.id, 'error')
+    expect(errored.error).toBe('故事医生返回的修正提案无效，请重试')
+    expect(errored.outputJson).toBeUndefined()
+    expect(countRows(fixture, 'story_doctor_runs')).toBe(0)
+    expect(countRows(fixture, 'fact_corrections')).toBe(0)
+    expect(factStatus(fixture, 'fact-ability')).toBe('active')
+    expect(snapshotChapterContent(fixture)).toEqual(chaptersBefore)
+    expect(provider.calls).toHaveLength(1)
+
+    const usageRows = fixture.usage.list(fixture.projectId)
+    expect(usageRows).toHaveLength(1)
+    expect(usageRows[0]).toMatchObject({
+      projectId: fixture.projectId,
+      feature: 'story_doctor',
+      providerId: 'provider-1',
+      model: 'test-model',
+      inputTokens: 30,
+      outputTokens: 10
+    })
+  })
+
   it('fails the job when structured output exhausts its repair retry', async () => {
     const fixture = createFixture()
     const provider = new FakeAiProvider()

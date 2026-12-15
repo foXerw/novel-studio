@@ -105,6 +105,7 @@ const PREDICATE_LABELS: Record<FactPredicate, string> = {
 
 const CORRUPT_APPLY_MESSAGE = '提案数据损坏，无法应用'
 const CORRUPT_UNDO_MESSAGE = '提案数据损坏，无法撤销'
+const CONFLICTING_PROPOSALS_MESSAGE = '修正提案存在冲突，无法应用'
 const DETAIL_LOAD_FAILED_MESSAGE = '提案读取失败'
 
 /** Decodes `value_json` with the same semantics as the state slice loader. */
@@ -256,8 +257,10 @@ export class StoryDoctorRepository {
 
   /**
    * Loads entities (rowid order), canon chapters with their active level-1
-   * chapter summary in narrative order, and active facts ordered by reveal
-   * order (nulls last) with entity names, decoded values, and asserted-chapter
+   * chapter summary in narrative order, and active facts asserted in canon
+   * chapters (inner join on `chapters.status = 'canon'`, so facts from drafting
+   * chapters and unassociated facts are excluded) ordered by reveal order
+   * (nulls last) with entity names, decoded values, and asserted-chapter
    * metadata.
    */
   loadSnapshot(): {
@@ -333,8 +336,8 @@ export class StoryDoctorRepository {
       .from(facts)
       .leftJoin(subjectEntity, eq(subjectEntity.id, facts.subjectId))
       .leftJoin(objectEntity, eq(objectEntity.id, facts.objectId))
-      .leftJoin(chapters, eq(chapters.id, facts.assertedInChapterId))
-      .where(eq(facts.status, 'active'))
+      .innerJoin(chapters, eq(chapters.id, facts.assertedInChapterId))
+      .where(and(eq(facts.status, 'active'), eq(chapters.status, 'canon')))
       .orderBy(
         sql`facts.revealed_in_order is null`,
         asc(facts.revealedInOrder),
@@ -609,8 +612,26 @@ export class StoryDoctorRepository {
         .orderBy(sql`fact_corrections.rowid asc`)
         .all()
 
-      for (const row of proposalRows) {
-        const request = buildCorrectionRequest(row)
+      // Validate every stored proposal and reject conflicting same-fact
+      // suppress/replace targets before applying anything, so legacy or
+      // corrupted rows cannot partially apply.
+      const requests: FactCorrectionRequest[] = proposalRows.map((row) =>
+        buildCorrectionRequest(row)
+      )
+      const targetedFactIds = new Set<string>()
+      for (const request of requests) {
+        if (request.action === 'assert' || request.factId === undefined) {
+          continue
+        }
+        if (targetedFactIds.has(request.factId)) {
+          throw new AppError('INVALID_INPUT', CONFLICTING_PROPOSALS_MESSAGE)
+        }
+        targetedFactIds.add(request.factId)
+      }
+
+      for (let index = 0; index < proposalRows.length; index += 1) {
+        const row = proposalRows[index]!
+        const request = requests[index]!
         const { overrideId, changeSetId } = applyCorrectionInTx(tx, request, now)
         tx.update(factCorrections)
           .set({

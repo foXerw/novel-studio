@@ -101,9 +101,10 @@ function requestFromProposal(proposal: StoryDoctorProposalView): FactCorrectionR
  * Story Doctor proposal orchestration: validates author input and canon
  * preconditions, builds the budgeted ledger context, runs one structured model
  * call (plus at most one repair retry), validates every proposed correction
- * against the shared fact-correction rules without writing, and persists an
- * atomic proposal run. Reads compute impact previews on demand; apply, reject,
- * and undo delegate to the repository lifecycle.
+ * against the shared fact-correction rules without writing, rejects batches
+ * that target the same fact more than once with suppress/replace, and persists
+ * an atomic proposal run. Reads compute impact previews on demand; apply,
+ * reject, and undo delegate to the repository lifecycle.
  */
 export class StoryDoctorService {
   private readonly doctor: StoryDoctorRepository
@@ -162,6 +163,7 @@ export class StoryDoctorService {
       throw new AppError('AI_INVALID_OUTPUT', NO_CORRECTIONS_MESSAGE)
     }
 
+    const requests: FactCorrectionRequest[] = []
     for (const correction of result.corrections) {
       const parsed = FactCorrectionRequestSchema.safeParse(
         requestFromAiCorrection(correction)
@@ -169,8 +171,25 @@ export class StoryDoctorService {
       if (!parsed.success) {
         throw new AppError('AI_INVALID_OUTPUT', INVALID_PROPOSAL_MESSAGE)
       }
+      requests.push(parsed.data)
+    }
+
+    // A batch cannot target the same fact with suppress/replace more than once:
+    // sequential apply would fail after the first correction.
+    const targetedFactIds = new Set<string>()
+    for (const request of requests) {
+      if (request.action === 'assert' || request.factId === undefined) {
+        continue
+      }
+      if (targetedFactIds.has(request.factId)) {
+        throw new AppError('AI_INVALID_OUTPUT', INVALID_PROPOSAL_MESSAGE)
+      }
+      targetedFactIds.add(request.factId)
+    }
+
+    for (const request of requests) {
       try {
-        this.facts.previewCorrection(parsed.data)
+        this.facts.previewCorrection(request)
       } catch {
         throw new AppError('AI_INVALID_OUTPUT', INVALID_PROPOSAL_MESSAGE)
       }
@@ -204,9 +223,10 @@ export class StoryDoctorService {
 
   /**
    * Loads one run detail. Proposed runs carry concatenated live impact preview
-   * items in proposal order; a proposal whose preview now fails because the
-   * ledger drifted is skipped so the view stays usable. Non-proposed runs have
-   * no pending impacts.
+   * items in proposal order; persisted batches cannot target the same fact
+   * twice with suppress/replace, so this matches sequential apply. A proposal
+   * whose preview now fails because the ledger drifted is skipped so the view
+   * stays usable. Non-proposed runs have no pending impacts.
    */
   getRun(runId: string): StoryDoctorRunDetailView {
     const run = this.doctor.getRun(runId)

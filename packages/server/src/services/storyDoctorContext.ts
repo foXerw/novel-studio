@@ -12,6 +12,12 @@ export const STORY_DOCTOR_CONTEXT_BUDGET_TOKENS = 10000
 /** Maximum number of ledger facts rendered in one Story Doctor context. */
 export const STORY_DOCTOR_MAX_FACTS = 160
 
+/**
+ * Character ceiling equivalent to the token budget: `estimateTokens` rounds
+ * `text.length / 2` up, so `ceil(length / 2) <= budget` iff `length <= 2 * budget`.
+ */
+const CONTEXT_CHAR_BUDGET = STORY_DOCTOR_CONTEXT_BUDGET_TOKENS * 2
+
 /** One context section handed to the Story Doctor prompt builder. */
 export interface StoryDoctorContextSection {
   id: 'author-message' | 'entities' | 'chapters' | 'facts'
@@ -73,6 +79,10 @@ const ENTITIES_LABEL = '实体列表'
 const CHAPTERS_LABEL = '已定稿章节'
 const FACTS_LABEL = '当前有效事实'
 
+const OMITTED_ENTITIES_TEMPLATE = (omittedEntities: number): string =>
+  `（已省略 ${omittedEntities} 个实体）`
+const OMITTED_CHAPTERS_TEMPLATE = (omittedChapters: number): string =>
+  `（已省略 ${omittedChapters} 个章节）`
 const OMITTED_FACTS_TEMPLATE = (omittedFacts: number): string =>
   `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`
 
@@ -90,6 +100,18 @@ function orderedChapters(
   return [...chapters].sort((left, right) => left.order - right.order)
 }
 
+/** Only facts asserted in one of the supplied canon chapters are correctable. */
+function correctableFacts(
+  facts: readonly StoryDoctorFactRow[],
+  chapters: readonly StoryDoctorChapterInfo[]
+): StoryDoctorFactRow[] {
+  const chapterIds = new Set(chapters.map((chapter) => chapter.id))
+  return facts.filter(
+    (fact) =>
+      fact.assertedInChapterId !== null && chapterIds.has(fact.assertedInChapterId)
+  )
+}
+
 function formatEntityLine(entity: StoryDoctorEntityInfo): string {
   const aliases =
     entity.aliases.length > 0 ? `；别名：${entity.aliases.join('、')}` : ''
@@ -100,8 +122,12 @@ function formatEntityLines(entities: readonly StoryDoctorEntityInfo[]): string {
   return entities.map(formatEntityLine).join('\n')
 }
 
+function formatChapterCoreLine(chapter: StoryDoctorChapterInfo): string {
+  return `- 第 ${chapter.order} 章《${chapter.title}》（id：${chapter.id}）`
+}
+
 function formatChapterLine(chapter: StoryDoctorChapterInfo): string {
-  const base = `- 第 ${chapter.order} 章《${chapter.title}》（id：${chapter.id}）`
+  const base = formatChapterCoreLine(chapter)
   const summary = chapter.summary?.trim() ?? ''
   return summary === '' ? base : `${base}：${summary}`
 }
@@ -216,6 +242,35 @@ function rankFacts(
     })
 }
 
+function isEntityMatched(entity: StoryDoctorEntityInfo, message: string): boolean {
+  if (message === '') return false
+  const terms = [entity.name, ...entity.aliases]
+  return terms.some((raw) => {
+    const term = raw.trim()
+    return term !== '' && message.includes(term)
+  })
+}
+
+/** Message-matched entities first, then input order, preserving ties. */
+function prioritizedEntities(
+  entities: readonly StoryDoctorEntityInfo[],
+  message: string
+): StoryDoctorEntityInfo[] {
+  return entities
+    .map((entity, index) => ({
+      entity,
+      index,
+      matched: isEntityMatched(entity, message)
+    }))
+    .sort((left, right) => {
+      if (left.matched !== right.matched) {
+        return left.matched ? -1 : 1
+      }
+      return left.index - right.index
+    })
+    .map((entry) => entry.entity)
+}
+
 function buildFactsContent(
   renderedFacts: readonly StoryDoctorFactRow[],
   omittedFacts: number
@@ -227,6 +282,84 @@ function buildFactsContent(
   return lines.join('\n')
 }
 
+function headingLength(label: string): number {
+  return `## ${label}\n`.length
+}
+
+function sectionCharLength(section: StoryDoctorContextSection): number {
+  return headingLength(section.label) + section.content.length
+}
+
+function joinedLinesLength(lines: readonly string[]): number {
+  if (lines.length === 0) return 0
+  let total = lines.length - 1
+  for (const line of lines) {
+    total += line.length
+  }
+  return total
+}
+
+function buildLinesContent(
+  lines: readonly string[],
+  marker: string | null
+): string {
+  if (marker === null) return lines.join('\n')
+  if (lines.length === 0) return marker
+  return `${lines.join('\n')}\n${marker}`
+}
+
+function truncateToChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  if (maxChars <= 0) return ''
+  const ellipsis = '…'
+  if (maxChars <= ellipsis.length) return text.slice(0, maxChars)
+  return `${text.slice(0, maxChars - ellipsis.length)}${ellipsis}`
+}
+
+/** Author messages are normally <= 2000 chars; clamp defensively if not. */
+function fitAuthorMessage(message: string): string {
+  const maxChars = CONTEXT_CHAR_BUDGET - headingLength(AUTHOR_MESSAGE_LABEL)
+  return truncateToChars(message, maxChars)
+}
+
+interface FittedLines {
+  kept: readonly string[]
+  omitted: number
+  marker: string | null
+}
+
+/**
+ * Keeps the longest prefix of `lines` that fits in `availableChars`; when
+ * lines are dropped, the omission marker is included in the measurement. Returns
+ * null when not even the bare omission marker fits.
+ */
+function fitLinesWithMarker(
+  lines: readonly string[],
+  availableChars: number,
+  markerForOmitted: (omitted: number) => string
+): FittedLines | null {
+  const total = lines.length
+  if (joinedLinesLength(lines) <= availableChars) {
+    return { kept: lines, omitted: 0, marker: null }
+  }
+  const prefixLengths: number[] = [0]
+  for (let index = 0; index < total; index += 1) {
+    const previous = prefixLengths[index]!
+    const lineLength = lines[index]!.length
+    prefixLengths.push(index === 0 ? lineLength : previous + 1 + lineLength)
+  }
+  for (let keptCount = total - 1; keptCount >= 0; keptCount -= 1) {
+    const omitted = total - keptCount
+    const marker = markerForOmitted(omitted)
+    const contentLength =
+      prefixLengths[keptCount]! + (keptCount > 0 ? 1 : 0) + marker.length
+    if (contentLength <= availableChars) {
+      return { kept: lines.slice(0, keptCount), omitted, marker }
+    }
+  }
+  return null
+}
+
 /** Joins sections as `## ${label}\n${content}` with a blank line between. */
 function renderSectionsText(sections: readonly StoryDoctorContextSection[]): string {
   return sections
@@ -236,106 +369,222 @@ function renderSectionsText(sections: readonly StoryDoctorContextSection[]): str
 
 /**
  * Builds the Story Doctor context: trimmed author message, entity roster,
- * canon chapters in narrative order, and budgeted active ledger facts. Facts
- * are ranked by message relevance and recency when truncation is needed, then
- * rendered in asserted-chapter order; omitted facts are counted and announced
- * in the facts section.
+ * canon chapters in narrative order, and budgeted active ledger facts. Only
+ * facts asserted in one of the supplied canon chapters are rendered. The
+ * entire rendered text (headings and omission markers included) is guaranteed
+ * to stay within the token budget: chapter core lines and message-relevant
+ * entities/facts are kept first, optional chapter summaries are added greedily
+ * with leftover budget, and omitted items are counted in explicit markers.
  */
 export function buildStoryDoctorContext(
   input: StoryDoctorContextInput
 ): StoryDoctorContext {
   const message = input.message.trim()
-  const baseSections: StoryDoctorContextSection[] = [
-    { id: 'author-message', label: AUTHOR_MESSAGE_LABEL, content: message }
-  ]
+  const chapters = orderedChapters(input.chapters)
+  const facts = correctableFacts(input.facts, input.chapters)
+  const totalFacts = facts.length
 
+  const authorSection: StoryDoctorContextSection = {
+    id: 'author-message',
+    label: AUTHOR_MESSAGE_LABEL,
+    content: message
+  }
+
+  // Full rendering fast path: unchanged output whenever everything fits.
+  const fullSections: StoryDoctorContextSection[] = [authorSection]
   if (input.entities.length > 0) {
-    baseSections.push({
+    fullSections.push({
       id: 'entities',
       label: ENTITIES_LABEL,
       content: formatEntityLines(input.entities)
     })
   }
-
-  const chapters = orderedChapters(input.chapters)
   if (chapters.length > 0) {
-    baseSections.push({
+    fullSections.push({
       id: 'chapters',
       label: CHAPTERS_LABEL,
       content: formatChapterLines(chapters)
     })
   }
 
-  const totalFacts = input.facts.length
   if (totalFacts === 0) {
-    const text = renderSectionsText(baseSections)
-    return { sections: baseSections, text, includedFactIds: [], omittedFacts: 0 }
-  }
-
-  const allRenderedFacts = [...input.facts].sort(compareFactsForRender)
-  const allSections: StoryDoctorContextSection[] = [
-    ...baseSections,
-    {
-      id: 'facts',
-      label: FACTS_LABEL,
-      content: buildFactsContent(allRenderedFacts, 0)
+    const text = renderSectionsText(fullSections)
+    if (estimateTokens(text) <= STORY_DOCTOR_CONTEXT_BUDGET_TOKENS) {
+      return { sections: fullSections, text, includedFactIds: [], omittedFacts: 0 }
     }
-  ]
-  const allText = renderSectionsText(allSections)
-  if (
-    totalFacts <= STORY_DOCTOR_MAX_FACTS &&
-    estimateTokens(allText) <= STORY_DOCTOR_CONTEXT_BUDGET_TOKENS
-  ) {
-    return {
-      sections: allSections,
-      text: allText,
-      includedFactIds: allRenderedFacts.map((fact) => fact.id),
-      omittedFacts: 0
-    }
-  }
-
-  const entityNamesById = new Map(
-    input.entities.map((entity) => [entity.id, entity.name])
-  )
-  const ranked = rankFacts(input.facts, message, entityNamesById)
-  const selected: StoryDoctorFactRow[] = []
-
-  for (const entry of ranked) {
-    if (selected.length >= STORY_DOCTOR_MAX_FACTS) break
-    const trialSelected = [...selected, entry.fact]
-    const trialOmitted = totalFacts - trialSelected.length
-    const trialRendered = [...trialSelected].sort(compareFactsForRender)
-    const trialSections: StoryDoctorContextSection[] = [
-      ...baseSections,
+  } else {
+    const allRenderedFacts = [...facts].sort(compareFactsForRender)
+    const allSections: StoryDoctorContextSection[] = [
+      ...fullSections,
       {
         id: 'facts',
         label: FACTS_LABEL,
-        content: buildFactsContent(trialRendered, trialOmitted)
+        content: buildFactsContent(allRenderedFacts, 0)
       }
     ]
+    const allText = renderSectionsText(allSections)
     if (
-      estimateTokens(renderSectionsText(trialSections)) <=
-      STORY_DOCTOR_CONTEXT_BUDGET_TOKENS
+      totalFacts <= STORY_DOCTOR_MAX_FACTS &&
+      estimateTokens(allText) <= STORY_DOCTOR_CONTEXT_BUDGET_TOKENS
     ) {
-      selected.push(entry.fact)
+      return {
+        sections: allSections,
+        text: allText,
+        includedFactIds: allRenderedFacts.map((fact) => fact.id),
+        omittedFacts: 0
+      }
     }
   }
 
-  const renderedFacts = [...selected].sort(compareFactsForRender)
-  const omittedFacts = totalFacts - renderedFacts.length
-  const sections: StoryDoctorContextSection[] = [
-    ...baseSections,
-    {
-      id: 'facts',
-      label: FACTS_LABEL,
-      content: buildFactsContent(renderedFacts, omittedFacts)
-    }
-  ]
-  const text = renderSectionsText(sections)
-  return {
-    sections,
-    text,
-    includedFactIds: renderedFacts.map((fact) => fact.id),
-    omittedFacts
+  // Budgeted path: every section, heading, and omission marker counts toward
+  // the char budget. Chapter core lines come first, then entities, then facts;
+  // chapter summaries are added greedily from whatever budget remains.
+  const trimmedAuthorSection: StoryDoctorContextSection = {
+    ...authorSection,
+    content: fitAuthorMessage(message)
   }
+  let usedChars = sectionCharLength(trimmedAuthorSection)
+  const sections: StoryDoctorContextSection[] = [trimmedAuthorSection]
+
+  let keptChapters: StoryDoctorChapterInfo[] = []
+  let chapterCoreLines: string[] = []
+  let chapterMarker: string | null = null
+  let chapterContent: string | null = null
+  if (chapters.length > 0) {
+    const available =
+      CONTEXT_CHAR_BUDGET - usedChars - 2 - headingLength(CHAPTERS_LABEL)
+    const fitted = fitLinesWithMarker(
+      chapters.map(formatChapterCoreLine),
+      available,
+      OMITTED_CHAPTERS_TEMPLATE
+    )
+    if (fitted !== null) {
+      keptChapters = chapters.slice(0, fitted.kept.length)
+      chapterCoreLines = [...fitted.kept]
+      chapterMarker = fitted.marker
+      chapterContent = buildLinesContent(chapterCoreLines, chapterMarker)
+      usedChars += 2 + headingLength(CHAPTERS_LABEL) + chapterContent.length
+    }
+  }
+
+  let entityContent: string | null = null
+  if (input.entities.length > 0) {
+    const available =
+      CONTEXT_CHAR_BUDGET - usedChars - 2 - headingLength(ENTITIES_LABEL)
+    const inputLines = input.entities.map(formatEntityLine)
+    let fitted: FittedLines | null
+    if (joinedLinesLength(inputLines) <= available) {
+      fitted = { kept: inputLines, omitted: 0, marker: null }
+    } else {
+      fitted = fitLinesWithMarker(
+        prioritizedEntities(input.entities, message).map(formatEntityLine),
+        available,
+        OMITTED_ENTITIES_TEMPLATE
+      )
+    }
+    if (fitted !== null) {
+      entityContent = buildLinesContent(fitted.kept, fitted.marker)
+      usedChars += 2 + headingLength(ENTITIES_LABEL) + entityContent.length
+    }
+  }
+
+  if (entityContent !== null) {
+    sections.push({ id: 'entities', label: ENTITIES_LABEL, content: entityContent })
+  }
+  let chapterSection: StoryDoctorContextSection | null = null
+  if (chapterContent !== null) {
+    chapterSection = {
+      id: 'chapters',
+      label: CHAPTERS_LABEL,
+      content: chapterContent
+    }
+    sections.push(chapterSection)
+  }
+
+  let includedFactIds: string[] = []
+  let omittedFacts = 0
+  if (totalFacts > 0) {
+    const entityNamesById = new Map(
+      input.entities.map((entity) => [entity.id, entity.name])
+    )
+    const ranked = rankFacts(facts, message, entityNamesById)
+    const available =
+      CONTEXT_CHAR_BUDGET - usedChars - 2 - headingLength(FACTS_LABEL)
+    const selected: StoryDoctorFactRow[] = []
+    let selectedLinesLength = 0
+
+    for (const entry of ranked) {
+      if (selected.length >= STORY_DOCTOR_MAX_FACTS) break
+      const line = formatFactLine(entry.fact)
+      const trialLinesLength =
+        selectedLinesLength + (selected.length > 0 ? 1 : 0) + line.length
+      const trialOmitted = totalFacts - (selected.length + 1)
+      const markerLength =
+        trialOmitted > 0
+          ? 1 + OMITTED_FACTS_TEMPLATE(trialOmitted).length
+          : 0
+      if (trialLinesLength + markerLength <= available) {
+        selected.push(entry.fact)
+        selectedLinesLength = trialLinesLength
+      }
+    }
+
+    if (selected.length > 0) {
+      const renderedFacts = [...selected].sort(compareFactsForRender)
+      const omitted = totalFacts - renderedFacts.length
+      const content = buildFactsContent(renderedFacts, omitted)
+      const sectionLength = 2 + headingLength(FACTS_LABEL) + content.length
+      if (usedChars + sectionLength <= CONTEXT_CHAR_BUDGET) {
+        sections.push({ id: 'facts', label: FACTS_LABEL, content })
+        usedChars += sectionLength
+        includedFactIds = renderedFacts.map((fact) => fact.id)
+        omittedFacts = omitted
+      } else {
+        omittedFacts = totalFacts
+      }
+    } else {
+      omittedFacts = totalFacts
+    }
+  }
+
+  if (chapterSection !== null) {
+    let addedChars = 0
+    for (let index = 0; index < keptChapters.length; index += 1) {
+      const summary = keptChapters[index]!.summary?.trim() ?? ''
+      if (summary === '') continue
+      const delta = 1 + summary.length
+      if (usedChars + addedChars + delta <= CONTEXT_CHAR_BUDGET) {
+        chapterCoreLines[index] = `${chapterCoreLines[index]}：${summary}`
+        addedChars += delta
+      }
+    }
+    if (addedChars > 0) {
+      chapterSection.content = buildLinesContent(chapterCoreLines, chapterMarker)
+      usedChars += addedChars
+    }
+  }
+
+  let text = renderSectionsText(sections)
+  if (estimateTokens(text) > STORY_DOCTOR_CONTEXT_BUDGET_TOKENS) {
+    // Defensive clamp: exact char accounting above should make this
+    // unreachable, but keep the binding budget guarantee even if it drifts.
+    while (
+      sections.length > 1 &&
+      estimateTokens(text) > STORY_DOCTOR_CONTEXT_BUDGET_TOKENS
+    ) {
+      const removed = sections.pop()!
+      if (removed.id === 'facts') {
+        includedFactIds = []
+        omittedFacts = totalFacts
+      }
+      text = renderSectionsText(sections)
+    }
+    if (estimateTokens(text) > STORY_DOCTOR_CONTEXT_BUDGET_TOKENS) {
+      const first = sections[0]!
+      sections[0] = { ...first, content: fitAuthorMessage(first.content) }
+      text = renderSectionsText(sections)
+    }
+  }
+
+  return { sections, text, includedFactIds, omittedFacts }
 }
