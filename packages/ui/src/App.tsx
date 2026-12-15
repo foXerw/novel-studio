@@ -8,6 +8,7 @@ import { LibraryPage } from './pages/LibraryPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { ReviewInboxPage } from './pages/ReviewInboxPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { StoryDoctorPage } from './pages/StoryDoctorPage'
 import { StudioPage } from './pages/StudioPage'
 import { StyleProfilePage } from './pages/StyleProfilePage'
 
@@ -20,6 +21,7 @@ export type AppView =
   | 'consistency'
   | 'reviews'
   | 'style'
+  | 'storyDoctor'
   | 'chapter'
 
 interface Banner {
@@ -171,6 +173,15 @@ export function App({ api }: { api: UiApi }) {
     )
   }
 
+  if (view === 'storyDoctor') {
+    return (
+      <>
+        {bannerNode}
+        <StoryDoctorPage api={api} onBack={() => navigate('studio')} />
+      </>
+    )
+  }
+
   if (view === 'chapter' && activeChapterId !== null) {
     return (
       <>
@@ -191,6 +202,7 @@ export function App({ api }: { api: UiApi }) {
         onConsistency={() => navigate('consistency')}
         onReviews={() => navigate('reviews')}
         onStyle={() => navigate('style')}
+        onStoryDoctor={() => navigate('storyDoctor')}
       />
     </>
   )

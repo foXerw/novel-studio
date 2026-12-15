@@ -164,6 +164,7 @@ interface RenderStudioOptions {
   onConsistency?: () => void
   onReviews?: () => void
   onStyle?: () => void
+  onStoryDoctor?: () => void
   overview?: UiApi['consistency']['overview']
 }
 
@@ -218,6 +219,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
       onConsistency={options.onConsistency}
       onReviews={options.onReviews}
       onStyle={options.onStyle}
+      onStoryDoctor={options.onStoryDoctor}
     />
   )
 
@@ -605,6 +607,22 @@ describe('StudioPage', () => {
 
     expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '文风' })).not.toBeInTheDocument()
+  })
+
+  it('shows the story doctor rail entry only when a handler is provided and invokes it', async () => {
+    const onStoryDoctor = vi.fn()
+    renderStudio({ onStoryDoctor })
+
+    const entry = await screen.findByRole('button', { name: '故事医生' })
+    fireEvent.click(entry)
+    expect(onStoryDoctor).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the story doctor rail entry without a handler', async () => {
+    renderStudio()
+
+    expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '故事医生' })).not.toBeInTheDocument()
   })
 
   it('marks stale chapters and shows the pending consistency debt indicator', async () => {

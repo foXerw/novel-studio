@@ -370,6 +370,39 @@ describe('App', () => {
     expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
   })
 
+  it('routes from the studio to the story doctor and back', async () => {
+    const runs = vi.fn(async () => [])
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          },
+          storyDoctor: { runs }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '故事医生' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '故事医生' })
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText('故事医生只修正事实账本，不修改章节正文。')
+    ).toBeInTheDocument()
+    expect(runs).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+  })
+
   it('shows a Chinese banner when opening a project fails', async () => {
     const open = vi.fn(async () => {
       throw new Error('项目文件夹不存在')
