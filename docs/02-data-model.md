@@ -1554,11 +1554,13 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
   - 上下文预算 `STORY_DOCTOR_CONTEXT_BUDGET_TOKENS=10000`、事实上限 `STORY_DOCTOR_MAX_FACTS=160`。
     全部事实不超上限且估算 token（`estimateTokens`）不超预算时全量包含；否则按相关性排序选择：
     作者消息包含该事实的非空主体名/对象名/值/`sourceQuote` 或任一实体名视为匹配，匹配事实优先，
-    其余按断言章序倒序（未关联章节最后）、id 升序；逐条尝试加入直至达到 160 条或 token 预算上限。
-    选中事实按断言章序升序（未关联最后）、id 升序渲染；有省略时在事实段末尾追加
-    `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`；返回 `includedFactIds`（渲染顺序）、
-    `omittedFacts` 与完整 `text`。**上下文从不读取或渲染章节正文/正文引文（`sourceQuote` 只用于相关性
-    判断，不进入提示词）。**
+    其余按断言章序倒序（未关联章节最后）、id 升序；按该顺序逐条尝试加入：加入后估算 token 超过
+    10000 的事实被跳过，后续更小的事实仍可继续加入，已选满 160 条即停止；作者的话/实体/章节等
+    基础段与省略提示行不截断。选中事实按断言章序升序（未关联最后）、id 升序渲染；有省略时在
+    事实段末尾追加 `（已省略 ${omittedFacts} 条事实；请只引用上方列出的 ID）`；返回
+    `includedFactIds`（渲染顺序）、`omittedFacts` 与完整 `text`。**上下文不读取章节正文，
+    `sourceQuote` 仅从事实行取出用于相关性匹配，不会渲染进上下文或提示词（提示词只包含作者的
+    话、实体、章节摘要与事实行）。**
 - **故事医生提示词与输出校验**：
   - `STORY_DOCTOR_PROMPT_VERSION_ID='story.doctor.v1'`；`STORY_DOCTOR_SYSTEM` 与
     `buildStoryDoctorPrompt()` 要求模型只修正事实账本，绝不改写正文、摘要、计划、实体或伏笔；
@@ -1600,7 +1602,8 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
     1，输出 `{ runId }`。每次 provider 用量回调写入 `library.db.usage_ledger`：
     `projectId` 归属项目、`feature='story_doctor'`、`providerId`/`model`/输入/输出 token，
     `cachedTokens` 存在时一并记录（含修复重试与最终失败前的调用；run 行只存输入/输出 token）。
-    失败时 JobRunner 将 `error.message` 写入任务 `error` 列，不产生 run/proposal 但保留用量行。
+    失败时 JobRunner 将 `error.message` 写入任务 `error` 列，不产生 run/proposal 但保留已报告的
+    用量行；未报告用量的传输/鉴权/取消错误不产生用量行。
     JobRunner 为 FIFO 并发 1；服务层不单独限制同时排队的故事医生任务数量，界面在轮询当前任务期间
     禁用提交表单。
 - **事实修正预览、批量应用与撤销（共享 M5 管线）**：

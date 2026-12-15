@@ -465,11 +465,13 @@ function snapshotPreviewState(flow: M7Flow): Record<string, unknown> {
   return {
     ...snapshotTables(flow.db, [
       'facts',
+      'fact_reveals',
       'fact_overrides',
       'change_sets',
       'impact_items',
       'impact_evidence',
       'audit_log',
+      'chapters',
       'chapter_revisions',
       'summaries',
       'fact_dependencies'
@@ -1497,6 +1499,8 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
         overrides: readOverrides(flow.db),
         changeSets: readChangeSets(flow.db),
         impactItems: readImpactItems(flow.db),
+        impactEvidence: readEvidence(flow.db),
+        factDependencies: readDependencies(flow.db),
         audits: readAuditRows(flow.db),
         canon: snapshotCanonState(flow.db)
       }
@@ -1587,6 +1591,8 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
         overrides: readOverrides(flow.db),
         changeSets: readChangeSets(flow.db),
         impactItems: readImpactItems(flow.db),
+        impactEvidence: readEvidence(flow.db),
+        factDependencies: readDependencies(flow.db),
         audits: readAuditRows(flow.db),
         canon: snapshotCanonState(flow.db)
       }).toEqual(rejectBaseline)
@@ -1603,6 +1609,8 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
         overrides: readOverrides(flow.db),
         changeSets: readChangeSets(flow.db),
         impactItems: readImpactItems(flow.db),
+        impactEvidence: readEvidence(flow.db),
+        factDependencies: readDependencies(flow.db),
         audits: readAuditRows(flow.db),
         canon: snapshotCanonState(flow.db)
       }
@@ -1687,6 +1695,8 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
         overrides: readOverrides(flow.db),
         changeSets: readChangeSets(flow.db),
         impactItems: readImpactItems(flow.db),
+        impactEvidence: readEvidence(flow.db),
+        factDependencies: readDependencies(flow.db),
         audits: readAuditRows(flow.db),
         canon: snapshotCanonState(flow.db)
       }).toEqual(invalidBaseline)

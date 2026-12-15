@@ -1,17 +1,22 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M6 长线审阅、文风与交付**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M7 故事医生与版本回滚**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
 M4 的手动章级（L1）语义审阅与问题驳回、草稿候选接受/拒绝、生成上下文快照检查器、项目级
-token 用量，以及 M5 的已定稿章节分支修订与影响预览、确定性事实依赖影响分析、change set/
+token 用量，M5 的已定稿章节分支修订与影响预览、确定性事实依赖影响分析、change set/
 影响项/一致性债、修复草稿任务、事实纠正与持久 override（抑制/替换/补充）、带理由和范围且
-可撤销的 L0 硬冲突例外之上，M6 加入项目级文风档案（生成上下文与 L1 提示词注入）、预算化的
+可撤销的 L0 硬冲突例外，以及 M6 的项目级文风档案（生成上下文与 L1 提示词注入）、预算化的
 卷级（L2）与全书（L3）建议性审阅及项目级审阅收件箱、Canon 导出快照（Markdown/JSON，含未
-解决阻断影响项门禁与库级导出账本），以及项目重开时的孤儿任务清理。影响分析仍只覆盖确定性
-事实依赖；导入、DOCX/ePub/PDF 导出、故事医生、Bible/规划/锚点影响、回滚 UI、评测 harness、
-批量收件箱/导出取消、货币预算、L1 审阅上下文预算与自动 L2 触发留待 M7+。
+解决阻断影响项门禁与库级导出账本）和项目重开时的孤儿任务清理之上，M7 加入故事医生
+（自然语言事实账本修正提案：预算化只读上下文、严格 AI 输出校验与持久化提案、只读影响预览、
+原子应用/拒绝/撤销，绝不修改章节正文或摘要）以及章节版本历史与回滚（列出全部版本、从
+`superseded` 历史版本创建逐字节复制的新草稿并回退历史摘要、记录 `rollback` 审计，经正常
+分析+定稿后恢复账本，旧版本永久保留）。影响分析仍只覆盖确定性事实依赖；手稿/文件夹导入、
+DOCX/ePub/PDF 导出、Bible/规划/锚点影响、LLM 语义影响与递归依赖闭包、货币成本估算/预算、
+批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体合并/实体进展线、评测 harness、
+规划/锚点编辑、多服务商管理与 userData 路径迁移/清理留待 M8+。
 
 ## 环境要求
 
@@ -195,17 +200,20 @@ npm run typecheck && npm test && npm run lint && npm run build
     （提示 `故事医生只修正事实账本，不修改章节正文。`），输入例如
     `林昼在第 1 章还没有学会灵视，请把这条能力设定从账本里移除。` 并点“生成修正提案”；
     等待 `story_doctor` 任务完成，确认“历史提案”新增待处理 run、详情显示“理解”、提案
-    （章节、目标事实、理由、置信度）与“影响预览”，且应用前账本/章节版本/摘要未变化。
-    点“应用修正”，确认 run 变为“已应用”、目标事实被抑制/替换/补充、出现本章与下游影响项
-    且正文与摘要不变；点“撤销修正”，确认 run 变为“已撤销”、事实恢复、override 撤销、待处理
-    影响项关闭（`故事医生修正已撤销`）；再生成一条提案并点“拒绝提案”，确认变为“已拒绝”且
-    账本不变。项目成本页应出现 `story_doctor` 用量。
-21. M7 版本历史与回滚：打开已定稿章节，先“修订本章”生成并定稿第 2 版（形成历史版本），在
-    编辑器“版本历史”中确认列出当前定稿与历史版本（`当前版本`/草稿/定稿/历史标记）；对历史
+    （章节、目标事实、理由、置信度）与“影响预览”，且应用前账本/章节版本/摘要未变化（可在
+    章节“事实”页与“版本历史”核对）。点“应用修正”，确认 run 变为“已应用”、StoryDoctorPage
+    影响区显示 `未影响下游章节`（已应用 run 不再展示预览）；打开该章“事实”页确认目标事实被
+    抑制/替换/补充与 override 生效，进入“一致性”页确认出现本章正文不一致（仅抑制/替换）
+    与下游影响项，且章节正文与摘要不变；点“撤销修正”，确认 run 变为“已撤销”、事实恢复、
+    override 撤销，一致性页待处理影响项关闭（`故事医生修正已撤销`）；再生成一条提案并点
+    “拒绝提案”，确认变为“已拒绝”且账本不变。项目成本页应出现 `story_doctor` 用量。
+21. M7 版本历史与回滚：打开已定稿章节，先点“修订本章”创建复制当前定稿的草稿分支，修改正文
+    （以形成与第 1 版不同的第 2 版），点“重新分析”等待“就绪”后再点“定稿”，形成历史版本。
+    在编辑器“版本历史”中确认列出当前定稿与历史版本（`当前版本`/草稿/定稿/历史标记）；对历史
     版本点“回滚到此版本”并“确认回滚”，确认提示 `已创建回滚草稿：使用历史版本正文，请分析后定稿。`，
     章节变为草稿且正文逐字节等于历史版本、摘要回退到该历史版本摘要、canon 仍指向旧定稿；
-    点“重新分析”等待就绪后再“定稿”，确认新版本成为当前定稿、旧版本保留为历史、账本事实
-    恢复为历史版本内容且产生 chapter 范围 change set。非已定稿章节/当前定稿/已有草稿等
+    此时直接点“重新分析”等待“就绪”，再点“定稿”，确认新版本成为当前定稿、旧版本保留为历史、
+    账本事实恢复为历史版本内容且产生 chapter 范围 change set。非已定稿章节/当前定稿/已有草稿等
     typed 错误（`只有已定稿章节可以回滚`/`目标版本已是当前定稿`/`章节已有未定稿的草稿`）
     由服务与 IPC 自动化测试覆盖。
 22. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
@@ -344,7 +352,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   `review_runs.prompt_version_id`；M5 再前向迁移到 v6（见“M5 范围与限制”）。旧数据保留，
   较高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m4Flow.test.ts` 作为等价
-  验证：临时工作区 + 真实 `library.db`（v2）/`project.db`（v7，含 M4 历史迁移）、
+  验证：临时工作区 + 真实 `library.db`（v3）/`project.db`（v8，含 M4 历史迁移）、
   仓储/服务/任务与 `FakeAiProvider`，覆盖 L1 审阅与驳回去重、候选接受/拒绝与定稿、上下文
   快照、项目用量，以及 L1 不阻断而 L0 blocker 仍阻断，全程无网络。
 
@@ -390,7 +398,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   货币成本与预算/限额、批量操作、新实体抽取/合并/实体进展线、导入与 DOCX/ePub/PDF 导出、
   多服务商管理、规划/锚点编辑等仍留待 M7+。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m5Flow.test.ts` 作为等价
-  验证：临时工作区 + 真实 `library.db`（v2）/`project.db`（v7）、仓储/服务/任务与
+  验证：临时工作区 + 真实 `library.db`（v3）/`project.db`（v8）、仓储/服务/任务与
   `FakeAiProvider`，覆盖修订 → 预览（无写入）→ 定稿 → 下游 stale → 修复草稿 → 重新定稿、
   事实抑制/替换/补充与重分析 override、L0 例外/撤销，以及首章定稿无 change set 与依赖重建，
   全程无网络。
@@ -458,7 +466,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   人物级文风档案；多服务商管理；规划/锚点编辑；新实体抽取、实体合并与实体进展线；LLM 语义
   影响与递归依赖闭包；用户数据路径迁移/清理。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m6Flow.test.ts` 作为等价
-  验证：临时工作区 + 真实 `library.db`（v2）/`project.db`（v7）、2 卷 4 章批准蓝图、仓储/
+  验证：临时工作区 + 真实 `library.db`（v3）/`project.db`（v8）、2 卷 4 章批准蓝图、仓储/
   服务/任务与 `FakeAiProvider`，覆盖文风档案保存 → 上下文与 L1 提示词（含缺席对照、不阻断
   定稿）；真实生成/定稿 3 章 → L2 卷级任务（未回收伏笔）→ 收件箱映射/`review_l2` 账本/
   无账本写入 → 驳回 → 重跑去重与替换 → L3 全书任务（全部伏笔含已回收）与实体名解析（R11）
@@ -474,25 +482,29 @@ npm run typecheck && npm test && npm run lint && npm run build
   创建持久化 `story_doctor` 任务；服务先校验至少存在一个已定稿章节（否则
   `尚无已定稿章节，无法使用故事医生`，且不写入任务行）。上下文由
   `StoryDoctorRepository.loadSnapshot()` 生成：作者的话、实体列表、已定稿章节（按章序，附 active
-  一级摘要）与当前 active 事实（按 reveal 顺序，解析实体名称/值/真伪与叙事模式/断言章/有效期），
-  预算 10k tokens、最多 160 条事实；超限时按与作者消息的相关性及章序优先选择，并在事实段末尾
-  标注 `（已省略 N 条事实；请只引用上方列出的 ID）`；**从不读取或包含章节正文/正文引文**。
+  一级摘要）与当前 active 事实（加载时按 reveal 顺序，解析实体名称/值/真伪与叙事模式/断言章/
+  有效期；上下文按断言章序升序、未关联章节最后、id 升序渲染），预算 10k tokens、最多 160 条
+  事实；超限时按与作者消息的相关性及章序优先选择（超预算的事实跳过，继续尝试后续更小的事实，
+  选满 160 条停止），并在事实段末尾标注 `（已省略 N 条事实；请只引用上方列出的 ID）`；上下文
+  不读取章节正文，也不把正文引文渲染进提示词（`sourceQuote` 仅用于相关性匹配）。
   AI 输出严格 JSON `{ interpretation, corrections }`（提示词版本 `story.doctor.v1`，
   `maxTokens=3000`，最多 8 条；修正动作复用 M5 事实修正语义 `suppress`/`replace`/`assert`，含
   `reason`/`explanation`/`confidence`）。模型只能引用上下文中列出的已定稿章节/active 事实/实体
   id；空 `corrections` 以 `未能从当前账本中定位到需要修正的事实，请补充实体或章节信息后重试`
   失败，引用不存在或无效的章节/事实/实体以 `故事医生返回的修正提案无效，请重试` 失败；结构化
   输出不合规范先自动修复重试一次，最终失败为 `AI 生成的故事医生不符合结构要求：…` 形态的
-  `AI_INVALID_OUTPUT`。失败时**不持久化 run/proposal**，但每次 provider 调用（含重试）都写入
-  `usage_ledger` 的 `story_doctor` 行并保留任务错误信息。读取 `getRun` 对 `proposed` run 逐条
-  提案实时计算只读影响预览（含本章正文不一致高严重度项与下游 blocker/影响项），不写任何表、
-  不递增 `ledger_version`、不改正文/摘要/版本。
+  `AI_INVALID_OUTPUT`。失败时**不持久化 run/proposal**，但每次返回用量的 provider 调用（含修复
+  重试与失败前的调用）都会写入 `usage_ledger` 的 `story_doctor` 行并保留任务错误信息；未报告
+  用量的传输/鉴权/取消失败不记用量。读取 `getRun` 对 `proposed` run 逐条提案实时计算只读影响
+  预览（下游 blocker/影响项；suppress/replace 另追加本章正文不一致高严重度项，assert 仅含引擎
+  影响项），不写任何表、不递增 `ledger_version`、不改正文/摘要/版本。
 - **故事医生生命周期与错误语义**：`applyRun` 在一个事务中按提案顺序调用共享的 M5 事实修正管线
   （`suppress` 置旧事实 `retconned`；`replace` 旧事实 `superseded` 并新增替换事实；`assert` 新增
   active 事实与“作者修正”reveal），同时写入 chapter 作用域、`created_by='user'` 的 active override，
-  scope `fact` 的 change set（summary `事实修正：…`），本章正文不一致（high）与下游影响项/证据，
-  重建规则依赖、标记 stale 章节、递增 `project.ledger_version` 并写 `audit_log`（`fact`/`update`，
-  理由为作者修正理由）。任一提案失败整批回滚，不留下部分事实/override/change set。`rejectRun`
+  scope `fact` 的 change set（summary `事实修正：…`），下游影响项/证据，suppress/replace 另追加
+  本章正文不一致（high）影响项，重建规则依赖、标记 stale 章节、递增 `project.ledger_version` 并写
+  `audit_log`（`fact`/`update`，理由为作者修正理由）。任一提案失败整批回滚，不留下部分事实/
+  override/change set。`rejectRun`
   原子置提案与 run 为 `rejected`，不触碰账本/change set/正文/审计。`undoRun` 仅允许 `applied`
   run（否则 `只能撤销已应用的提案`；不存在为 `提案不存在`），且要求每个 override 仍 active、
   对应账本状态未被改动（否则 `修正后的账本已发生变化，无法撤销`）且该 change set 的所有影响项仍为
@@ -530,7 +542,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   v3（原地重建 `usage_ledger` 的 `feature` CHECK 加入 `story_doctor`，保留全部行）。均为
   forward-only，旧数据保留；更高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
 - **限制与边界**：故事医生只修事实账本；预览只读、应用/拒绝/撤销原子，但**不会修改章节正文或
-  摘要**（正文不一致与下游影响以待处理 change set/影响项交给作者处理）；撤销仅在所有影响项仍
+  摘要**（suppress/replace 的正文不一致与下游影响以待处理 change set/影响项交给作者处理）；
+  撤销仅在所有影响项仍
   `pending` 且账本未漂移时可用；回滚仅支持 canon → superseded（单草稿、需手动分析+定稿、无 diff
   查看器）；故事医生一次提案最多 8 条、上下文 10k tokens/160 事实；成本仍只记 token，无货币
   预算/限额；不提供故事医生任务取消按钮或批量操作。
