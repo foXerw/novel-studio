@@ -924,7 +924,7 @@ L1 成功完成时，同一 chapter+revision 上一轮仍 `open` 的问题会以
 #### `fact_corrections`
 
 用户自然语言/UI 纠正事实的提案。**M5 未使用**：M5 的事实纠正走下方 `fact_overrides` 的
-`chapter` 作用域即时修正；自然语言提案（故事医生）仍留待 M6+。
+`chapter` 作用域即时修正；自然语言提案（故事医生）仍留待 M7+。
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -1002,7 +1002,7 @@ M5 的实现细节（顺序组合、即时修正、影响项与审计）见 §4.
 索引：`anchor_id`、`(link_type, link_id)`。
 
 这三张表让“改设定/改规划/改锚点”的影响分析有确定入口。**M5 未创建/未使用**这些链接表
-（当前只有事实间的 `fact_dependencies`）；Bible/规划/锚点影响仍留待 M6+。
+（当前只有事实间的 `fact_dependencies`）；Bible/规划/锚点影响仍留待 M7+。
 
 ---
 
@@ -1130,12 +1130,12 @@ M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态
   `true` + `reality`/`flashback` 进入世界状态桶，`claim`/`belief`/`unknown` 进入声称桶；
   认知要求 `learned_in_order <= N`、状态为 `knows`/`suspects`/`false_belief`，并受
   `learned_at_tick` 约束；伏笔要求 `status='open'` 且 `planted_in_order <= N`。M3 不做
-  §5.1 Step 1 的实体预过滤（数据规模小，按全表选择），实体进展线留待 M6+。
+  §5.1 Step 1 的实体预过滤（数据规模小，按全表选择），实体进展线留待 M7+。
 - **0.8 自动接受阈值**：`confidence >= 0.8`（含）为高置信度。高置信度候选参与 L0，并在
   Canon 定稿时应用；低置信度（`< 0.8`）保持 `pending`，不参与 L0 阻断、不进入状态切片、
   不进入上下文。M3 没有 `fact_overrides`/`fact_corrections`，作者不能在接受前修正候选；
   M4 提供仅限当前草稿的候选接受/拒绝（见 §4.11）；M5 提供已定稿章节的事实纠正与持久
-  override（见 §4.12），故事医生自然语言提案（`fact_corrections`）留待 M6+。
+  override（见 §4.12），故事医生自然语言提案（`fact_corrections`）留待 M7+。
 - **定稿应用**：单个 SQLite 事务内先完成既有 Canon 校验（`ready`、无 blocker、正文非空、
   摘要存在、规划已批准），再提升版本/摘要/章节、递增 `ledger_version`、写审计，并应用
   最新已完成 run 的高置信度候选：事实行 + 章节 order 上的初始 `fact_reveals`、事件行、
@@ -1146,7 +1146,7 @@ M3 落地“生成 → 抽取 → 候选/L0 → 定稿入账 → 下一章状态
 - **M3 未使用（后续进展）**：`fact_dependencies`、`fact_overrides`、`change_sets`、
   `impact_items`/`impact_evidence`、`consistency_exceptions` 在 M3 时为设计占位，已在 M5
   落地（见 §4.12）；L1 已在 M4 落地（见 §4.11）；`fact_corrections`（故事医生自然语言提案）、
-  L2/L3、锚点检查与 Bible/规划/锚点影响留待 M6+。
+  L2/L3 已在 M6 落地（见 §4.13）；锚点检查与 Bible/规划/锚点影响留待 M7+。
 
 ### 4.11 M4 章级审阅与候选处理实现说明
 
@@ -1193,7 +1193,8 @@ M4 落地“可选章级审阅 + 候选人工裁决 + 生成上下文快照 + �
 - **M4 未使用（后续进展）**：L2/L3 运行、审阅例外、批量操作、项目级收件箱、影响分析、
   Canon 修订、`fact_corrections`/`fact_overrides`、故事医生与货币预算在 M4 时为设计占位；
   其中审阅例外、影响分析、Canon 修订、`fact_overrides` 已在 M5 落地（见 §4.12），
-  `fact_corrections`/故事医生、L2/L3、批量操作、项目级收件箱与货币预算留待 M6+。
+  L2/L3 与项目级审阅收件箱已在 M6 落地（见 §4.13）；`fact_corrections`/故事医生、批量操作
+  与货币预算留待 M7+。
 
 ### 4.12 M5 修订与影响实现说明
 
@@ -1308,9 +1309,175 @@ M5 落地“修订章节 / 纠正事实 → 确定性影响 → 一致性债 →
   `beginRevision` 建父级为新 canon 的草稿 revision 并保存上下文快照，再自动运行抽取/L0 分析；
   **不会自动定稿**，影响项保持 pending；用量按项目记为 `impact` 与 `extraction`；分析失败
   保留已保存草稿并令任务失败；任务处理前会再次校验影响项/章节状态，取消后不持久化草稿。
-- **明确留待 M6+**：L2/L3 审阅、故事医生自然语言提案（`fact_corrections`）、Bible/规划/锚点
-  粗粒度影响（`bible_dependencies`/`plan_links`/`anchor_links` 未创建）、LLM 语义影响、回滚 UI、
-  导出/发布阻断、货币成本与预算/限额、批量操作、审阅收件箱、实体进展线与新实体抽取。
+- **M6 已落地 / 留待 M7+**：L2/L3 审阅、审阅收件箱、文风档案、导出/发布阻断与孤儿任务清理
+  已在 M6 落地（见 §4.13）；仍留待 M7+ 的是故事医生自然语言提案（`fact_corrections`）、
+  Bible/规划/锚点粗粒度影响（`bible_dependencies`/`plan_links`/`anchor_links` 未创建）、
+  LLM 语义影响、回滚 UI、货币成本与预算/限额、批量操作、实体进展线与新实体抽取。
+
+---
+
+### 4.13 M6 长线审阅、文风与导出实现说明
+
+M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3）建议性审阅 → 项目级审阅收件箱”
+“Canon 导出快照 + 阻断影响项门禁 + 导出账本”以及“项目重开孤儿任务清理”，以下为已实现约定：
+
+- **Schema v7 / library v2**：
+  - `project.db` v7（`007_quality.sql`，无 ALTER，旧数据保留）新增 `style_profiles`：
+    `id`、`scope`（`project`/`character`，默认 `project`）、`entity_id`、`name`、`pov`、
+    `tense`、`narrative_distance`、`tone`、`sentence_rhythm`、`vocabulary`、`dialogue_style`、
+    `banned_phrases_json`（NOT NULL 默认 `'[]'`）、`sample_text`、`created_at`、`updated_at`；
+    部分唯一索引 `uq_style_profiles_project ON style_profiles(scope) WHERE scope='project'`
+    保证至多一条项目档案，`idx_style_profiles_entity(entity_id)` 为后续人物档案预留。
+    `project.style_profile_id` 列自 v1 已存在，M6 由仓储写入并跟随它读取当前项目档案。
+  - `library.db` v2（`002_exports.sql`，旧数据保留）新增 `exports`：
+    `id`、`project_id`（FK `projects(id) ON DELETE CASCADE`）、`format`
+    （`markdown`/`json`/`docx`/`epub`/`pdf`）、`path`、`status`
+    （`running`/`done`/`error`）、`error`、`created_at`，索引 `project_id` 与 `created_at`。
+  - 两库均为 forward-only；版本高于当前支持时仍以 `SCHEMA_TOO_NEW` 拒绝打开。
+- **文风档案仓储**：`StyleProfileRepository.save(input)` 用 `StyleProfileInputSchema` 校验
+  （`name` trim 后 1–100 字，文本字段 ≤500 字，`bannedPhrases` ≤50 条、每条 ≤100 字，
+  `sampleText` ≤4000 字），把禁用表达逐条 trim、丢弃空串并保留顺序；单事务内无项目档案时
+  插入 `scope='project'`/`entity_id=NULL` 行，已有则更新并保留 `id`/`created_at`，同时把
+  `project.style_profile_id` 指向该行并更新 `project.updated_at`。`get()` 优先读取
+  `project.style_profile_id` 指向的 project 行，否则取最新的 project 行；不存在返回 `null`；
+  存储的 null 文本字段映射为 `''`，损坏或非数组的 `banned_phrases_json` 降级为 `[]` 而不抛出。
+  M6 只写入 project 档案；`character` 作用域无 UI 与写入入口。
+- **文风档案进入生成上下文与 L1**：`ChapterContextService` 注入可选 `styleProfiles?`，在
+  `anchors` 之后、`exceptions` 之前检查项目档案，用共享的 `formatStyleProfileLines` 渲染
+  非空行（`视角：`、`时态：`、`叙述距离：`、`语气：`、`句长节奏：`、`用词偏好：`、
+  `对话风格：`、`禁用表达：a、b`、`风格样章：…`）；仅当渲染内容非空时加入
+  `{ id:'style', label:'文风档案', included:true }` 段。该段属于可裁剪段，预算裁剪顺序在
+  `entities` 之后、`bible` 之前；无档案或字段全空时不出现，原有上下文不变。`ChapterReviewService`
+  同样注入可选 `styleProfiles?`（未注入或 `null` 时不改变既有 M4 行为），并把档案传给
+  `buildL1ReviewPrompt`：档案非空时在 `## 审阅标准` 之前插入
+  `## 文风档案与禁用表达` 一节（同一组非空字段行；字段全空时仅标题），`L1_REVIEW_SYSTEM`
+  说明可据此检查文风一致性与禁用表达。L1 提示词版本仍为 `chapter.reviewL1.v1`；档案与 L1
+  问题均为建议，不阻断定稿、导出或任何门禁。
+- **L2/L3 上下文与提示词**：新建纯函数 `buildVolumeReviewContext`（默认预算
+  `L2_CONTEXT_BUDGET_TOKENS=12000`）与 `buildBookReviewContext`（`L3_CONTEXT_BUDGET_TOKENS=16000`），
+  输出与 `ChapterContextPreview` 同形（`sections`/`totalEstimatedTokens`/`budgetTokens`/
+  `droppedFor`）。两段上下文都只消费卷/全书规划、canon 章节摘要、状态切片事实与伏笔、批准
+  蓝图实体，**不读取任何章节正文**：
+  - L2 段顺序：`volume-plan`（`本卷规划`，不可裁剪：作品名、卷序号/标题/摘要、卷内每章
+    标题与计划标题/摘要/节拍）、`stale-note`（`一致性提示`，仅当卷内存在 canon 且非 `ok`
+    章节时，内容 `本卷存在 N 个待修复章节，其中摘要与事实可能已过时，请将相关内容视为待核实。`，
+    不可裁剪）、`summary:<chapterId>`（`章节摘要：第 N 章《title》`，仅 canon 章节非空摘要）、
+    `characters`（`主要角色`，`type='character'` 且摘要非空，行 `名称：摘要`）、
+    `foreshadows`（`未回收伏笔`，仅 `open` 伏笔）、`state-facts`（`卷末状态切片`，从卷内
+    最大 canon 章序 `stateSlice(lastOrder, null)` 取世界事实/声称并把实体 id 解析为名称）。
+    裁剪顺序：最旧摘要（按章序）→ `characters` → `foreshadows` → `state-facts`；强制段仍超
+    预算时追加 `预算仍超出`。
+  - L3 段顺序：`book-meta`（`全书概要`，不可裁剪：作品名、前提与故事契约字段）、`stale-note`
+    （`全书存在 N 个待修复章节，…`，仅当全书存在 canon 且非 `ok` 章节）、`volumes`
+    （`分卷规划`，各卷标题/摘要与章节计划摘要，含未定稿章节的计划）、canon 章节摘要（全书
+    叙事顺序）、`foreshadows`（`伏笔总览`，含已回收/放弃状态）、`facts`（`事实账本概览`，
+    从全书最大 canon 章序 `stateSlice(lastOrder, null)` 取事实；R11：与 L2 一样用批准蓝图
+    实体把主体/对象 id 解析为名称，未知实体回退原 id，null 主体为 `世界`）。裁剪顺序：最旧
+    摘要 → `foreshadows` → `facts` → `volumes`；强制段仍超预算时追加 `预算仍超出`。
+  - 提示词版本：`L2_REVIEW_PROMPT_VERSION_ID='volume.reviewL2.v1'`、
+    `L3_REVIEW_PROMPT_VERSION_ID='book.reviewL3.v1'`；`L2_REVIEW_SYSTEM`/`L3_REVIEW_SYSTEM`
+    输出严格 JSON `{ issues: LongReviewIssuePayload[] }`（severity 仅取 `L1_SEVERITIES`，
+    绝不含 `blocker`；category 取 `L1_CATEGORIES`；`chapterOrder` 为正整数或 `null`；
+    `confidence` 0–1；无 anchorQuote），明确仅作建议、不阻断定稿/提交/导出；结构化生成
+    `maxTokens=4000`，无效输出最多修复重试一次。
+- **L2/L3 运行与问题持久化**：复用 `review_runs` / `review_issues`。`startLongReviewRun`
+  写入 `status='running'`、`scope`（`volume`/`book`）、`target_id`（L2 为卷 id；L3 为项目
+  id）、`revision_id=NULL`、`layer='L2'/'L3'`、`preset=NULL`、`model`、输入/输出 token 0、
+  `cost_estimate=NULL`、`prompt_version_id` 与时间戳。`completeLongReview` 单事务内校验 run
+  仍为 `running` 且 layer/scope/target 匹配（否则 `INVALID_INPUT('审阅任务状态已变化，请重新运行审阅')`），
+  把同 layer 且同 target 的先前所有 run 中仍 `open` 的问题置 `dismissed` 并写
+  `L2_REPLACED_RESOLUTION_REASON='已被新一轮卷级审阅替换'` 或
+  `L3_REPLACED_RESOLUTION_REASON='已被新一轮全书审阅替换'`（更新 `updated_at`），随后插入新
+  问题（`status='open'`、`resolution_reason=NULL`、`anchor_quote=NULL`、`target_type` 为
+  `'chapter'` 或 NULL、`target_id` 为映射出的 canon 章节 id 或 NULL、`dedup_key`），并将 run
+  置 `done`、写入累计输入/输出 token 与 `finished_at`、清空 error。空问题列表仍会替换旧
+  `open` 问题并完成 run，供 `commit` 去重过滤时使用。`failLongReviewRun` 只把仍 `running`
+  的 run 置 `error` 或 `cancelled`（取消由 `signal.aborted` 决定）、保存 error 与已消耗 token
+  及 `finished_at`；持久化前检查取消，已取消的响应不会落问题。
+- **去重、映射与替换**：去重键 `l2:<volumeId>:<category>:<normalizedTitle>` 与
+  `l3:<projectId>:<category>:<normalizedTitle>`；`normalizedTitle` 为 `trim()`、内部连续空白
+  折叠为单空格、转小写。单次响应内重复键保留首条。`LongReviewService` 在完成前读取该层/
+  target 的作者驳回键集合：`dismissed` 且 `resolution_reason` 不等于对应替换原因的记录
+  （`null` 也视为作者驳回）才抑制重报；系统替换驳回不会抑制后续重报。`chapterOrder` 只映射
+  到本次范围内 `status='canon'` 的章节（L2 仅卷内 canon 章；L3 全书 canon 章），其余（null、
+  非 canon、范围外）映射为 `chapterId=NULL`，写问题 `target_type`/`target_id` 为 NULL。
+- **项目审阅收件箱**：`ReviewInboxRepository.getInbox()` 返回：
+  - `issues`：L0–L3 全部问题，按 status（open 优先）→ severity（blocker/high/medium/low）→
+    created_at 倒序 → rowid 倒序。`chapterId` 取问题自身 `target_type='chapter'` 的 target，
+    否则若 run 为 chapter 范围取 run target，否则 NULL；`volumeId` 若 run 为 volume 范围取
+    run target，否则取章节所属 `volume_id`（均可为 NULL）；标题从章节/卷表解析，缺失为
+    NULL。字段包含 severity/category/title/description/suggestion/anchorQuote/status/
+    dedupKey/resolutionReason/exceptionId/exceptionScope/createdAt/chapterId/chapterTitle/
+    volumeId/volumeTitle。
+  - `runs`：仅 L2/L3 run，按 created_at 倒序 → rowid 倒序；`targetTitle` 对 L2 取卷标题、
+    对 L3 取项目标题（缺失为 NULL），并带 model/promptVersionId/inputTokens/outputTokens/
+    createdAt/finishedAt/status。
+  - `volumes`：全部卷按 order 升序，附该卷 `status='canon'` 章节数
+    （`canonChapterCount`）；`staleChapterCount` 为全部章节中 `consistency_status` 为
+    `stale` 或 `repairing` 的数量（注意与 L2/L3 上下文一致提示仅统计 canon 章节 stale 的
+    口径不同）。
+  - `dismissIssue(issueId, reason)`（服务层）：理由 trim 后非空（否则
+    `INVALID_INPUT('驳回理由不能为空')`）；问题必须存在且 `open`（否则 NOT_FOUND /
+    `只能驳回未处理的问题`）；`L0`+`blocker` 拒绝 `L0 硬冲突不能驳回，请修复或标为例外`；
+    其余问题写 `status='dismissed'`、`resolution_reason=reason`、`updated_at=now` 并返回
+    最新收件箱。L2/L3 问题永不写入事实/change set/影响项，也永不参与定稿或导出阻断。
+- **长线审阅任务与用量**：`LongReviewJobService` 在写任务前用
+  `LongReviewService.assertVolumeReviewable` / `assertBookReviewable` 校验（卷存在、
+  有 canon 章节、蓝图已批准；无 canon 章节分别为 `本卷尚无已定稿章节，无法进行卷级审阅` /
+  `尚无已定稿章节，无法进行全书审阅`；蓝图缺失/未批准为 `尚未生成故事蓝图` /
+  `蓝图尚未批准`）。创建持久化 `review` 任务：L2 输入 `{ volumeId }`、target
+  `volume/volumeId`，输出 `{ volumeId, runId }`；L3 输入 `{}`、target
+  `project/projectId`，输出 `{ runId }`；`runId` 取收件箱 runs 中匹配该层/范围/target 的
+  最新 `done` run，找不到时任务以 `INTERNAL('审阅结果未保存')` 失败。每次 provider usage
+  回调按项目写 `library.db.usage_ledger`：L2 `feature='review_l2'`、L3
+  `feature='review_l3'`，记录 provider/model/输入/输出 token，`cachedTokens` 存在时一并
+  记录（run 行只保存输入/输出 token）；任务进度 0.05 → 0.15 → 0.85 → 0.95 → 1。L2/L3 仅
+  手动触发，无自动后台审阅。
+- **导出快照与门禁**：`ExportService.exportSnapshot({ format })` 先校验格式：仅
+  `markdown`/`json` 受支持，`docx`/`epub`/`pdf` 以 `INVALID_INPUT('只支持导出 Markdown 或
+  JSON 快照')` 拒绝且不查概览、不写记录。随后检查 `ImpactRepository.getOverview()`：只要
+  存在 `status='pending'` 且 `severity='blocker'` 的影响项即以
+  `INVALID_INPUT('存在未解决的高严重度一致性影响项，暂不能导出')` 拒绝；`high`/`medium`/
+  `low` 或已 `applied`/`dismissed`/`exception` 的 blocker 不阻断。`ExportRepository.collectSnapshot()`
+  只收集 canon 数据：项目元数据、按 order 的 volumes/planItems（beats/aliases 损坏 JSON
+  降级 `[]`）、entities/bibleEntries/anchors（原始行序）、`status='canon'` 章节及其 canon
+  revision 正文（缺 canon revision/正文以 `INTERNAL('定稿章节缺少定稿正文')` 失败）、该章
+  `active` 一级摘要、`status='active'` 事实（按 revealed_in_order/rowid）、全部伏笔（按
+  created_at/rowid）与 canon 章节 active 摘要；空值归一为：实体 summary/Bible title/锚点
+  description 用 `''`，卷/计划 summary 保持 `null`。无 canon 章节时以
+  `INVALID_INPUT('没有可导出的已定稿章节')` 拒绝。
+  - 输出目录为 `<项目文件夹>/exports/<exportId>/`（`exportId = newId()`）；`result.path`
+    指向该目录，`result.id` 为导出账本行 id，二者独立生成。
+  - Markdown：每个 canon 章写 `manuscript/<三位章序>-<safeTitle>.md`（safeTitle 把
+    `\ / : * ? " < > |` 与控制字符替换为 `_`，去除首尾空白与末尾 `.`/空格，空标题回退
+    `chapter-<order>`，最长 60 字符），内容即 canon revision 正文原文；`manifest.json`
+    含 `schemaVersion:1`、`projectId`、`title`、`format:'markdown'`、`exportedAt`、
+    `chapters:[{order,title,file,wordCount}]` 与排序后的 `files`（含章节文件与
+    `manifest.json`）。
+  - JSON：`bible.json`（`{entities,bibleEntries,anchors}`）、`plan.json`
+    （`{volumes,planItems}`）、`facts.jsonl`（每条 active 事实一行 JSON，可为空文件）、
+    `foreshadows.json`（`{foreshadows}`）、`summaries.json`（`{summaries}`）及
+    `manifest.json`（`schemaVersion:1`、`projectId`、`title`、`format:'json'`、
+    `exportedAt` 与排序后的 `files`）；JSON 文件均以 2 空格缩进并带尾换行。
+  - 成功写入后向 `library.db.exports` 写一行 `status='done'`（format/path/error=null）并
+    返回 `ExportResultView`。文件写出阶段失败时尽力删除半成品目录、尽力记录一行
+    `status='error'`（含错误文本）并抛出 `INTERNAL('导出失败，请稍后重试')`；格式不合法、
+    门禁、无 canon 章节等前置拒绝不写账本行。`ExportRecordRepository.list(projectId?)` 按
+    created_at 倒序 → rowid 倒序返回记录，可按项目过滤；删除项目时级联删除。草稿章节、
+    草稿摘要与 superseded 内容永不进入快照。
+- **孤儿任务清理**：`JobRepository.failOrphaned(now)` 把 `status IN ('queued','running','paused')`
+  的任务更新为 `status='error'`、`error='应用重启，任务已中断'`、`finished_at=now`，其余
+  字段与 `done`/`error`/`cancelled` 行保持不变；`JobRunner.failOrphaned()` 以当前时间调用。
+  `handlers.ts getRuntime()` 在 `const jobs = new JobRunner(active.db)` 之后调用
+  `jobs.failOrphaned()`（仅在无进程内存活任务时构建 runtime，因此仍为 queued/running/paused
+  的持久行必来自上一进程；本进程存活任务不受影响）。孤儿任务不再保留为伪运行态，但仍不
+  参与 R17/R18 的项目打开/关闭/删除门禁，也不恢复；`recoverInterruptedAnalyses()` 保持
+  现有行为（running 分析置 `error` + `应用重启，分析已中断`）。
+- **M6 明确未实现 / M7+ 推迟（R8）**：手稿/文件夹导入；DOCX/ePub/PDF 导出；故事医生自然
+  语言修正提案（`fact_corrections`）；Bible/规划/锚点影响；回滚 UI；评测 harness；批量
+  收件箱动作与导出取消；货币成本估算/预算；L1 审阅上下文 token 预算；自动 L2 触发；人物级
+  文风档案 UI；跨章并行/批量生成；多服务商管理；规划/锚点编辑；新实体抽取/合并/进展线；
+  LLM 语义影响与递归依赖闭包；userData 路径迁移/清理。
 
 ---
 
@@ -1398,7 +1565,7 @@ JOIN facts f ON f.id = imp.fact_id;
 - 对 Bible/规划/锚点改动：从 `bible_dependencies`/`plan_links`/`anchor_links` 找入口，再进入事实图。
 - **M5 实现说明**：当前影响引擎只遍历与变更旧事实直接相连的 active/uncertain 依赖边
   （一跳，不做上面的递归传递闭包），依赖边只来自世界事实的确定性规则；Bible/规划/锚点
-  链接表与递归遍历留待 M6+。详见 §4.12。
+  链接表与递归遍历留待 M7+。详见 §4.12。
 
 ### 5.3 实体进展线（Progressions）
 
@@ -1550,7 +1717,7 @@ SQLite 单库可轻松处理；主要成本是 AI，不是存储。
 6. 增量重审改动章 + 影响章。
 
 M5 已落地第 1–5 步的章节文本与事实纠正路径（`startRevision`/`previewImpact`/修订定稿/
-修复草稿/`fact_overrides`），Bible/规划/改动入口、自动增量重审与回滚 UI 留待 M6+；具体
+修复草稿/`fact_overrides`），Bible/规划/锚点改动入口、自动增量重审与回滚 UI 留待 M7+；具体
 规则见 §4.12。
 
 ### 8.2.1 一致性债与 stale 标记
@@ -1561,19 +1728,21 @@ M5 已落地第 1–5 步的章节文本与事实纠正路径（`startRevision`/
 - 修复并重新校验后：`consistency_status='ok'`、`verified_ledger_version=当前 ledger_version`。
 - 有 stale 章节时：
   - 允许继续生成/写新章（新章用当前账本，不用 stale 章节的旧状态）；
-  - 导出/发布默认阻断，直到无 blocker 级影响项（**M5 未实现导出阻断，留待 M6+**）；
-  - L2/L3 可运行，但结果标注“基于部分未修复内容”（**M5 未实现 L2/L3，留待 M6+**）。
-- 回滚：创建新 revision（不删除旧版）→ 重抽取 → 旧事实 `superseded` → 摘要按 revision 重新生成（旧摘要保留）→ 重新跑影响分析 → 下游重新标 stale（M5 提供分支修订与重新定稿；专用回滚 UI 留待 M6+）。
+  - 导出/发布默认阻断，直到无 blocker 级影响项（M6 已实现导出阻断与 Markdown/JSON 快照，
+    见 §4.13）；
+  - L2/L3 可运行，但结果标注“基于部分未修复内容”（M6 已实现 L2/L3 建议性审阅与待修复章节
+    一致性提示，见 §4.13）。
+- 回滚：创建新 revision（不删除旧版）→ 重抽取 → 旧事实 `superseded` → 摘要按 revision 重新生成（旧摘要保留）→ 重新跑影响分析 → 下游重新标 stale（M5 提供分支修订与重新定稿；专用回滚 UI 留待 M7+）。
 
 ### 8.2.2 人工覆盖与待确认
 
 - 抽取 → 应用 `fact_overrides` → 校验 → 入账/候选（M5 已实现持久 override 与已定稿章节的
   即时事实修正，规则见 §4.12）。
 - `pending` 的 `fact_candidates` 不进入状态切片，也不参与 L0 硬校验；UI 显示“待确认 N 条”。章节可以在有 pending 候选时定稿，避免流程卡死。
-- 高严重度候选（如主要角色死亡、锚点相关）可按设置升级为“定稿前必须处理”（M6+ 设置项）。
+- 高严重度候选（如主要角色死亡、锚点相关）可按设置升级为“定稿前必须处理”（M7+ 设置项）。
 - override 与文本冲突时：账本以 override 为准，M5 写本章高严重度“正文与作者修正不一致”影响项
   并标 stale；UI 让用户改正文、标 claim/不可靠叙述，或进行新的修正（撤销 override 的专用入口
-  留待 M6+）。
+  留待 M7+）。
 
 ### 8.3 删除/合并
 

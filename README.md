@@ -1,14 +1,17 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M5 修订、影响分析与修复**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M6 长线审阅、文风与交付**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
-以及 M4 的手动章级（L1）语义审阅与问题驳回、草稿候选接受/拒绝、生成上下文快照检查器、项目级
-token 用量之上，M5 加入已定稿章节的分支修订与影响预览、确定性事实依赖影响分析、
-change set/影响项/一致性债、修复草稿任务、事实纠正与持久 override（抑制/替换/补充），以及
-带理由和范围、可撤销的 L0 硬冲突例外。影响分析目前只覆盖确定性事实依赖；Bible/规划/锚点
-影响、L2/L3 审阅等留待 M6+。
+M4 的手动章级（L1）语义审阅与问题驳回、草稿候选接受/拒绝、生成上下文快照检查器、项目级
+token 用量，以及 M5 的已定稿章节分支修订与影响预览、确定性事实依赖影响分析、change set/
+影响项/一致性债、修复草稿任务、事实纠正与持久 override（抑制/替换/补充）、带理由和范围且
+可撤销的 L0 硬冲突例外之上，M6 加入项目级文风档案（生成上下文与 L1 提示词注入）、预算化的
+卷级（L2）与全书（L3）建议性审阅及项目级审阅收件箱、Canon 导出快照（Markdown/JSON，含未
+解决阻断影响项门禁与库级导出账本），以及项目重开时的孤儿任务清理。影响分析仍只覆盖确定性
+事实依赖；导入、DOCX/ePub/PDF 导出、故事医生、Bible/规划/锚点影响、回滚 UI、评测 harness、
+批量收件箱/导出取消、货币预算、L1 审阅上下文预算与自动 L2 触发留待 M7+。
 
 ## 环境要求
 
@@ -114,9 +117,12 @@ npm run typecheck && npm test && npm run lint && npm run build
   （生成 → 自动抽取/L0 → 高置信度候选仅在定稿入账 → 状态切片进入下一章上下文；L0 硬冲突
   阻止定稿且账本不变）、`packages/server/src/integration/m4Flow.test.ts`
   （L1 审阅/驳回去重 → 候选接受/拒绝 → 定稿；上下文快照与项目用量；L1 不阻断而 L0 blocker
-  仍阻断）和 `packages/server/src/integration/m5Flow.test.ts`（修订 → 预览无写入 → 定稿 →
+  仍阻断）、`packages/server/src/integration/m5Flow.test.ts`（修订 → 预览无写入 → 定稿 →
   下游 stale → 修复草稿 → 重新定稿；事实抑制/替换/补充与重分析 override；L0 例外/撤销；
-  首章定稿无 change set 与依赖重建）作为等价验证。
+  首章定稿无 change set 与依赖重建）和 `packages/server/src/integration/m6Flow.test.ts`
+  （文风档案保存 → 上下文/L1 提示词注入与缺席对照；L2 卷级/L3 全书审阅任务 → 收件箱映射、
+  驳回去重与替换 → 无账本写入；导出门禁 → 解决 → Markdown/JSON 快照与导出账本）作为等价
+  验证。
 
 清单：
 
@@ -154,14 +160,34 @@ npm run typecheck && npm test && npm run lint && npm run build
     定稿按钮禁用并显示原因，界面没有驳回操作；填写理由并选择范围后点“标为例外”，确认问题
     变为“已标例外”、上下文预览出现“作者声明例外”段；定稿成功后在该问题处点“撤销例外”，
     确认问题恢复未处理，且后续新草稿仍会被阻断。
-15. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+15. M6 文风档案：打开“文风档案”页，填写视角、时态、叙述距离、语气、句长节奏、用词偏好、
+    对话风格、禁用表达（每行一条）与风格样章后点“保存”，确认保存成功；返回工作室打开某章
+    确认上下文预览出现“文风档案”段且包含所填字段与禁用表达；对该章运行章级审阅，确认审阅
+    正常完成（`review_l1` 用量计入项目）且编辑/定稿不受阻碍。
+16. M6 长线审阅与收件箱：进入审阅收件箱，对第一卷运行卷级（L2）审阅，等待 `review` 任务
+    完成，确认收件箱出现 L2 问题并映射到具体章节/卷；填写理由驳回一条问题；再运行同一卷，
+    确认已驳回的问题不再出现、其余旧问题被“已被新一轮卷级审阅替换”关闭并生成新一轮问题。
+    再运行全书（L3）审阅，确认出现 L3 问题、用量记录 `review_l2`/`review_l3`，且 L2/L3 问题
+    不阻断定稿或导出。
+17. M6 导出门禁：在一致性页制造或保留一条未处理（pending）的 `blocker` 影响项，在工作室
+    导出区尝试导出 Markdown/JSON，确认被拒并提示“存在未解决的高严重度一致性影响项，暂不能
+    导出”；将影响项驳回或标为例外后重试。
+18. M6 导出：导出成功后确认项目文件夹 `exports/<id>/` 生成快照——Markdown 含
+    `manifest.json` 与 `manuscript/NNN-标题.md`，JSON 含 `bible.json`/`plan.json`/
+    `facts.jsonl`/`foreshadows.json`/`summaries.json` 与 `manifest.json`；确认只包含已定稿
+    章节（草稿章不出现）、正文与 canon 版本一致；`library.db` 导出账本按项目记录成功行。
+    尝试 DOCX/ePub/PDF 应收到“只支持导出 Markdown 或 JSON 快照”且不新增导出记录。
+19. M6 孤儿任务（可选）：在任务运行期间直接退出应用后重新打开项目，确认遗留的
+    queued/running/paused 任务被标记为 `error`（应用重启，任务已中断），不阻塞导航，也不会
+    自动恢复。
+20. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
 - 存在处于 queued/running 的任务（蓝图、生成、抽取、审阅或修复）时，R17 会阻止打开/关闭/
   删除项目；请先取消或等待任务完成。
-- 重启后遗留的 queued/running 任务行会保留且不阻塞导航（M1–M5 均不恢复任务），
-  恢复/清理留待后续里程碑（M6+）。
+- 重启后遗留的 queued/running/paused 任务行在 M6 起会在项目运行时构建时标记为 `error`
+  （应用重启，任务已中断）且不阻塞导航；M1–M6 均不恢复任务。
 
 ## M1 范围与限制
 
@@ -169,27 +195,28 @@ npm run typecheck && npm test && npm run lint && npm run build
   锚点逐条审批与蓝图整体审批、用量账本、单进程任务队列、蓝图审阅 UI。
 - M1 蓝图审阅后不会生成章节或后续规划；首章垂直切片见下方“M2 范围与限制”。
 - M1 时仍未实现（后续里程碑）：事实账本与 L0（M3 已补齐）、L1 审阅与候选处理（M4 已补齐）、
-  修订/影响分析/事实纠正/例外（M5 已补齐）；审阅收件箱、规划审阅 UI、导入/导出、多服务商
-  管理留待 M6+。
+  修订/影响分析/事实纠正/例外（M5 已补齐）；审阅收件箱与导出已在 M6 补齐；规划审阅 UI、
+  导入、多服务商管理留待 M7+。
 - **R17**：同一时间只打开一个项目；本进程存在任何存活任务（蓝图、章节生成、抽取、审阅或
   修复）时禁止切换/关闭/删除项目。
 - **孤儿任务行**：进程退出时仍在 queued/running 的任务会保留在 `jobs` 表；M1–M5 都不会
-  恢复，也不会因此阻塞导航；恢复/清理留待后续里程碑（M6+）。
+  恢复，也不会因此阻塞导航；M6 起在项目运行时构建时把遗留任务标记为 `error`（见“M6 范围
+  与限制”）。
 - AI 设置当前是单服务商表单；修改已有服务商必须重新输入 Key（明文永不回填）。
 - **种子不会丢**：开始 AI 理解时，原始种子写入 `project.seed_text`；新建向导在种子步骤把
   书名/种子保存为本地草稿（localStorage），项目创建并开始 intake 后清除草稿。
 - **Schema 保护**：`library.db` / `project.db` 记录的最高 schema 版本高于当前应用支持的
   版本时，以 `SCHEMA_TOO_NEW` 拒绝启动/打开，避免旧版本写坏新数据。
 - 理解阶段的锚点/空白当前只读（R20）：可先在蓝图审阅中编辑锚点；理解阶段编辑留待后续
-  里程碑（M6+）。
-- 生成蓝图前必须选择一个方向；跳过/混合方向留待后续里程碑（M6+）。
+  里程碑（M7+）。
+- 生成蓝图前必须选择一个方向；跳过/混合方向留待后续里程碑（M7+）。
 - 生成设置固定为 director / standard / 默认模型；每次生成/每项目的设置留待后续里程碑
-  （M6+）。
+  （M7+）。
 - `jobs.prompt_version_id` 与 `audit_log.prompt_version_id` 列已预留，M1–M5 均不写入
   （L1 提示词版本记录在 `review_runs.prompt_version_id`，修复草稿提示词版本记录在
   `chapter_revisions.prompt_version_id`）。
 - `package-lock.json` 在当前环境有意通过 `registry.npmmirror.com` 解析；未提交 `.npmrc`。
-- `app.setName` 已接入；userData 路径迁移/清理留待后续里程碑（M6+）。
+- `app.setName` 已接入；userData 路径迁移/清理留待后续里程碑（M7+）。
   `%APPDATA%/@novel-studio/desktop` 下已有的冒烟数据保持不动。
 
 ## M2 范围与限制
@@ -201,7 +228,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **已批准蓝图即 M2 计划**：不做 AI 规划调用、滚动规划或规划变更提案；章节物化后，
   重新生成蓝图与编辑规划项都会被锁定，避免章节与计划漂移。
 - **编辑器**：Markdown 文本域。TipTap、流式生成、行内 AI 改写、场景偏移与本地撤销历史
-  推迟到 M6+。
+  推迟到 M7+。
 - **生成**：结构化非流式输出；一次只处理当前一章，暂不支持批量或跨章并行生成。
 - **R17/R18 仍然生效**：本进程存在任何存活任务（含 `generation`）时禁止打开/关闭/删除
   项目；重启后遗留的 queued/running 任务行不阻塞导航（M2 不恢复任务）。
@@ -209,9 +236,10 @@ npm run typecheck && npm test && npm run lint && npm run build
   章节上下文；定稿是一个 SQLite 事务，版本、摘要、章节、`ledger_version` 与审计日志同时
   提交。
 - **M2 时尚未实现（后续里程碑）**：事实账本与 L0（M3 已补齐）、L1 审阅与候选处理（M4
-  已补齐）、修订/影响分析/事实纠正/例外（M5 已补齐）；导入/导出、多服务商管理、章节重排、
-  孤儿任务恢复/清理、理解阶段锚点/空白编辑、跳过/混合方向、每次生成/每项目设置、userData
-  路径迁移/清理、Tailwind 留待 M6+。
+  已补齐）、修订/影响分析/事实纠正/例外（M5 已补齐）、文风档案、L2/L3 审阅、审阅收件箱、
+  导出账本与孤儿任务清理（M6 已补齐）；手稿/文件夹导入、DOCX/ePub/PDF 导出、多服务商管理、
+  章节重排、理解阶段锚点/空白编辑、跳过/混合方向、每次生成/每项目设置、userData 路径迁移/
+  清理、Tailwind 留待 M7+。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m2Flow.test.ts` 作为
   等价验证：临时工作区 + 真实仓储/服务/任务 + `FakeAiProvider`，全程无网络。
 
@@ -225,20 +253,21 @@ npm run typecheck && npm test && npm run lint && npm run build
   未回收伏笔四段，均来自已提交账本并按叙事顺序/故事时间过滤。编辑器提供分析面板与定稿
   门禁，分析/抽取状态可通过 IPC 读取与重跑。
 - **只抽取已知实体**：抽取只能引用已批准蓝图中的实体 id；未知实体 id 或无逐字引文的条目
-  会被丢弃。新实体抽取、实体合并与实体进展线留待 M6+。
+  会被丢弃。新实体抽取、实体合并与实体进展线留待 M7+。
 - **候选可见但不可处理（M3 时）**：M3 只展示待定/接受/拒绝计数与 L0 问题；候选的接受/
   拒绝已在 M4 落地（仅限当前草稿版本，见“M4 范围与限制”），已定稿章节的事实修正/override
-  已在 M5 落地（见“M5 范围与限制”）；审阅收件箱动作与故事医生自然语言修正
-  （`fact_corrections`）留待 M6+。低置信度候选在 M3 不会进入 Canon；M4 中只有作者显式
+  已在 M5 落地（见“M5 范围与限制”）；项目级审阅收件箱已在 M6 落地，故事医生自然语言修正
+  （`fact_corrections`）留待 M7+。低置信度候选在 M3 不会进入 Canon；M4 中只有作者显式
   接受后才于定稿入账。
 - **L0 是确定性硬检查子集**：已实现六类阻断规则——矛盾的世界事实、使用未习得能力、使用
   未持有物品、已死亡角色行动、时间区间倒置/事件超出本章时间、伏笔回收缺少埋设；另有
   “伏笔逾期未回收”非阻断警告。时间精度不足（`unknown` 或空边界）最多给出
   `medium` 待确认，不阻断。L1 章级语义审阅已在 M4 落地，L0 blocker 的可撤销例外已在 M5
-  落地；锚点/节拍覆盖、POV/认知语义与 L2/L3 留待 M6+。
+  落地，L2/L3 长线审阅已在 M6 落地；锚点/节拍覆盖、POV/认知语义留待 M7+。
 - **M3 结束时未实现**：L1 审阅与候选接受/拒绝 UI 已在 M4 补齐；影响分析、跨章事实依赖与
-  Canon 修订、事实覆盖/纠正与 L0 例外已在 M5 补齐；L2/L3 审阅、Canon 回滚 UI、Bible/规划/
-  锚点影响、导入/导出、LLM 语义一致性检查、故事医生与批量操作留待 M6+。
+  Canon 修订、事实覆盖/纠正与 L0 例外已在 M5 补齐；L2/L3 审阅、审阅收件箱与导出已在 M6
+  补齐；Canon 回滚 UI、Bible/规划/锚点影响、手稿/文件夹导入与 DOCX/ePub/PDF 导出、LLM
+  语义一致性检查、故事医生与批量操作留待 M7+。
 - **草稿与 Canon 仍严格分离**：未定稿的正文、候选与 L0 问题不会进入任何章节上下文；
   定稿是单个 SQLite 事务，版本/摘要/章节/`ledger_version`/审计与高置信度账本行同时提交，
   任一写入失败整体回滚。
@@ -265,7 +294,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **候选处理（仅草稿）**：编辑器候选区可接受/拒绝当前草稿版本的候选。接受低置信度
   （`< 0.8`）候选后，定稿事务会应用它；拒绝的候选永不入账；未处理的低置信度候选保持
   `pending`。定稿后（canon 版本）的候选不可逐条接受/拒绝；M5 提供已定稿章节的事实纠正/
-  override（见“M5 范围与限制”），story doctor 留待 M6+。
+  override（见“M5 范围与限制”），story doctor 留待 M7+。
 - **上下文快照**：生成草稿时把实际使用的预算化上下文（sections/tokens/budget/droppedFor）
   序列化到 `chapter_revisions.context_json`；检查器展示该快照，而不是重新计算的实时预览。
   M4 之前或非 AI 版本没有快照，显示“无生成上下文快照（旧版本或未记录）。”；快照损坏/
@@ -274,9 +303,10 @@ npm run typecheck && npm test && npm run lint && npm run build
   （`feature='review_l1'`，修复重试累计）；检查器汇总 generation/extraction/review_l1 的
   输入、输出与缓存 token，不显示货币金额，也不设预算/限额。
 - **M4 时未实现（后续进展）**：审阅例外、影响分析、Canon 修订、事实覆盖与纠正、跨章事实
-  依赖边已在 M5 补齐；L0 blocker 仍不可驳回（M5 仅提供可撤销例外）。L2/L3 审阅、L0 blocker
-  驳回、回滚 UI、批量审阅/批量操作、项目级审阅收件箱、故事医生、货币成本/预算与强制限额、
-  审阅上下文的 token 预算（M4 使用完整状态切片）、实体进展线、导入/导出留待 M6+。
+  依赖边已在 M5 补齐；L0 blocker 仍不可驳回（M5 仅提供可撤销例外）；文风档案、L2/L3 审阅、
+  项目级审阅收件箱、导出与孤儿任务清理已在 M6 补齐。L0 blocker 驳回、回滚 UI、批量审阅/
+  批量操作、故事医生、货币成本/预算与强制限额、L1 审阅上下文的 token 预算（M4 使用完整
+  状态切片）、实体进展线、手稿/文件夹导入与 DOCX/ePub/PDF 导出留待 M7+。
 - **触发方式**：M4 只支持作者手动运行 L1（一次一章，无批量或自动触发）；生成任务本身仍只
   自动执行抽取与 L0。
 - **R17/R18 仍然生效**：本进程存在任何存活任务（含生成、独立抽取、审阅与修复）时禁止
@@ -301,8 +331,8 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **确定性依赖与影响**：仅覆盖世界事实的确定性规则边——`uses_ability → has_ability`、
   `uses_item → owns`（同主体、同非空对象/值键、有效期重叠）；低置信度/不确定边降级为
   `medium`，其余能力/物品依赖为 `blocker`，被移除的伏笔埋设若有下游回收为 `high`；影响项
-  按下游章节分组并附证据。Bible/规划/锚点影响与 LLM 语义影响未实现（M6+）；影响引擎按直接
-  依赖边一跳计算，不做递归传递闭包。
+  按下游章节分组并附证据。Bible/规划/锚点影响与 LLM 语义影响未实现（M6 未实现，留待 M7+）；
+  影响引擎按直接依赖边一跳计算，不做递归传递闭包。
 - **一致性债与修复流程**：影响命中的下游章节标 `stale` 并保留旧 `verified_ledger_version`；
   “一致性”页展示 ledger version、stale 章节、待处理影响项与 change set；影响项可带理由
   驳回、标为例外，或生成修复草稿。修复任务（`impact` 任务）使用 `chapter.repair.v1` 提示词
@@ -322,22 +352,83 @@ npm run typecheck && npm test && npm run lint && npm run build
   （`exceptions`）段且不可被预算裁剪；`book` 范围作用于全书，`chapter` 范围仅作用于对应章节。
 - **Schema v6**：`project.db` 前向迁移新增 `fact_dependencies`、`change_sets`、
   `impact_items`、`impact_evidence`、`consistency_exceptions`、`fact_overrides`；旧数据保留，
-  较高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
+  较高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开（M6 再前向迁移至 v7，见“M6 范围与限制”）。
 - **限制与边界**：只支持单章修订与事实纠正；Bible/规划/锚点仅粗粒度人工评审（链接表为
-  M6 设计占位）；不做回滚 UI、不阻断导出/发布、无 L2/L3、无语义一致性检查、不做批量操作、
-  不估算货币/不设预算限额；修订草稿与修复草稿都需作者手动定稿。
-- **M6+ 推迟**：L2/L3 审阅；故事医生自然语言修正提案（`fact_corrections`）；Bible/规划/锚点
-  粗粒度影响入口；LLM 语义影响；回滚 UI；导出/发布阻断；货币成本与预算/限额；批量操作；
-  审阅收件箱；新实体抽取、实体合并与实体进展线；孤儿任务恢复/清理；导入/导出；多服务商
-  管理；规划/锚点编辑等。
+  后续里程碑设计占位，M6 未实现）；M5 时不提供回滚 UI、导出阻断、L2/L3、语义一致性检查、
+  批量操作、货币估算/预算限额；修订草稿与修复草稿都需作者手动定稿。
+- **M6 已补齐 / M7+ 推迟**：L2/L3 审阅、项目级审阅收件箱、文风档案、导出/发布阻断与孤儿
+  任务清理已在 M6 落地（见“M6 范围与限制”）。M5 时列出的其它推迟项中，故事医生自然语言
+  修正提案（`fact_corrections`）、Bible/规划/锚点粗粒度影响入口、LLM 语义影响、回滚 UI、
+  货币成本与预算/限额、批量操作、新实体抽取/合并/实体进展线、导入与 DOCX/ePub/PDF 导出、
+  多服务商管理、规划/锚点编辑等仍留待 M7+。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m5Flow.test.ts` 作为等价
   验证：临时工作区 + 真实 `library.db`（v1）/`project.db`（v6）、仓储/服务/任务与
   `FakeAiProvider`，覆盖修订 → 预览（无写入）→ 定稿 → 下游 stale → 修复草稿 → 重新定稿、
   事实抑制/替换/补充与重分析 override、L0 例外/撤销，以及首章定稿无 change set 与依赖重建，
   全程无网络。
 
+## M6 范围与限制
+
+- **已实现（M6）**：项目级文风档案、卷级（L2）/全书（L3）建议性语义审阅与项目级审阅收件箱、
+  Canon 导出快照（Markdown/JSON，含未解决阻断影响项门禁与库级导出账本），以及项目重开时的
+  孤儿任务清理。
+- **文风档案**：保存视角、时态、叙述距离、语气、句长节奏、用词偏好、对话风格、禁用表达与
+  风格样章（`style_profiles`，`project.style_profile_id` 指向当前项目档案）；保存后进入生成
+  上下文预览的 `style` 段（`文风档案`，位于锚点之后，超过预算时可被丢弃）与 L1 审阅提示词
+  的 `## 文风档案与禁用表达` 一节；未保存或字段全空时不出现，且不阻断定稿或任何流程。M6 仅
+  提供项目范围档案；人物级档案仅保留 schema，无编辑 UI。
+- **L2/L3 长线审阅**：作者手动触发，作为持久化 `review` 任务运行；上下文预算化（L2 12k /
+  L3 16k tokens），只读卷/全书规划、已定稿章节摘要、状态切片事实/角色认知/伏笔与主要角色卡，
+  **从不读取章节正文**；超过预算按既定顺序丢弃并记录 `droppedFor`，存在待修复章节时附带
+  不可裁剪的一致性提示。L2 审阅卷内已定稿章节，L3 审阅全书已定稿章节；`review_runs` 记录
+  `layer`/`scope`/`target_id`、`prompt_version_id`（`volume.reviewL2.v1`/`book.reviewL3.v1`）
+  与输入/输出 token；用量按项目写入 `usage_ledger`（`review_l2`/`review_l3`）。L3 事实行与
+  L2 一样把实体 id 解析为名称。
+- **审阅收件箱与去重**：`getInbox()` 汇总 L0–L3 问题、L2/L3 运行、各卷已定稿章节计数与
+  stale 章节计数；L2 问题按 `chapterOrder` 映射到卷内已定稿章节，L3 映射到全书已定稿章节，
+  无法映射时仅保留卷/全书范围。L2/L3 问题仅作建议，严重度不含 `blocker`，不会写入事实/
+  change set/影响项，也不阻断定稿或导出。去重键为 `l2:<volumeId>:<category>:<标题>` 与
+  `l3:<projectId>:<category>:<标题>`（标题 trim、折叠空白、转小写）；作者驳回的问题在重跑时
+  不重报（原问题保持驳回），重新运行会把同层同范围仍 `open` 的旧问题以“已被新一轮卷级/
+  全书审阅替换”关闭并写入新一轮问题。收件箱可填写理由驳回非阻断问题；`open` 的 L0
+  `blocker` 仍拒绝驳回（请修复或标为例外）。
+- **导出快照与门禁**：`exports:snapshot` 只支持 `markdown`（`manifest.json` +
+  `manuscript/NNN-标题.md`）与 `json`（`bible.json`/`plan.json`/`facts.jsonl`/
+  `foreshadows.json`/`summaries.json` + `manifest.json`）；写出到
+  `<项目文件夹>/exports/<exportId>/`（`manifest.json` 记录 `schemaVersion`/`projectId`/
+  `title`/`format`/`exportedAt`/章节或文件列表）。快照只包含已定稿章节的 canon 正文、
+  `active` 摘要与当前账本数据；草稿与 superseded 内容不会进入导出。存在任意 `pending` 的
+  `blocker` 影响项时以 `存在未解决的高严重度一致性影响项，暂不能导出` 拒绝；无已定稿章节时
+  以 `没有可导出的已定稿章节` 拒绝；DOCX/ePub/PDF 等未支持格式以
+  `只支持导出 Markdown 或 JSON 快照` 拒绝且不写记录。每次导出尝试记录到 `library.db.exports`
+  （成功 `done`/失败 `error`；失败时清理半成品目录并返回 `导出失败，请稍后重试`）。导出记录
+  按项目列出，删除项目时级联删除。
+- **孤儿任务清理**：项目运行时构建（`handlers.ts getRuntime`）在 `JobRunner` 创建后调用
+  `failOrphaned()`，把上一进程遗留的 `queued`/`running`/`paused` 任务标记为 `error`
+  （`应用重启，任务已中断`，写入 `finishedAt`），不恢复任务；仍不阻塞打开/关闭/删除项目，
+  本进程存活任务门禁（R17/R18）不变。分析中断仍按既有规则恢复为 `应用重启，分析已中断`。
+- **Schema 版本**：`project.db` 升至 v7（新增 `style_profiles`）；`library.db` 升至 v2（新增
+  `exports`）。均为 forward-only，旧数据保留；更高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
+- **限制与边界**：L2/L3 仅手动触发（无自动卷级/全书审阅，也无批量审阅/取消）；长线审阅
+  上下文只来自摘要/规划/状态切片/伏笔/角色卡，不读取草稿正文；导出仅 Markdown/JSON，不包含
+  封面/插图/排版/电子书打包，不做导出取消；文风档案仅项目级且不提供评分或质量门禁；L1
+  审阅仍使用完整上下文（无独立 token 预算）；影响引擎仍只覆盖确定性事实依赖；成本只记录
+  token，无货币估算/预算限额。
+- **M7+ 推迟（R8）**：手稿/文件夹导入；DOCX/ePub/PDF 导出；故事医生自然语言修正提案
+  （`fact_corrections`）；Bible/规划/锚点影响；回滚 UI；评测 harness；批量收件箱动作与导出
+  取消；货币成本估算/预算；L1 审阅上下文 token 预算；自动 L2 触发；跨章并行/批量生成；
+  人物级文风档案；多服务商管理；规划/锚点编辑；新实体抽取、实体合并与实体进展线；LLM 语义
+  影响与递归依赖闭包；用户数据路径迁移/清理。
+- 没有真实 provider/key 时，以 `packages/server/src/integration/m6Flow.test.ts` 作为等价
+  验证：临时工作区 + 真实 `library.db`（v2）/`project.db`（v7）、2 卷 4 章批准蓝图、仓储/
+  服务/任务与 `FakeAiProvider`，覆盖文风档案保存 → 上下文与 L1 提示词（含缺席对照、不阻断
+  定稿）；真实生成/定稿 3 章 → L2 卷级任务 → 收件箱映射/`review_l2` 账本/无账本写入 →
+  驳回 → 重跑去重与替换 → L3 全书任务与实体名解析（R11）→ 无事实/change set/影响项；
+  `pending blocker` 影响项的导出门禁 → 解决 → Markdown/JSON 快照（草稿排除、正文逐字节
+  一致、manifest 清单与导出账本）→ 未支持格式拒绝；全程无网络。
+
 ## 设计与技术栈
 
-M1–M5 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M6 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
