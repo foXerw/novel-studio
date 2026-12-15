@@ -11,6 +11,7 @@ import {
   ChapterFactsViewSchema,
   ChapterListItemSchema,
   ChapterReviewViewSchema,
+  ChapterRevisionViewSchema,
   ChapterViewSchema,
   ConsistencyExceptionScopeSchema,
   ConsistencyOverviewSchema,
@@ -23,6 +24,8 @@ import {
   ProjectCreateInputSchema,
   ProjectSummarySchema,
   ReviewInboxViewSchema,
+  StoryDoctorRunDetailViewSchema,
+  StoryDoctorRunSummaryViewSchema,
   StyleProfileInputSchema,
   StyleProfileViewSchema,
   type AiConnectionTestResult,
@@ -35,6 +38,7 @@ import {
   type ChapterFactsView,
   type ChapterListItem,
   type ChapterReviewView,
+  type ChapterRevisionView,
   type ChapterView,
   type ConsistencyOverview,
   type ExportResultView,
@@ -45,6 +49,8 @@ import {
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
+  type StoryDoctorRunDetailView,
+  type StoryDoctorRunSummaryView,
   type StyleProfileView
 } from '@novel-studio/core'
 import { z, ZodError } from 'zod'
@@ -60,6 +66,7 @@ import { ExportRepository } from '../repositories/exportRepository'
 import { FactOverrideRepository } from '../repositories/factOverrideRepository'
 import { ImpactRepository } from '../repositories/impactRepository'
 import { ReviewInboxRepository } from '../repositories/reviewInboxRepository'
+import { StoryDoctorRepository } from '../repositories/storyDoctorRepository'
 import { StyleProfileRepository } from '../repositories/styleProfileRepository'
 import { BlueprintJobService } from '../services/blueprintJobService'
 import { ChapterAnalysisJobService } from '../services/chapterAnalysisJobService'
@@ -76,6 +83,8 @@ import { ImpactRepairJobService } from '../services/impactRepairJobService'
 import { ImpactService } from '../services/impactService'
 import { LongReviewJobService } from '../services/longReviewJobService'
 import { LongReviewService } from '../services/longReviewService'
+import { StoryDoctorJobService } from '../services/storyDoctorJobService'
+import { StoryDoctorService } from '../services/storyDoctorService'
 
 /** Structural faces of the services so tests can supply fakes. */
 export interface ProjectRegistryLike {
@@ -228,6 +237,13 @@ const VolumeReviewInput = z.object({ volumeId: z.string().min(1) }).strict()
 // typed error instead of being flattened into a generic input error.
 const ExportSnapshotInput = z.object({ format: z.enum(EXPORT_FORMATS) }).strict()
 const CandidateIdInput = z.object({ candidateId: z.string().min(1) }).strict()
+const StoryDoctorProposeInput = z
+  .object({ message: z.string().trim().min(1).max(2000) })
+  .strict()
+const StoryDoctorRunInput = z.object({ runId: z.string().min(1) }).strict()
+const ChapterRollbackInput = z
+  .object({ chapterId: z.string().min(1), revisionId: z.string().min(1) })
+  .strict()
 
 // ---------------------------------------------------------------------------
 // Output schemas (the response side of the main boundary)
@@ -247,6 +263,9 @@ const ConnectionResultSchema: z.ZodType<AiConnectionTestResult> = z
 const NullableBlueprintSchema: z.ZodType<BlueprintView | null> = BlueprintViewSchema.nullable()
 const ChapterListOutput: z.ZodType<ChapterListItem[]> = z.array(ChapterListItemSchema)
 const ChapterViewOutput: z.ZodType<ChapterView> = ChapterViewSchema
+const ChapterRevisionListOutput: z.ZodType<ChapterRevisionView[]> = z.array(
+  ChapterRevisionViewSchema
+)
 const ChapterContextPreviewOutput: z.ZodType<ChapterContextPreview> =
   ChapterContextPreviewSchema
 const NullableChapterAnalysisOutput: z.ZodType<ChapterAnalysisView | null> =
@@ -261,6 +280,11 @@ const StyleProfileOutput: z.ZodType<StyleProfileView> = StyleProfileViewSchema
 const ReviewInboxOutput: z.ZodType<ReviewInboxView> = ReviewInboxViewSchema
 const ExportResultOutput: z.ZodType<ExportResultView> = ExportResultViewSchema
 const NullableJobSchema: z.ZodType<JobRecord | null> = JobRecordSchema.nullable()
+const StoryDoctorRunListOutput: z.ZodType<StoryDoctorRunSummaryView[]> = z.array(
+  StoryDoctorRunSummaryViewSchema
+)
+const StoryDoctorRunDetailOutput: z.ZodType<StoryDoctorRunDetailView> =
+  StoryDoctorRunDetailViewSchema
 const VoidOutput = z.void()
 
 // ---------------------------------------------------------------------------
@@ -348,6 +372,9 @@ interface ProjectRuntime {
   longReviews: LongReviewService
   longReviewJobs: LongReviewJobService
   exportsService: ExportService
+  doctorRepo: StoryDoctorRepository
+  doctorService: StoryDoctorService
+  doctorJobs: StoryDoctorJobService
 }
 
 /**
@@ -479,6 +506,20 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       repository: new ExportRepository(active.db),
       impact
     })
+    const doctorRepo = new StoryDoctorRepository(active.db)
+    const doctorService = new StoryDoctorService({
+      projectId: active.summary.id,
+      chapters,
+      doctor: doctorRepo,
+      facts: factOverrides
+    })
+    const doctorJobs = new StoryDoctorJobService({
+      projectId: active.summary.id,
+      doctorService,
+      jobs,
+      usage: deps.usage,
+      resolveAi: () => deps.aiSettings.resolve()
+    })
     runtime = {
       projectId: active.summary.id,
       repo,
@@ -499,7 +540,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       styleProfiles,
       longReviews,
       longReviewJobs,
-      exportsService
+      exportsService,
+      doctorRepo,
+      doctorService,
+      doctorJobs
     }
     return runtime
   }
@@ -725,6 +769,19 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => getRuntime().chapterFacts.getFacts(input.chapterId)
     ),
 
+    [IpcChannels.chaptersRevisions]: handle(
+      ChapterIdInput,
+      ChapterRevisionListOutput,
+      (input) => getRuntime().chapterService.listRevisions(input.chapterId)
+    ),
+
+    [IpcChannels.chaptersRollback]: handle(
+      ChapterRollbackInput,
+      ChapterViewOutput,
+      (input) =>
+        getRuntime().chapterService.rollbackToRevision(input.chapterId, input.revisionId)
+    ),
+
     [IpcChannels.factsCorrect]: handle(
       FactCorrectionRequestSchema,
       ChapterFactsViewOutput,
@@ -820,6 +877,40 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
 
     [IpcChannels.jobsCancel]: handle(JobIdInput, JobRecordSchema, (input) =>
       getRuntime().jobs.cancel(input.jobId)
+    ),
+
+    [IpcChannels.storyDoctorPropose]: handle(
+      StoryDoctorProposeInput,
+      JobRecordSchema,
+      (input) => getRuntime().doctorJobs.startProposal(input)
+    ),
+
+    [IpcChannels.storyDoctorRuns]: handle(VoidInput, StoryDoctorRunListOutput, () =>
+      getRuntime().doctorService.listRuns()
+    ),
+
+    [IpcChannels.storyDoctorGet]: handle(
+      StoryDoctorRunInput,
+      StoryDoctorRunDetailOutput,
+      (input) => getRuntime().doctorService.getRun(input.runId)
+    ),
+
+    [IpcChannels.storyDoctorApply]: handle(
+      StoryDoctorRunInput,
+      StoryDoctorRunDetailOutput,
+      (input) => getRuntime().doctorService.applyRun(input.runId)
+    ),
+
+    [IpcChannels.storyDoctorReject]: handle(
+      StoryDoctorRunInput,
+      StoryDoctorRunDetailOutput,
+      (input) => getRuntime().doctorService.rejectRun(input.runId)
+    ),
+
+    [IpcChannels.storyDoctorUndo]: handle(
+      StoryDoctorRunInput,
+      StoryDoctorRunDetailOutput,
+      (input) => getRuntime().doctorService.undoRun(input.runId)
     )
   }
 }

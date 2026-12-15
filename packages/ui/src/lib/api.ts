@@ -85,6 +85,16 @@ export interface UiApi {
       input: IpcInput<'chapters:previewImpact'>
     ): Promise<IpcOutput<'chapters:previewImpact'>>
     facts(input: IpcInput<'chapters:facts'>): Promise<IpcOutput<'chapters:facts'>>
+    revisions(input: IpcInput<'chapters:revisions'>): Promise<IpcOutput<'chapters:revisions'>>
+    rollback(input: IpcInput<'chapters:rollback'>): Promise<IpcOutput<'chapters:rollback'>>
+  }
+  storyDoctor: {
+    propose(input: IpcInput<'storyDoctor:propose'>): Promise<IpcOutput<'storyDoctor:propose'>>
+    runs(): Promise<IpcOutput<'storyDoctor:runs'>>
+    get(input: IpcInput<'storyDoctor:get'>): Promise<IpcOutput<'storyDoctor:get'>>
+    apply(input: IpcInput<'storyDoctor:apply'>): Promise<IpcOutput<'storyDoctor:apply'>>
+    reject(input: IpcInput<'storyDoctor:reject'>): Promise<IpcOutput<'storyDoctor:reject'>>
+    undo(input: IpcInput<'storyDoctor:undo'>): Promise<IpcOutput<'storyDoctor:undo'>>
   }
   facts: {
     correct(input: IpcInput<'facts:correct'>): Promise<IpcOutput<'facts:correct'>>
@@ -186,7 +196,17 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       runReview: (input) => call('chapters:runReview', input),
       startRevision: (input) => call('chapters:startRevision', input),
       previewImpact: (input) => call('chapters:previewImpact', input),
-      facts: (input) => call('chapters:facts', input)
+      facts: (input) => call('chapters:facts', input),
+      revisions: (input) => call('chapters:revisions', input),
+      rollback: (input) => call('chapters:rollback', input)
+    },
+    storyDoctor: {
+      propose: (input) => call('storyDoctor:propose', input),
+      runs: () => call('storyDoctor:runs', undefined),
+      get: (input) => call('storyDoctor:get', input),
+      apply: (input) => call('storyDoctor:apply', input),
+      reject: (input) => call('storyDoctor:reject', input),
+      undo: (input) => call('storyDoctor:undo', input)
     },
     facts: {
       correct: (input) => call('facts:correct', input)

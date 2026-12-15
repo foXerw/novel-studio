@@ -24,6 +24,7 @@ import type {
   FactOverrideView,
   ImpactItemView,
   ImpactPreview,
+  ImpactPreviewItem,
   JobRecord,
   PlanItemRow,
   ProjectReviewIssueView,
@@ -33,6 +34,9 @@ import type {
   ReviewIssueView,
   ReviewRunView,
   StaleChapterView,
+  StoryDoctorProposalView,
+  StoryDoctorRunDetailView,
+  StoryDoctorRunSummaryView,
   StyleProfileView,
   UsageSummary
 } from '@novel-studio/core'
@@ -614,6 +618,22 @@ export function makeImpactPreview(overrides: Partial<ImpactPreview> = {}): Impac
   }
 }
 
+/** One projected downstream impact item with schema-valid fields. */
+export function makeImpactPreviewItem(
+  overrides: Partial<ImpactPreviewItem> = {}
+): ImpactPreviewItem {
+  return {
+    targetChapterId: 'chapter-2',
+    targetChapterTitle: '第二章',
+    targetChapterOrder: 2,
+    severity: 'high',
+    reason: '上游章节修订影响本章。',
+    suggestedFix: '修订本章以消除依赖。',
+    evidence: [],
+    ...overrides
+  }
+}
+
 /** One active chapter fact with a schema-valid shape. */
 export function makeChapterFactView(
   overrides: Partial<ChapterFactView> = {}
@@ -673,6 +693,66 @@ export function makeChapterFactsView(
   }
 }
 
+/** One Story Doctor correction proposal with schema-valid defaults. */
+export function makeStoryDoctorProposalView(
+  overrides: Partial<StoryDoctorProposalView> = {}
+): StoryDoctorProposalView {
+  return {
+    id: 'proposal-1',
+    runId: 'run-1',
+    chapterId: 'chapter-1',
+    chapterTitle: '第一章',
+    chapterOrder: 1,
+    action: 'suppress',
+    targetFactId: 'fact-1',
+    targetFactLabel: '林昼 拥有能力：灵视',
+    patch: null,
+    assertion: null,
+    reason: '修正理由',
+    explanation: '说明',
+    confidence: 0.9,
+    status: 'proposed',
+    overrideId: null,
+    changeSetId: null,
+    createdAt: TIMESTAMP,
+    resolvedAt: null,
+    ...overrides
+  }
+}
+
+/** One Story Doctor run summary with zeroed tokens and one proposal. */
+export function makeStoryDoctorRunSummaryView(
+  overrides: Partial<StoryDoctorRunSummaryView> = {}
+): StoryDoctorRunSummaryView {
+  return {
+    id: 'run-1',
+    message: '移除灵视设定',
+    interpretation: '移除灵视设定',
+    status: 'proposed',
+    model: null,
+    promptVersionId: null,
+    inputTokens: 0,
+    outputTokens: 0,
+    proposalCount: 1,
+    createdAt: TIMESTAMP,
+    resolvedAt: null,
+    ...overrides
+  }
+}
+
+/** Story Doctor run detail with one proposal and one valid impact preview item. */
+export function makeStoryDoctorRunDetailView(
+  overrides: Partial<StoryDoctorRunDetailView> = {}
+): StoryDoctorRunDetailView {
+  const { proposals, impacts, ...summaryOverrides } = overrides
+  const id = overrides.id ?? 'run-1'
+  return {
+    ...makeStoryDoctorRunSummaryView(summaryOverrides),
+    proposals: proposals ?? [makeStoryDoctorProposalView({ runId: id })],
+    impacts: impacts ?? [makeImpactPreviewItem()]
+  }
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -702,6 +782,15 @@ export interface MockJobsOverrides {
   cancel?: UiApi['jobs']['cancel']
 }
 
+export interface MockStoryDoctorOverrides {
+  propose?: UiApi['storyDoctor']['propose']
+  runs?: UiApi['storyDoctor']['runs']
+  get?: UiApi['storyDoctor']['get']
+  apply?: UiApi['storyDoctor']['apply']
+  reject?: UiApi['storyDoctor']['reject']
+  undo?: UiApi['storyDoctor']['undo']
+}
+
 export interface MockChaptersOverrides {
   list?: UiApi['chapters']['list']
   get?: UiApi['chapters']['get']
@@ -716,6 +805,8 @@ export interface MockChaptersOverrides {
   startRevision?: UiApi['chapters']['startRevision']
   previewImpact?: UiApi['chapters']['previewImpact']
   facts?: UiApi['chapters']['facts']
+  revisions?: UiApi['chapters']['revisions']
+  rollback?: UiApi['chapters']['rollback']
 }
 
 export interface MockFactsOverrides {
@@ -765,6 +856,7 @@ export interface MockApiOverrides {
   candidates?: MockCandidatesOverrides
   exports?: MockExportsOverrides
   jobs?: MockJobsOverrides
+  storyDoctor?: MockStoryDoctorOverrides
 }
 
 /**
@@ -785,6 +877,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const candidates = overrides.candidates ?? {}
   const exportsApi = overrides.exports ?? {}
   const jobs = overrides.jobs ?? {}
+  const storyDoctor = overrides.storyDoctor ?? {}
 
   const app: UiApi['app'] = {
     getInfo: async () => ({
@@ -899,7 +992,27 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
         makeImpactPreview({ chapterId: input.chapterId, revisionId: input.revisionId })),
     facts:
       chapters.facts ??
-      (async (input) => makeChapterFactsView({ chapterId: input.chapterId }))
+      (async (input) => makeChapterFactsView({ chapterId: input.chapterId })),
+    revisions: chapters.revisions ?? (async () => []),
+    rollback:
+      chapters.rollback ??
+      (async (input) =>
+        makeChapterView({
+          chapter: makeChapterDetail({
+            id: input.chapterId,
+            status: 'drafting',
+            canonRevisionId: 'rev-1'
+          }),
+          revision: makeChapterRevision({
+            id: 'rev-rollback',
+            chapterId: input.chapterId,
+            revisionNo: 2,
+            parentRevisionId: 'rev-1',
+            rootRevisionId: 'rev-1',
+            source: 'human',
+            diffSummary: '回滚自第 1 版'
+          })
+        }))
   }
 
   const factsApi: UiApi['facts'] = {
@@ -956,6 +1069,43 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       jobs.cancel ?? (async ({ jobId }) => makeJob({ id: jobId, status: 'cancelled' }))
   }
 
+  const storyDoctorApi: UiApi['storyDoctor'] = {
+    propose:
+      storyDoctor.propose ??
+      (async () => makeJob({ id: 'job-story-doctor', type: 'story_doctor' })),
+    runs: storyDoctor.runs ?? (async () => []),
+    get:
+      storyDoctor.get ??
+      (async () => makeStoryDoctorRunDetailView({ proposals: [], impacts: [] })),
+    apply:
+      storyDoctor.apply ??
+      (async ({ runId }) =>
+        makeStoryDoctorRunDetailView({
+          id: runId,
+          status: 'applied',
+          proposals: [],
+          impacts: []
+        })),
+    reject:
+      storyDoctor.reject ??
+      (async ({ runId }) =>
+        makeStoryDoctorRunDetailView({
+          id: runId,
+          status: 'rejected',
+          proposals: [],
+          impacts: []
+        })),
+    undo:
+      storyDoctor.undo ??
+      (async ({ runId }) =>
+        makeStoryDoctorRunDetailView({
+          id: runId,
+          status: 'undone',
+          proposals: [],
+          impacts: []
+        }))
+  }
+
   return {
     app,
     projects,
@@ -963,6 +1113,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     style: styleApi,
     blueprint: blueprintApi,
     chapters: chaptersApi,
+    storyDoctor: storyDoctorApi,
     facts: factsApi,
     consistency: consistencyApi,
     impacts: impactsApi,

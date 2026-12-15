@@ -13,6 +13,7 @@ import {
   type ChapterContextPreview,
   type ChapterFactsView,
   type ChapterReviewView,
+  type ChapterRevisionView,
   type ChapterTime,
   type ChapterView,
   type ConsistencyOverview,
@@ -29,6 +30,8 @@ import {
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
+  type StoryDoctorRunDetailView,
+  type StoryDoctorRunSummaryView,
   type StyleProfileInput,
   type StyleProfileView
 } from '@novel-studio/core'
@@ -51,6 +54,7 @@ import { ChapterRepository } from '../repositories/chapterRepository'
 import { ConsistencyRepository } from '../repositories/consistencyRepository'
 import { ExportRecordRepository } from '../repositories/exportRecordRepository'
 import { ImpactRepository } from '../repositories/impactRepository'
+import { StoryDoctorRepository } from '../repositories/storyDoctorRepository'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
 import {
   createIpcHandlers,
@@ -880,6 +884,61 @@ function insertFactRow(sqlite: SqliteDatabase, seed: FactRowSeed): void {
     )
 }
 
+/** Seeds a canon chapter with one active ability fact for Story Doctor IPC tests. */
+function seedStoryDoctorFixture(fixture: HandlerFixture, chapterId = 'c1'): string {
+  fixture.seedChapter(chapterId)
+  const revisionId = commitChapterWithFacts(fixture, chapterId, [], '雨夜定稿正文。')
+  insertTestEntity(fixture.activeDb, { id: 'entity-hero', name: '林昼' })
+  insertFactRow(fixture.activeDb, {
+    id: 'fact-ability',
+    subjectId: 'entity-hero',
+    predicate: 'has_ability',
+    value: '灵视',
+    assertedInChapterId: chapterId,
+    sourceRevisionId: revisionId,
+    sourceQuote: '林昼拥有灵视。'
+  })
+  return revisionId
+}
+
+/** Persists one proposed Story Doctor run that suppresses the seeded fact. */
+function seedStoryDoctorRun(fixture: HandlerFixture, message = '移除林昼的灵视'): string {
+  const doctor = new StoryDoctorRepository(fixture.activeDb)
+  return doctor.createRun({
+    message,
+    interpretation: '移除灵视设定',
+    model: 'test-model',
+    promptVersionId: null,
+    inputTokens: 10,
+    outputTokens: 5,
+    proposals: [
+      {
+        chapterId: 'c1',
+        action: 'suppress',
+        factId: 'fact-ability',
+        patch: null,
+        assertion: null,
+        reason: '林昼并未觉醒灵视',
+        explanation: '作者明确本章不应出现灵视设定',
+        confidence: 0.95
+      }
+    ]
+  })
+}
+
+function factStatus(sqlite: SqliteDatabase, factId: string): string | undefined {
+  return sqlite
+    .prepare<[string], { status: string }>('SELECT status FROM facts WHERE id = ?')
+    .get(factId)?.status
+}
+
+function overrideStatuses(sqlite: SqliteDatabase): string[] {
+  return sqlite
+    .prepare<[], { status: string }>('SELECT status FROM fact_overrides ORDER BY rowid')
+    .all()
+    .map((row) => row.status)
+}
+
 /**
  * Seeds two (or more) canon chapters where chapter one owns `has_ability 灵视`
  * and every later chapter uses it, producing rule dependency edges.
@@ -963,9 +1022,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 51 contracted channels', () => {
+  it('registers exactly the 59 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(51)
+    expect(channels).toHaveLength(59)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1119,6 +1178,33 @@ describe('createIpcHandlers', () => {
       await fixture.handlers[IpcChannels.reviewsInboxDismiss]({ issueId: 'i1', reason: '误报' })
     ).toEqual(NO_ACTIVE_PROJECT)
     expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'markdown' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRevisions]({ chapterId: 'c1' })
+    ).toEqual(NO_ACTIVE_PROJECT)
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRollback]({
+        chapterId: 'c1',
+        revisionId: 'rev-1'
+      })
+    ).toEqual(NO_ACTIVE_PROJECT)
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorPropose]({ message: '移除灵视' })
+    ).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.storyDoctorRuns](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.storyDoctorGet]({ runId: 'run-1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.storyDoctorApply]({ runId: 'run-1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.storyDoctorReject]({ runId: 'run-1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.storyDoctorUndo]({ runId: 'run-1' })).toEqual(
       NO_ACTIVE_PROJECT
     )
   })
@@ -3347,5 +3433,387 @@ describe('createIpcHandlers', () => {
       ok: false,
       error: { code: 'INVALID_INPUT', message: '只支持导出 Markdown 或 JSON 快照' }
     })
+  })
+
+  it('validates M7 story doctor and rollback inputs strictly', async () => {
+    const expectInvalid = async (
+      channel: IpcChannel,
+      payloads: readonly unknown[]
+    ): Promise<void> => {
+      for (const payload of payloads) {
+        expect(await fixture.handlers[channel](payload)).toEqual(INVALID_INPUT)
+      }
+    }
+
+    await expectInvalid(IpcChannels.storyDoctorPropose, [
+      {},
+      null,
+      { message: '' },
+      { message: '   ' },
+      { message: 'a'.repeat(2001) },
+      { message: 42 },
+      { message: '移除灵视', extra: true }
+    ])
+    await expectInvalid(IpcChannels.storyDoctorRuns, [{}, { extra: true }, null, 'runs'])
+    for (const channel of [
+      IpcChannels.storyDoctorGet,
+      IpcChannels.storyDoctorApply,
+      IpcChannels.storyDoctorReject,
+      IpcChannels.storyDoctorUndo
+    ] as const) {
+      await expectInvalid(channel, [
+        {},
+        null,
+        { runId: '' },
+        { runId: 42 },
+        { runId: 'run-1', extra: true }
+      ])
+    }
+    await expectInvalid(IpcChannels.chaptersRevisions, [
+      {},
+      null,
+      { chapterId: '' },
+      { chapterId: 42 },
+      { chapterId: 'c1', extra: true }
+    ])
+    await expectInvalid(IpcChannels.chaptersRollback, [
+      {},
+      null,
+      { chapterId: 'c1' },
+      { revisionId: 'rev-1' },
+      { chapterId: '', revisionId: 'rev-1' },
+      { chapterId: 'c1', revisionId: '' },
+      { chapterId: 'c1', revisionId: 'rev-1', extra: true }
+    ])
+  })
+
+  it('rejects story doctor proposals without canon chapters before creating a job', async () => {
+    const result = await fixture.handlers[IpcChannels.storyDoctorPropose]({
+      message: '移除灵视'
+    })
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '尚无已定稿章节，无法使用故事医生' }
+    })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+    const runs = fixture.activeDb
+      .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM story_doctor_runs')
+      .get()
+    expect(runs?.count).toBe(0)
+  })
+
+  it('starts and completes a story_doctor proposal job through IPC', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue(
+      {
+        interpretation: '移除灵视设定',
+        corrections: [
+          {
+            action: 'suppress',
+            chapterId: 'c1',
+            factId: 'fact-ability',
+            reason: '林昼并未觉醒灵视',
+            explanation: '作者明确本章不应出现灵视设定',
+            confidence: 0.95
+          }
+        ]
+      },
+      { inputTokens: 12, outputTokens: 8 }
+    )
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+    seedStoryDoctorFixture(fixture)
+
+    const result = await fixture.handlers[IpcChannels.storyDoctorPropose]({
+      message: '  移除林昼的灵视  '
+    })
+    if (!result.ok) {
+      throw new Error(`expected propose to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const job = result.data as JobRecord
+    expect(job).toMatchObject({ type: 'story_doctor', status: 'queued', progress: 0 })
+    expect(JSON.parse(job.inputJson ?? 'null')).toEqual({ message: '移除林昼的灵视' })
+
+    const done = await waitForJob(fixture.jobRepo, job.id, 'done')
+    const output = JSON.parse(done.outputJson ?? 'null') as { runId: string }
+    expect(output.runId).toEqual(expect.any(String))
+
+    const runs = await fixture.handlers[IpcChannels.storyDoctorRuns](undefined)
+    if (!runs.ok) {
+      throw new Error(`expected runs to load: ${JSON.stringify(runs.error)}`)
+    }
+    expect(runs.data).toEqual([
+      expect.objectContaining({
+        id: output.runId,
+        message: '移除林昼的灵视',
+        interpretation: '移除灵视设定',
+        status: 'proposed',
+        proposalCount: 1,
+        inputTokens: 12,
+        outputTokens: 8,
+        resolvedAt: null
+      })
+    ])
+
+    const detail = await fixture.handlers[IpcChannels.storyDoctorGet]({
+      runId: output.runId
+    })
+    if (!detail.ok) {
+      throw new Error(`expected detail to load: ${JSON.stringify(detail.error)}`)
+    }
+    const view = detail.data as StoryDoctorRunDetailView
+    expect(view).toMatchObject({ id: output.runId, status: 'proposed', proposalCount: 1 })
+    expect(view.proposals).toHaveLength(1)
+    expect(view.proposals[0]).toMatchObject({
+      chapterId: 'c1',
+      action: 'suppress',
+      targetFactId: 'fact-ability',
+      targetFactLabel: '林昼 拥有能力：灵视',
+      status: 'proposed'
+    })
+    expect(Array.isArray(view.impacts)).toBe(true)
+    expect(fixture.usage.list(fixture.project.id)).toEqual([
+      expect.objectContaining({
+        feature: 'story_doctor',
+        inputTokens: 12,
+        outputTokens: 8
+      })
+    ])
+  })
+
+  it('lists, gets, applies, undoes, and rejects story doctor runs with typed errors', async () => {
+    seedStoryDoctorFixture(fixture)
+    const firstRunId = seedStoryDoctorRun(fixture, '第一次移除灵视')
+    const secondRunId = seedStoryDoctorRun(fixture, '第二次移除灵视')
+
+    const listed = await fixture.handlers[IpcChannels.storyDoctorRuns](undefined)
+    if (!listed.ok) {
+      throw new Error(`expected runs to load: ${JSON.stringify(listed.error)}`)
+    }
+    const summaries = listed.data as StoryDoctorRunSummaryView[]
+    expect(summaries.map((run) => run.id)).toEqual([secondRunId, firstRunId])
+    expect(
+      summaries.every((run) => run.status === 'proposed' && run.proposalCount === 1)
+    ).toBe(true)
+
+    const detail = await fixture.handlers[IpcChannels.storyDoctorGet]({ runId: firstRunId })
+    if (!detail.ok) {
+      throw new Error(`expected detail to load: ${JSON.stringify(detail.error)}`)
+    }
+    const detailView = detail.data as StoryDoctorRunDetailView
+    expect(detailView).toMatchObject({ id: firstRunId, status: 'proposed', proposalCount: 1 })
+    expect(detailView.proposals).toHaveLength(1)
+    expect(detailView.proposals[0]).toMatchObject({
+      chapterId: 'c1',
+      action: 'suppress',
+      targetFactId: 'fact-ability',
+      targetFactLabel: '林昼 拥有能力：灵视',
+      status: 'proposed',
+      overrideId: null,
+      changeSetId: null
+    })
+    expect(await fixture.handlers[IpcChannels.storyDoctorGet]({ runId: 'missing-run' })).toEqual(
+      { ok: false, error: { code: 'NOT_FOUND', message: '提案不存在' } }
+    )
+
+    const applied = await fixture.handlers[IpcChannels.storyDoctorApply]({
+      runId: firstRunId
+    })
+    if (!applied.ok) {
+      throw new Error(`expected apply to succeed: ${JSON.stringify(applied.error)}`)
+    }
+    const appliedView = applied.data as StoryDoctorRunDetailView
+    expect(appliedView).toMatchObject({
+      id: firstRunId,
+      status: 'applied',
+      impacts: [],
+      resolvedAt: expect.any(String)
+    })
+    expect(appliedView.proposals[0]).toMatchObject({
+      status: 'applied',
+      overrideId: expect.any(String),
+      changeSetId: expect.any(String),
+      resolvedAt: expect.any(String)
+    })
+    expect(factStatus(fixture.activeDb, 'fact-ability')).toBe('retconned')
+    expect(overrideStatuses(fixture.activeDb)).toEqual(['active'])
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorApply]({ runId: firstRunId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能应用待处理的提案' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorReject]({ runId: firstRunId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能拒绝待处理的提案' }
+    })
+
+    const undone = await fixture.handlers[IpcChannels.storyDoctorUndo]({
+      runId: firstRunId
+    })
+    if (!undone.ok) {
+      throw new Error(`expected undo to succeed: ${JSON.stringify(undone.error)}`)
+    }
+    const undoneView = undone.data as StoryDoctorRunDetailView
+    expect(undoneView).toMatchObject({ id: firstRunId, status: 'undone', impacts: [] })
+    expect(undoneView.proposals[0]).toMatchObject({
+      status: 'undone',
+      overrideId: appliedView.proposals[0]!.overrideId,
+      changeSetId: appliedView.proposals[0]!.changeSetId
+    })
+    expect(factStatus(fixture.activeDb, 'fact-ability')).toBe('active')
+    expect(overrideStatuses(fixture.activeDb)).toEqual(['revoked'])
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorUndo]({ runId: firstRunId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能撤销已应用的提案' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorApply]({ runId: firstRunId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能应用待处理的提案' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorReject]({ runId: firstRunId })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能拒绝待处理的提案' }
+    })
+
+    const rejected = await fixture.handlers[IpcChannels.storyDoctorReject]({
+      runId: secondRunId
+    })
+    if (!rejected.ok) {
+      throw new Error(`expected reject to succeed: ${JSON.stringify(rejected.error)}`)
+    }
+    const rejectedView = rejected.data as StoryDoctorRunDetailView
+    expect(rejectedView).toMatchObject({
+      id: secondRunId,
+      status: 'rejected',
+      impacts: [],
+      resolvedAt: expect.any(String)
+    })
+    expect(rejectedView.proposals[0]).toMatchObject({
+      status: 'rejected',
+      overrideId: null,
+      changeSetId: null,
+      resolvedAt: expect.any(String)
+    })
+    expect(factStatus(fixture.activeDb, 'fact-ability')).toBe('active')
+    expect(overrideStatuses(fixture.activeDb)).toEqual(['revoked'])
+
+    for (const channel of [
+      IpcChannels.storyDoctorApply,
+      IpcChannels.storyDoctorReject,
+      IpcChannels.storyDoctorUndo
+    ] as const) {
+      expect(await fixture.handlers[channel]({ runId: 'missing-run' })).toEqual({
+        ok: false,
+        error: { code: 'NOT_FOUND', message: '提案不存在' }
+      })
+    }
+  })
+
+  it('lists chapter revisions and rolls back to a superseded canon revision through IPC', async () => {
+    fixture.seedChapter('c1')
+    const chapters = new ChapterRepository(fixture.activeDb)
+    const firstRevisionId = commitChapterWithFacts(fixture, 'c1', [], '第一章正文。')
+    const started = chapters.startRevision('c1')
+    const secondDraftId = started.revision!.id
+    chapters.updateDraft('c1', secondDraftId, '第二版正文。')
+    markAnalysisReady(fixture.activeDb, 'c1', secondDraftId)
+    const committed = chapters.commit('c1', secondDraftId)
+    const secondRevisionId = committed.revision!.id
+
+    const listed = await fixture.handlers[IpcChannels.chaptersRevisions]({ chapterId: 'c1' })
+    if (!listed.ok) {
+      throw new Error(`expected revisions to load: ${JSON.stringify(listed.error)}`)
+    }
+    const revisions = listed.data as ChapterRevisionView[]
+    expect(
+      revisions.map((revision) => [revision.revisionNo, revision.status, revision.content])
+    ).toEqual([
+      [2, 'canon', '第二版正文。'],
+      [1, 'superseded', '第一章正文。']
+    ])
+    expect(revisions[0]).toMatchObject({
+      id: secondRevisionId,
+      parentRevisionId: firstRevisionId,
+      rootRevisionId: firstRevisionId
+    })
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRevisions]({ chapterId: 'missing' })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '章节不存在' } })
+
+    fixture.seedChapter('c2')
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRollback]({
+        chapterId: 'c2',
+        revisionId: 'missing-rev'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只有已定稿章节可以回滚' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRollback]({
+        chapterId: 'c1',
+        revisionId: 'missing-rev'
+      })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '版本不存在' } })
+    expect(
+      await fixture.handlers[IpcChannels.chaptersRollback]({
+        chapterId: 'c1',
+        revisionId: secondRevisionId
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '目标版本已是当前定稿' }
+    })
+
+    const rolled = await fixture.handlers[IpcChannels.chaptersRollback]({
+      chapterId: 'c1',
+      revisionId: firstRevisionId
+    })
+    if (!rolled.ok) {
+      throw new Error(`expected rollback to succeed: ${JSON.stringify(rolled.error)}`)
+    }
+    const view = rolled.data as ChapterView
+    expect(view.chapter).toMatchObject({
+      id: 'c1',
+      status: 'drafting',
+      canonRevisionId: secondRevisionId
+    })
+    expect(view.revision).toMatchObject({
+      revisionNo: 3,
+      parentRevisionId: secondRevisionId,
+      rootRevisionId: firstRevisionId,
+      content: '第一章正文。',
+      status: 'draft',
+      source: 'human',
+      model: null,
+      promptVersionId: null,
+      diffSummary: '回滚自第 1 版',
+      analysisStatus: 'none'
+    })
+    expect(view.summary).toBe('摘要-c1')
+
+    const after = await fixture.handlers[IpcChannels.chaptersRevisions]({ chapterId: 'c1' })
+    if (!after.ok) {
+      throw new Error(`expected revisions to reload: ${JSON.stringify(after.error)}`)
+    }
+    expect(
+      (after.data as ChapterRevisionView[]).map((revision) => [
+        revision.revisionNo,
+        revision.status
+      ])
+    ).toEqual([
+      [3, 'draft'],
+      [2, 'canon'],
+      [1, 'superseded']
+    ])
   })
 })

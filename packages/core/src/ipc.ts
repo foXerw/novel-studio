@@ -20,6 +20,7 @@ import type {
   ChapterFactsView,
   ChapterListItem,
   ChapterReviewView,
+  ChapterRevisionView,
   ChapterView,
   ConsistencyOverview,
   ExportResultView,
@@ -29,6 +30,8 @@ import type {
   ProjectCreateInput,
   ProjectSummary,
   ReviewInboxView,
+  StoryDoctorRunDetailView,
+  StoryDoctorRunSummaryView,
   StyleProfileInput,
   StyleProfileView
 } from './types'
@@ -78,6 +81,8 @@ export const IpcChannels = {
   chaptersStartRevision: 'chapters:startRevision',
   chaptersPreviewImpact: 'chapters:previewImpact',
   chaptersFacts: 'chapters:facts',
+  chaptersRevisions: 'chapters:revisions',
+  chaptersRollback: 'chapters:rollback',
   factsCorrect: 'facts:correct',
   consistencyOverview: 'consistency:overview',
   impactsGenerateRepair: 'impacts:generateRepair',
@@ -93,7 +98,13 @@ export const IpcChannels = {
   candidatesReject: 'candidates:reject',
   exportsSnapshot: 'exports:snapshot',
   jobsGet: 'jobs:get',
-  jobsCancel: 'jobs:cancel'
+  jobsCancel: 'jobs:cancel',
+  storyDoctorPropose: 'storyDoctor:propose',
+  storyDoctorRuns: 'storyDoctor:runs',
+  storyDoctorGet: 'storyDoctor:get',
+  storyDoctorApply: 'storyDoctor:apply',
+  storyDoctorReject: 'storyDoctor:reject',
+  storyDoctorUndo: 'storyDoctor:undo'
 } as const
 
 export type IpcContract = {
@@ -162,6 +173,11 @@ export type IpcContract = {
     ImpactPreview
   >
   [IpcChannels.chaptersFacts]: IpcMethod<{ chapterId: string }, ChapterFactsView>
+  [IpcChannels.chaptersRevisions]: IpcMethod<{ chapterId: string }, ChapterRevisionView[]>
+  [IpcChannels.chaptersRollback]: IpcMethod<
+    { chapterId: string; revisionId: string },
+    ChapterView
+  >
   [IpcChannels.factsCorrect]: IpcMethod<FactCorrectionRequest, ChapterFactsView>
   [IpcChannels.consistencyOverview]: IpcMethod<void, ConsistencyOverview>
   [IpcChannels.impactsGenerateRepair]: IpcMethod<{ impactItemId: string }, JobRecord>
@@ -187,6 +203,12 @@ export type IpcContract = {
   [IpcChannels.exportsSnapshot]: IpcMethod<{ format: ExportFormat }, ExportResultView>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
   [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
+  [IpcChannels.storyDoctorPropose]: IpcMethod<{ message: string }, JobRecord>
+  [IpcChannels.storyDoctorRuns]: IpcMethod<void, StoryDoctorRunSummaryView[]>
+  [IpcChannels.storyDoctorGet]: IpcMethod<{ runId: string }, StoryDoctorRunDetailView>
+  [IpcChannels.storyDoctorApply]: IpcMethod<{ runId: string }, StoryDoctorRunDetailView>
+  [IpcChannels.storyDoctorReject]: IpcMethod<{ runId: string }, StoryDoctorRunDetailView>
+  [IpcChannels.storyDoctorUndo]: IpcMethod<{ runId: string }, StoryDoctorRunDetailView>
 }
 
 export type IpcChannel = keyof IpcContract

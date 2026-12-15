@@ -288,6 +288,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { chapterId: 'c1' }
   },
   {
+    name: 'chapters.revisions',
+    run: (api) => api.chapters.revisions({ chapterId: 'c1' }),
+    channel: 'chapters:revisions',
+    payload: { chapterId: 'c1' }
+  },
+  {
+    name: 'chapters.rollback',
+    run: (api) => api.chapters.rollback({ chapterId: 'c1', revisionId: 'rev-1' }),
+    channel: 'chapters:rollback',
+    payload: { chapterId: 'c1', revisionId: 'rev-1' }
+  },
+  {
     name: 'facts.correct',
     run: (api) => api.facts.correct(factCorrection),
     channel: 'facts:correct',
@@ -383,6 +395,42 @@ const INVOCATIONS: Invocation[] = [
     run: (api) => api.jobs.cancel({ jobId: 'j1' }),
     channel: 'jobs:cancel',
     payload: { jobId: 'j1' }
+  },
+  {
+    name: 'storyDoctor.propose',
+    run: (api) => api.storyDoctor.propose({ message: '移除灵视设定' }),
+    channel: 'storyDoctor:propose',
+    payload: { message: '移除灵视设定' }
+  },
+  {
+    name: 'storyDoctor.runs',
+    run: (api) => api.storyDoctor.runs(),
+    channel: 'storyDoctor:runs',
+    payload: undefined
+  },
+  {
+    name: 'storyDoctor.get',
+    run: (api) => api.storyDoctor.get({ runId: 'run-1' }),
+    channel: 'storyDoctor:get',
+    payload: { runId: 'run-1' }
+  },
+  {
+    name: 'storyDoctor.apply',
+    run: (api) => api.storyDoctor.apply({ runId: 'run-1' }),
+    channel: 'storyDoctor:apply',
+    payload: { runId: 'run-1' }
+  },
+  {
+    name: 'storyDoctor.reject',
+    run: (api) => api.storyDoctor.reject({ runId: 'run-1' }),
+    channel: 'storyDoctor:reject',
+    payload: { runId: 'run-1' }
+  },
+  {
+    name: 'storyDoctor.undo',
+    run: (api) => api.storyDoctor.undo({ runId: 'run-1' }),
+    channel: 'storyDoctor:undo',
+    payload: { runId: 'run-1' }
   }
 ]
 
