@@ -4,19 +4,27 @@ import { join } from 'node:path'
 import {
   AppError,
   nowIso,
+  type FactCorrectionRequest,
   type FactOverrideAction,
   type FactOverridePayload,
   type FactPredicate,
+  type ImpactPreviewItem,
   type NarrativeMode,
   type TruthStatus
 } from '@novel-studio/core'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { describe, expect, it } from 'vitest'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { ChapterFactsService } from '../services/chapterFactsService'
 import { factSemanticKey, type FactSnapshot } from '../services/impactAnalysis'
+import { ImpactService } from '../services/impactService'
 import { ChapterRepository } from './chapterRepository'
-import { FactOverrideRepository } from './factOverrideRepository'
+import {
+  FactOverrideRepository,
+  undoCorrectionInTx,
+  type FactCorrectionUndoInput
+} from './factOverrideRepository'
 import { ImpactRepository } from './impactRepository'
 
 interface Fixture {
@@ -437,6 +445,8 @@ interface ImpactItemRow {
   status: string
   created_at: string
   updated_at: string
+  resolution_reason: string | null
+  resolved_at: string | null
 }
 
 interface ImpactEvidenceRow {
@@ -452,8 +462,12 @@ interface AuditRow {
   entity_id: string | null
   action: string
   actor: string
+  model: string | null
+  prompt_version_id: string | null
+  before_json: string | null
   reason: string | null
   after_json: string | null
+  created_at: string
 }
 
 function getLedgerVersion(sqlite: SqliteDatabase): number {
@@ -466,7 +480,8 @@ function getLedgerVersion(sqlite: SqliteDatabase): number {
 function readAuditRows(sqlite: SqliteDatabase): AuditRow[] {
   return queryRows<AuditRow>(
     sqlite,
-    `SELECT entity_type, entity_id, action, actor, reason, after_json
+    `SELECT entity_type, entity_id, action, actor, model, prompt_version_id,
+            before_json, reason, after_json, created_at
        FROM audit_log ORDER BY rowid`
   )
 }
@@ -496,6 +511,156 @@ function readEvidence(sqlite: SqliteDatabase): ImpactEvidenceRow[] {
 }
 
 const OWN_SUGGESTED_FIX = '修订本章正文使其与事实修正一致后重新定稿，或进行新的修正。'
+const UNDO_RESOLUTION_REASON = '故事医生修正已撤销'
+const UNDO_LEDGER_CHANGED = '修正后的账本已发生变化，无法撤销'
+const UNDO_IMPACTS_RESOLVED = '修正后的影响已处理，无法撤销'
+
+function readChapterIdentities(
+  sqlite: SqliteDatabase
+): Map<string, { id: string; order: number; title: string }> {
+  const rows = queryRows<{ id: string; order: number; title: string }>(
+    sqlite,
+    'SELECT id, "order", title FROM chapters'
+  )
+  return new Map(rows.map((row) => [row.id, row]))
+}
+
+function mapPersistedPreviewItems(
+  sqlite: SqliteDatabase,
+  changeSetId: string
+): ImpactPreviewItem[] {
+  const chaptersById = readChapterIdentities(sqlite)
+  const items = queryRows<ImpactItemRow>(
+    sqlite,
+    'SELECT * FROM impact_items WHERE change_set_id = ? ORDER BY rowid',
+    changeSetId
+  )
+  return items.map((item) => {
+    const chapter = chaptersById.get(item.target_id)
+    if (chapter === undefined) {
+      throw new Error(`Missing chapter for impact item ${item.id}`)
+    }
+    const evidence = queryRows<ImpactEvidenceRow>(
+      sqlite,
+      `SELECT id, impact_item_id, evidence_type, evidence_id, quote
+         FROM impact_evidence WHERE impact_item_id = ? ORDER BY rowid`,
+      item.id
+    )
+    return {
+      targetChapterId: item.target_id,
+      targetChapterTitle: chapter.title,
+      targetChapterOrder: chapter.order,
+      severity: item.severity as ImpactPreviewItem['severity'],
+      reason: item.reason,
+      suggestedFix: item.suggested_fix,
+      evidence: evidence.map((row) => ({
+        evidenceType: row.evidence_type as ImpactPreviewItem['evidence'][number]['evidenceType'],
+        evidenceId: row.evidence_id,
+        quote: row.quote
+      }))
+    }
+  })
+}
+
+function snapshotLedgerState(sqlite: SqliteDatabase) {
+  return {
+    ledgerVersion: getLedgerVersion(sqlite),
+    facts: readFacts(sqlite),
+    reveals: queryRows<Record<string, unknown>>(
+      sqlite,
+      'SELECT * FROM fact_reveals ORDER BY rowid'
+    ),
+    overrides: readOverrides(sqlite),
+    changeSets: readChangeSets(sqlite),
+    impactItems: readImpactItems(sqlite),
+    evidence: readEvidence(sqlite),
+    dependencies: queryRows<Record<string, unknown>>(
+      sqlite,
+      'SELECT * FROM fact_dependencies ORDER BY rowid'
+    ),
+    audits: readAuditRows(sqlite),
+    chapters: queryRows<Record<string, unknown>>(
+      sqlite,
+      'SELECT * FROM chapters ORDER BY rowid'
+    )
+  }
+}
+
+function runUndo(
+  fixture: Fixture,
+  input: FactCorrectionUndoInput,
+  now: string
+): void {
+  drizzle(fixture.sqlite).transaction((tx) => {
+    undoCorrectionInTx(tx, input, now)
+  })
+}
+
+function seedAbilityDependency(fixture: Fixture): void {
+  insertFact(fixture.sqlite, {
+    id: 'fact-ability',
+    subjectId: fixture.heroId,
+    predicate: 'has_ability',
+    objectId: null,
+    value: '灵视',
+    revealedInChapterId: fixture.chapterId,
+    revealedInOrder: 1,
+    assertedInChapterId: fixture.chapterId,
+    sourceRevisionId: fixture.revisionId,
+    sourceQuote: '林昼拥有灵视。'
+  })
+  insertFact(fixture.sqlite, {
+    id: 'fact-use',
+    subjectId: fixture.heroId,
+    predicate: 'uses_ability',
+    objectId: null,
+    value: '灵视',
+    revealedInChapterId: fixture.otherChapterId,
+    revealedInOrder: 2,
+    assertedInChapterId: fixture.otherChapterId,
+    sourceRevisionId: fixture.otherRevisionId,
+    sourceQuote: '林昼使用灵视。'
+  })
+  expect(fixture.impact.rebuildRuleDependencies()).toBe(1)
+}
+
+function expectUndoRejected(
+  fixture: Fixture,
+  input: FactCorrectionUndoInput,
+  message: string,
+  now: string
+): void {
+  const before = snapshotLedgerState(fixture.sqlite)
+  const error = captureError(() => runUndo(fixture, input, now))
+  expect(error.code).toBe('INVALID_INPUT')
+  expect(error.message).toBe(message)
+  expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+}
+
+function applyOne(
+  fixture: Fixture,
+  input: FactCorrectionRequest
+): { overrideId: string; changeSetId: string } {
+  const results = fixture.repo.applyCorrections([input])
+  expect(results).toHaveLength(1)
+  return results[0]!
+}
+
+function expectSameValidationError(
+  fixture: Fixture,
+  input: FactCorrectionRequest,
+  expectedCode: string,
+  expectedMessage: string
+): void {
+  const before = snapshotLedgerState(fixture.sqlite)
+  const previewError = captureError(() => fixture.repo.previewCorrection(input))
+  expect(previewError.code).toBe(expectedCode)
+  expect(previewError.message).toBe(expectedMessage)
+  const applyError = captureError(() => fixture.repo.applyCorrection(input))
+  expect(applyError.code).toBe(expectedCode)
+  expect(applyError.message).toBe(expectedMessage)
+  expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+}
 
 describe('FactOverrideRepository.getChapterFacts', () => {
   it('returns editable canon facts with entity names, decoded values, overrides newest first, and entity options', () => {
@@ -1746,6 +1911,1223 @@ describe('FactOverrideRepository.applyCorrection ledger mutations and impacts', 
           fixture.chapterId
         )?.consistency_status
       ).toBe('ok')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('FactOverrideRepository.previewCorrection', () => {
+  it('previews suppress and replace with the exact summary, own mismatch, downstream items, and writes nothing', () => {
+    const cases: Array<{
+      input: (fixture: Fixture) => FactCorrectionRequest
+      expectedSummary: string
+    }> = [
+      {
+        input: (fixture) => ({
+          chapterId: fixture.chapterId,
+          action: 'suppress',
+          factId: 'fact-ability',
+          reason: '删除能力'
+        }),
+        expectedSummary: '事实修正：抑制事实「林昼 拥有能力：灵视」'
+      },
+      {
+        input: (fixture) => ({
+          chapterId: fixture.chapterId,
+          action: 'replace',
+          factId: 'fact-ability',
+          patch: { value: '预知' },
+          reason: '改为预知'
+        }),
+        expectedSummary: '事实修正：替换事实「林昼 拥有能力：灵视」'
+      }
+    ]
+
+    for (const testCase of cases) {
+      const fixture = createFixture()
+      try {
+        seedAbilityDependency(fixture)
+        const input = testCase.input(fixture)
+        const before = snapshotLedgerState(fixture.sqlite)
+
+        const preview = fixture.repo.previewCorrection(input)
+
+        expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+        expect(preview.summary).toBe(testCase.expectedSummary)
+        expect(preview.items).toHaveLength(2)
+        expect(preview.items[0]).toEqual({
+          targetChapterId: fixture.chapterId,
+          targetChapterTitle: '雨夜',
+          targetChapterOrder: 1,
+          severity: 'high',
+          reason: '正文与作者修正不一致：正文仍支持「林昼 拥有能力：灵视」，账本已按修正更新。',
+          suggestedFix: OWN_SUGGESTED_FIX,
+          evidence: [
+            {
+              evidenceType: 'fact',
+              evidenceId: 'fact-ability',
+              quote: '林昼拥有灵视。'
+            },
+            {
+              evidenceType: 'chapter',
+              evidenceId: fixture.chapterId,
+              quote: null
+            }
+          ]
+        })
+        expect(preview.items[1]).toMatchObject({
+          targetChapterId: fixture.otherChapterId,
+          targetChapterTitle: '无光之城',
+          targetChapterOrder: 2,
+          severity: 'blocker',
+          suggestedFix:
+            '修订第2章《无光之城》以消除对该事实的依赖，或驳回该影响项、标为例外。'
+        })
+        expect(preview.items[1]!.evidence).toEqual([
+          {
+            evidenceType: 'fact',
+            evidenceId: 'fact-ability',
+            quote: '林昼拥有灵视。'
+          },
+          { evidenceType: 'fact', evidenceId: 'fact-use', quote: '林昼使用灵视。' },
+          {
+            evidenceType: 'chapter',
+            evidenceId: fixture.otherChapterId,
+            quote: null
+          }
+        ])
+
+        const result = applyOne(fixture, input)
+        const changeSet = readChangeSets(fixture.sqlite).find(
+          (row) => row.id === result.changeSetId
+        )
+        expect(changeSet).toBeDefined()
+        expect(changeSet!.summary).toBe(preview.summary)
+        expect(mapPersistedPreviewItems(fixture.sqlite, result.changeSetId)).toEqual(
+          preview.items
+        )
+      } finally {
+        dispose(fixture)
+      }
+    }
+  })
+
+  it('previews assert with the exact summary and no items without writing', () => {
+    const fixture = createFixture()
+    try {
+      const input: FactCorrectionRequest = {
+        chapterId: fixture.chapterId,
+        action: 'assert',
+        assertion: {
+          subjectId: fixture.heroId,
+          predicate: 'located_at',
+          objectId: fixture.cityId,
+          truthStatus: 'belief',
+          narrativeMode: 'vision'
+        },
+        reason: '补写位置'
+      }
+      const before = snapshotLedgerState(fixture.sqlite)
+
+      const preview = fixture.repo.previewCorrection(input)
+
+      expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+      expect(preview).toEqual({
+        summary: '事实修正：补充事实「林昼 位于：无光之城」',
+        items: []
+      })
+
+      const result = applyOne(fixture, input)
+      const changeSet = readChangeSets(fixture.sqlite).find(
+        (row) => row.id === result.changeSetId
+      )!
+      expect(changeSet.summary).toBe(preview.summary)
+      expect(changeSet.status).toBe('applied')
+      expect(mapPersistedPreviewItems(fixture.sqlite, result.changeSetId)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('matches apply validation errors exactly for every invalid input and writes nothing', () => {
+    const fixture = createFixture()
+    try {
+      insertFact(fixture.sqlite, {
+        id: 'fact-old',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '灵视',
+        assertedInChapterId: fixture.chapterId,
+        sourceRevisionId: fixture.revisionId
+      })
+      insertFact(fixture.sqlite, {
+        id: 'fact-other',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '别章',
+        assertedInChapterId: fixture.otherChapterId
+      })
+      insertFact(fixture.sqlite, {
+        id: 'fact-retconned',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '旧',
+        assertedInChapterId: fixture.chapterId,
+        status: 'retconned'
+      })
+      insertChapter(fixture.sqlite, {
+        id: 'chapter-drafting',
+        order: 3,
+        title: '草稿',
+        status: 'drafting',
+        withCanonRevision: false
+      })
+      insertChapter(fixture.sqlite, {
+        id: 'chapter-canon-no-rev',
+        order: 4,
+        title: '无版本定稿',
+        status: 'canon',
+        withCanonRevision: false
+      })
+
+      const cases: Array<{
+        input: FactCorrectionRequest
+        code: string
+        message: string
+      }> = [
+        {
+          input: {
+            chapterId: 'missing',
+            action: 'assert',
+            assertion: { subjectId: fixture.heroId, predicate: 'has_ability' },
+            reason: '补'
+          },
+          code: 'NOT_FOUND',
+          message: '章节不存在'
+        },
+        {
+          input: {
+            chapterId: 'chapter-drafting',
+            action: 'assert',
+            assertion: { subjectId: fixture.heroId, predicate: 'has_ability' },
+            reason: '补'
+          },
+          code: 'INVALID_INPUT',
+          message: '只有已定稿章节可以纠正事实'
+        },
+        {
+          input: {
+            chapterId: 'chapter-canon-no-rev',
+            action: 'assert',
+            assertion: { subjectId: fixture.heroId, predicate: 'has_ability' },
+            reason: '补'
+          },
+          code: 'INVALID_INPUT',
+          message: '只有已定稿章节可以纠正事实'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: { subjectId: fixture.heroId, predicate: 'has_ability' },
+            reason: '   '
+          },
+          code: 'INVALID_INPUT',
+          message: '修正理由不能为空'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            factId: 'missing-fact',
+            reason: '删除'
+          },
+          code: 'NOT_FOUND',
+          message: '事实不存在'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            factId: 'fact-other',
+            reason: '删除'
+          },
+          code: 'NOT_FOUND',
+          message: '事实不存在'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            factId: 'fact-retconned',
+            reason: '删除'
+          },
+          code: 'NOT_FOUND',
+          message: '事实不存在'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-old',
+            patch: {},
+            reason: '替换'
+          },
+          code: 'INVALID_INPUT',
+          message: '请提供要替换的内容'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-old',
+            reason: '替换'
+          },
+          code: 'INVALID_INPUT',
+          message: '请提供要替换的内容'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-old',
+            patch: null as unknown as FactOverridePayload,
+            reason: '替换'
+          },
+          code: 'INVALID_INPUT',
+          message: '请提供要替换的内容'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-old',
+            patch: { subjectId: fixture.shadowId, value: '预知' },
+            reason: '替换'
+          },
+          code: 'INVALID_INPUT',
+          message: '替换只能修改对象、值、真值或叙事模式'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-old',
+            patch: { objectId: 'missing-entity' },
+            reason: '替换'
+          },
+          code: 'NOT_FOUND',
+          message: '实体不存在'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            reason: '补充'
+          },
+          code: 'INVALID_INPUT',
+          message: '补充事实需要提供主体和谓词'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: { predicate: 'has_ability', value: '预知' },
+            reason: '补充'
+          },
+          code: 'INVALID_INPUT',
+          message: '补充事实需要提供主体和谓词'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: { subjectId: fixture.heroId, value: '预知' },
+            reason: '补充'
+          },
+          code: 'INVALID_INPUT',
+          message: '补充事实需要提供主体和谓词'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: { subjectId: 'missing-entity', predicate: 'has_ability' },
+            reason: '补充'
+          },
+          code: 'NOT_FOUND',
+          message: '实体不存在'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: {
+              subjectId: fixture.heroId,
+              predicate: 'located_at',
+              objectId: 'missing-entity'
+            },
+            reason: '补充'
+          },
+          code: 'NOT_FOUND',
+          message: '实体不存在'
+        },
+        {
+          input: {
+            chapterId: fixture.chapterId,
+            action: 'delete' as unknown as FactOverrideAction,
+            reason: '不支持'
+          },
+          code: 'INVALID_INPUT',
+          message: '不支持的修正动作'
+        }
+      ]
+
+      for (const testCase of cases) {
+        expectSameValidationError(
+          fixture,
+          testCase.input,
+          testCase.code,
+          testCase.message
+        )
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('FactOverrideRepository.applyCorrections', () => {
+  it('rolls back the whole batch when a later correction is invalid', () => {
+    const fixture = createFixture()
+    try {
+      insertFact(fixture.sqlite, {
+        id: 'fact-ability',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '灵视',
+        assertedInChapterId: fixture.chapterId,
+        sourceRevisionId: fixture.revisionId,
+        sourceQuote: '林昼拥有灵视。'
+      })
+      const before = snapshotLedgerState(fixture.sqlite)
+
+      const error = captureError(() =>
+        fixture.repo.applyCorrections([
+          {
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            factId: 'fact-ability',
+            reason: '删除能力'
+          },
+          {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: { subjectId: 'missing-entity', predicate: 'has_ability' },
+            reason: '补充能力'
+          }
+        ])
+      )
+
+      expect(error.code).toBe('NOT_FOUND')
+      expect(error.message).toBe('实体不存在')
+      expect(snapshotLedgerState(fixture.sqlite)).toEqual(before)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('applies multiple corrections in order with separate results and change sets', () => {
+    const fixture = createFixture()
+    try {
+      insertFact(fixture.sqlite, {
+        id: 'fact-ability',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '灵视',
+        assertedInChapterId: fixture.chapterId,
+        sourceRevisionId: fixture.revisionId,
+        sourceQuote: '林昼拥有灵视。'
+      })
+
+      const results = fixture.repo.applyCorrections([
+        {
+          chapterId: fixture.chapterId,
+          action: 'suppress',
+          factId: 'fact-ability',
+          reason: '删除能力'
+        },
+        {
+          chapterId: fixture.chapterId,
+          action: 'assert',
+          assertion: {
+            subjectId: fixture.heroId,
+            predicate: 'has_ability',
+            value: '预知'
+          },
+          reason: '补充能力'
+        }
+      ])
+
+      expect(results).toHaveLength(2)
+      expect(new Set(results.map((result) => result.overrideId)).size).toBe(2)
+      expect(new Set(results.map((result) => result.changeSetId)).size).toBe(2)
+
+      const overrides = readOverrides(fixture.sqlite)
+      expect(overrides.map((row) => row.id)).toEqual(
+        results.map((result) => result.overrideId)
+      )
+      expect(overrides[0]).toMatchObject({
+        action: 'suppress',
+        target_fact_id: 'fact-ability',
+        status: 'active'
+      })
+      expect(overrides[1]).toMatchObject({
+        action: 'assert',
+        target_fact_id: null,
+        status: 'active'
+      })
+
+      const changeSets = readChangeSets(fixture.sqlite)
+      expect(changeSets).toHaveLength(2)
+      expect(changeSets.map((row) => row.id)).toEqual(
+        results.map((result) => result.changeSetId)
+      )
+      expect(changeSets[0]).toMatchObject({
+        target_id: 'fact-ability',
+        status: 'ready',
+        summary: '事实修正：抑制事实「林昼 拥有能力：灵视」'
+      })
+      expect(changeSets[1]).toMatchObject({
+        status: 'applied',
+        summary: '事实修正：补充事实「林昼 拥有能力：预知」'
+      })
+      const newFactId = changeSets[1]!.target_id
+
+      const facts = readFacts(fixture.sqlite)
+      expect(facts).toHaveLength(2)
+      expect(facts.find((row) => row.id === 'fact-ability')?.status).toBe(
+        'retconned'
+      )
+      expect(facts.find((row) => row.id === newFactId)).toMatchObject({
+        subject_id: fixture.heroId,
+        predicate: 'has_ability',
+        value_json: JSON.stringify('预知'),
+        asserted_in_chapter_id: fixture.chapterId,
+        status: 'active'
+      })
+
+      const impactItems = readImpactItems(fixture.sqlite)
+      expect(impactItems).toHaveLength(1)
+      expect(impactItems[0]).toMatchObject({
+        change_set_id: results[0]!.changeSetId,
+        target_id: fixture.chapterId,
+        status: 'pending'
+      })
+      expect(readEvidence(fixture.sqlite)).toHaveLength(2)
+
+      expect(getLedgerVersion(fixture.sqlite)).toBe(6)
+      const audits = readAuditRows(fixture.sqlite)
+      expect(audits).toHaveLength(2)
+      expect(audits.map((row) => row.entity_id)).toEqual([
+        'fact-ability',
+        newFactId
+      ])
+      expect(JSON.parse(audits[0]!.after_json!)).toEqual({
+        overrideId: results[0]!.overrideId,
+        action: 'suppress',
+        matchKey: overrides[0]!.match_key
+      })
+      expect(JSON.parse(audits[1]!.after_json!)).toEqual({
+        overrideId: results[1]!.overrideId,
+        action: 'assert',
+        matchKey: overrides[1]!.match_key
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('undoCorrectionInTx', () => {
+  const UNDO_NOW = '2026-02-01T00:00:00.000Z'
+
+  it('undoes suppress: restores the fact, revokes the override, dismisses change set and impacts, rebuilds dependencies, and audits', () => {
+    const fixture = createFixture()
+    try {
+      seedAbilityDependency(fixture)
+      const result = applyOne(fixture, {
+        chapterId: fixture.chapterId,
+        action: 'suppress',
+        factId: 'fact-ability',
+        reason: '删除能力'
+      })
+      expect(queryRows(fixture.sqlite, 'SELECT * FROM fact_dependencies')).toHaveLength(0)
+      expect(readImpactItems(fixture.sqlite)).toHaveLength(2)
+      const evidenceBefore = readEvidence(fixture.sqlite)
+
+      runUndo(
+        fixture,
+        {
+          overrideId: result.overrideId,
+          changeSetId: result.changeSetId,
+          chapterId: fixture.chapterId,
+          action: 'suppress',
+          targetFactId: 'fact-ability'
+        },
+        UNDO_NOW
+      )
+
+      const fact = queryRow<LedgerFactRow>(
+        fixture.sqlite,
+        'SELECT * FROM facts WHERE id = ?',
+        'fact-ability'
+      )!
+      expect(fact).toMatchObject({
+        status: 'active',
+        superseded_by_id: null,
+        updated_at: UNDO_NOW
+      })
+
+      const override = readOverrides(fixture.sqlite)[0]!
+      expect(override).toMatchObject({
+        id: result.overrideId,
+        status: 'revoked',
+        updated_at: UNDO_NOW
+      })
+
+      const changeSet = readChangeSets(fixture.sqlite)[0]!
+      expect(changeSet).toMatchObject({
+        id: result.changeSetId,
+        status: 'dismissed'
+      })
+
+      const items = readImpactItems(fixture.sqlite)
+      expect(items).toHaveLength(2)
+      for (const item of items) {
+        expect(item).toMatchObject({
+          change_set_id: result.changeSetId,
+          status: 'dismissed',
+          resolution_reason: UNDO_RESOLUTION_REASON,
+          resolved_at: UNDO_NOW,
+          updated_at: UNDO_NOW
+        })
+      }
+      expect(readEvidence(fixture.sqlite)).toEqual(evidenceBefore)
+
+      expect(getLedgerVersion(fixture.sqlite)).toBe(6)
+      const dependencies = queryRows<{
+        from_fact_id: string
+        to_fact_id: string
+        relation: string
+        source: string
+        status: string
+      }>(fixture.sqlite, 'SELECT * FROM fact_dependencies ORDER BY rowid')
+      expect(dependencies).toHaveLength(1)
+      expect(dependencies[0]).toMatchObject({
+        from_fact_id: 'fact-use',
+        to_fact_id: 'fact-ability',
+        relation: 'requires',
+        source: 'rule',
+        status: 'active'
+      })
+
+      const audits = readAuditRows(fixture.sqlite)
+      expect(audits).toHaveLength(2)
+      expect(audits[1]).toMatchObject({
+        entity_type: 'fact',
+        entity_id: 'fact-ability',
+        action: 'rollback',
+        actor: 'user',
+        model: null,
+        prompt_version_id: null,
+        before_json: null,
+        reason: UNDO_RESOLUTION_REASON,
+        created_at: UNDO_NOW
+      })
+      expect(JSON.parse(audits[1]!.after_json!)).toEqual({
+        overrideId: result.overrideId,
+        changeSetId: result.changeSetId,
+        action: 'suppress'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('undoes replace: retcons the replacement, reactivates the old fact, and restores dependencies', () => {
+    const fixture = createFixture()
+    try {
+      seedAbilityDependency(fixture)
+      const result = applyOne(fixture, {
+        chapterId: fixture.chapterId,
+        action: 'replace',
+        factId: 'fact-ability',
+        patch: { value: '预知' },
+        reason: '改为预知'
+      })
+      const oldFactBeforeUndo = readFacts(fixture.sqlite).find(
+        (row) => row.id === 'fact-ability'
+      )!
+      expect(oldFactBeforeUndo.status).toBe('superseded')
+      const replacementId = oldFactBeforeUndo.superseded_by_id!
+      expect(replacementId).not.toBeNull()
+      expect(queryRows(fixture.sqlite, 'SELECT * FROM fact_dependencies')).toHaveLength(0)
+      const evidenceBefore = readEvidence(fixture.sqlite)
+
+      runUndo(
+        fixture,
+        {
+          overrideId: result.overrideId,
+          changeSetId: result.changeSetId,
+          chapterId: fixture.chapterId,
+          action: 'replace',
+          targetFactId: 'fact-ability'
+        },
+        UNDO_NOW
+      )
+
+      const facts = readFacts(fixture.sqlite)
+      const oldFact = facts.find((row) => row.id === 'fact-ability')!
+      expect(oldFact).toMatchObject({
+        status: 'active',
+        superseded_by_id: null,
+        updated_at: UNDO_NOW
+      })
+      const replacement = facts.find((row) => row.id === replacementId)!
+      expect(replacement).toMatchObject({
+        status: 'retconned',
+        superseded_by_id: null,
+        updated_at: UNDO_NOW
+      })
+
+      expect(readOverrides(fixture.sqlite)[0]).toMatchObject({
+        id: result.overrideId,
+        status: 'revoked',
+        updated_at: UNDO_NOW
+      })
+      expect(readChangeSets(fixture.sqlite)[0]).toMatchObject({
+        id: result.changeSetId,
+        status: 'dismissed'
+      })
+      const items = readImpactItems(fixture.sqlite)
+      expect(items).toHaveLength(2)
+      for (const item of items) {
+        expect(item).toMatchObject({
+          status: 'dismissed',
+          resolution_reason: UNDO_RESOLUTION_REASON,
+          resolved_at: UNDO_NOW,
+          updated_at: UNDO_NOW
+        })
+      }
+      expect(readEvidence(fixture.sqlite)).toEqual(evidenceBefore)
+      expect(getLedgerVersion(fixture.sqlite)).toBe(6)
+
+      const dependencies = queryRows<{
+        from_fact_id: string
+        to_fact_id: string
+      }>(fixture.sqlite, 'SELECT * FROM fact_dependencies')
+      expect(dependencies).toHaveLength(1)
+      expect(dependencies[0]).toMatchObject({
+        from_fact_id: 'fact-use',
+        to_fact_id: 'fact-ability'
+      })
+
+      const audits = readAuditRows(fixture.sqlite)
+      expect(audits).toHaveLength(2)
+      expect(audits[1]).toMatchObject({
+        entity_type: 'fact',
+        entity_id: 'fact-ability',
+        action: 'rollback',
+        actor: 'user',
+        model: null,
+        prompt_version_id: null,
+        before_json: null,
+        reason: UNDO_RESOLUTION_REASON,
+        created_at: UNDO_NOW
+      })
+      expect(JSON.parse(audits[1]!.after_json!)).toEqual({
+        overrideId: result.overrideId,
+        changeSetId: result.changeSetId,
+        action: 'replace'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('undoes assert (no impact items): retcons the new fact, dismisses the applied change set, and removes derived dependencies', () => {
+    const fixture = createFixture()
+    try {
+      insertFact(fixture.sqlite, {
+        id: 'fact-use',
+        subjectId: fixture.heroId,
+        predicate: 'uses_ability',
+        objectId: null,
+        value: '预知',
+        revealedInChapterId: fixture.otherChapterId,
+        revealedInOrder: 2,
+        assertedInChapterId: fixture.otherChapterId,
+        sourceRevisionId: fixture.otherRevisionId,
+        sourceQuote: '林昼使用预知。'
+      })
+      expect(fixture.impact.rebuildRuleDependencies()).toBe(0)
+
+      const result = applyOne(fixture, {
+        chapterId: fixture.chapterId,
+        action: 'assert',
+        assertion: {
+          subjectId: fixture.heroId,
+          predicate: 'has_ability',
+          value: '预知'
+        },
+        reason: '补充能力'
+      })
+
+      const changeSet = readChangeSets(fixture.sqlite).find(
+        (row) => row.id === result.changeSetId
+      )!
+      const newFactId = changeSet.target_id
+      expect(changeSet).toMatchObject({ status: 'applied' })
+      expect(changeSet.applied_at).not.toBeNull()
+      expect(readImpactItems(fixture.sqlite)).toHaveLength(0)
+      const dependenciesAfterApply = queryRows<{
+        from_fact_id: string
+        to_fact_id: string
+      }>(fixture.sqlite, 'SELECT * FROM fact_dependencies')
+      expect(dependenciesAfterApply).toHaveLength(1)
+      expect(dependenciesAfterApply[0]).toMatchObject({
+        from_fact_id: 'fact-use',
+        to_fact_id: newFactId
+      })
+
+      runUndo(
+        fixture,
+        {
+          overrideId: result.overrideId,
+          changeSetId: result.changeSetId,
+          chapterId: fixture.chapterId,
+          action: 'assert',
+          targetFactId: null
+        },
+        UNDO_NOW
+      )
+
+      const fact = readFacts(fixture.sqlite).find((row) => row.id === newFactId)!
+      expect(fact).toMatchObject({
+        status: 'retconned',
+        superseded_by_id: null,
+        updated_at: UNDO_NOW
+      })
+      expect(readOverrides(fixture.sqlite)[0]).toMatchObject({
+        id: result.overrideId,
+        status: 'revoked',
+        updated_at: UNDO_NOW
+      })
+      expect(readChangeSets(fixture.sqlite)[0]).toMatchObject({
+        id: result.changeSetId,
+        status: 'dismissed'
+      })
+      expect(readImpactItems(fixture.sqlite)).toHaveLength(0)
+      expect(readEvidence(fixture.sqlite)).toHaveLength(0)
+      expect(queryRows(fixture.sqlite, 'SELECT * FROM fact_dependencies')).toHaveLength(0)
+      expect(getLedgerVersion(fixture.sqlite)).toBe(6)
+
+      const audits = readAuditRows(fixture.sqlite)
+      expect(audits).toHaveLength(2)
+      expect(audits[1]).toMatchObject({
+        entity_type: 'fact',
+        entity_id: newFactId,
+        action: 'rollback',
+        actor: 'user',
+        model: null,
+        prompt_version_id: null,
+        before_json: null,
+        reason: UNDO_RESOLUTION_REASON,
+        created_at: UNDO_NOW
+      })
+      expect(JSON.parse(audits[1]!.after_json!)).toEqual({
+        overrideId: result.overrideId,
+        changeSetId: result.changeSetId,
+        action: 'assert'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects undo with the impact-processed error for dismissed, exception, or applied impact items and changes nothing', () => {
+    for (const mode of ['dismiss', 'exception', 'applied'] as const) {
+      const fixture = createFixture()
+      try {
+        insertFact(fixture.sqlite, {
+          id: 'fact-ability',
+          subjectId: fixture.heroId,
+          predicate: 'has_ability',
+          value: '灵视',
+          assertedInChapterId: fixture.chapterId,
+          sourceRevisionId: fixture.revisionId,
+          sourceQuote: '林昼拥有灵视。'
+        })
+        const result = applyOne(fixture, {
+          chapterId: fixture.chapterId,
+          action: 'suppress',
+          factId: 'fact-ability',
+          reason: '删除能力'
+        })
+        const item = readImpactItems(fixture.sqlite)[0]!
+        expect(item.status).toBe('pending')
+        if (mode === 'applied') {
+          run(
+            fixture.sqlite,
+            "UPDATE impact_items SET status = 'applied' WHERE id = ?",
+            item.id
+          )
+        } else {
+          const service = new ImpactService({
+            chapters: new ChapterRepository(fixture.sqlite),
+            impact: fixture.impact
+          })
+          service.resolveImpact(item.id, mode, '作者处理')
+        }
+
+        expectUndoRejected(
+          fixture,
+          {
+            overrideId: result.overrideId,
+            changeSetId: result.changeSetId,
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            targetFactId: 'fact-ability'
+          },
+          UNDO_IMPACTS_RESOLVED,
+          UNDO_NOW
+        )
+      } finally {
+        dispose(fixture)
+      }
+    }
+  })
+
+  it('rejects undo with the ledger-changed error for revoked overrides, identity mismatches, or missing change sets without changing state', () => {
+    const fixture = createFixture()
+    try {
+      insertFact(fixture.sqlite, {
+        id: 'fact-ability',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '灵视',
+        assertedInChapterId: fixture.chapterId,
+        sourceRevisionId: fixture.revisionId,
+        sourceQuote: '林昼拥有灵视。'
+      })
+      const result = applyOne(fixture, {
+        chapterId: fixture.chapterId,
+        action: 'suppress',
+        factId: 'fact-ability',
+        reason: '删除能力'
+      })
+      const baseInput: FactCorrectionUndoInput = {
+        overrideId: result.overrideId,
+        changeSetId: result.changeSetId,
+        chapterId: fixture.chapterId,
+        action: 'suppress',
+        targetFactId: 'fact-ability'
+      }
+
+      expectUndoRejected(
+        fixture,
+        { ...baseInput, overrideId: 'missing-override' },
+        UNDO_LEDGER_CHANGED,
+        UNDO_NOW
+      )
+      expectUndoRejected(
+        fixture,
+        { ...baseInput, chapterId: fixture.otherChapterId },
+        UNDO_LEDGER_CHANGED,
+        UNDO_NOW
+      )
+      expectUndoRejected(
+        fixture,
+        { ...baseInput, action: 'replace' },
+        UNDO_LEDGER_CHANGED,
+        UNDO_NOW
+      )
+      expectUndoRejected(
+        fixture,
+        { ...baseInput, changeSetId: 'missing-change-set' },
+        UNDO_LEDGER_CHANGED,
+        UNDO_NOW
+      )
+      expectUndoRejected(
+        fixture,
+        { ...baseInput, targetFactId: null },
+        UNDO_LEDGER_CHANGED,
+        UNDO_NOW
+      )
+
+      run(
+        fixture.sqlite,
+        "UPDATE fact_overrides SET status = 'revoked', updated_at = ? WHERE id = ?",
+        '2026-01-02T00:00:00.000Z',
+        result.overrideId
+      )
+      expectUndoRejected(fixture, baseInput, UNDO_LEDGER_CHANGED, UNDO_NOW)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects undo with the ledger-changed error when restored fact state drifted', () => {
+    const cases: Array<{
+      prepare: (fixture: Fixture) => {
+        input: FactCorrectionUndoInput
+        drift: () => void
+      }
+    }> = [
+      {
+        prepare: (fixture) => {
+          insertFact(fixture.sqlite, {
+            id: 'fact-ability',
+            subjectId: fixture.heroId,
+            predicate: 'has_ability',
+            value: '灵视',
+            assertedInChapterId: fixture.chapterId,
+            sourceRevisionId: fixture.revisionId
+          })
+          const result = applyOne(fixture, {
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            factId: 'fact-ability',
+            reason: '删除能力'
+          })
+          return {
+            input: {
+              overrideId: result.overrideId,
+              changeSetId: result.changeSetId,
+              chapterId: fixture.chapterId,
+              action: 'suppress',
+              targetFactId: 'fact-ability'
+            },
+            drift: () => {
+              run(
+                fixture.sqlite,
+                "UPDATE facts SET status = 'active' WHERE id = 'fact-ability'"
+              )
+            }
+          }
+        }
+      },
+      {
+        prepare: (fixture) => {
+          insertFact(fixture.sqlite, {
+            id: 'fact-ability',
+            subjectId: fixture.heroId,
+            predicate: 'has_ability',
+            value: '灵视',
+            assertedInChapterId: fixture.chapterId,
+            sourceRevisionId: fixture.revisionId
+          })
+          const result = applyOne(fixture, {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-ability',
+            patch: { value: '预知' },
+            reason: '改为预知'
+          })
+          return {
+            input: {
+              overrideId: result.overrideId,
+              changeSetId: result.changeSetId,
+              chapterId: fixture.chapterId,
+              action: 'replace',
+              targetFactId: 'fact-ability'
+            },
+            drift: () => {
+              run(
+                fixture.sqlite,
+                "UPDATE facts SET superseded_by_id = NULL WHERE id = 'fact-ability'"
+              )
+            }
+          }
+        }
+      },
+      {
+        prepare: (fixture) => {
+          insertFact(fixture.sqlite, {
+            id: 'fact-ability',
+            subjectId: fixture.heroId,
+            predicate: 'has_ability',
+            value: '灵视',
+            assertedInChapterId: fixture.chapterId,
+            sourceRevisionId: fixture.revisionId
+          })
+          const result = applyOne(fixture, {
+            chapterId: fixture.chapterId,
+            action: 'replace',
+            factId: 'fact-ability',
+            patch: { value: '预知' },
+            reason: '改为预知'
+          })
+          const replacementId = readFacts(fixture.sqlite).find(
+            (row) => row.id === 'fact-ability'
+          )!.superseded_by_id!
+          return {
+            input: {
+              overrideId: result.overrideId,
+              changeSetId: result.changeSetId,
+              chapterId: fixture.chapterId,
+              action: 'replace',
+              targetFactId: 'fact-ability'
+            },
+            drift: () => {
+              run(
+                fixture.sqlite,
+                "UPDATE facts SET status = 'retconned' WHERE id = ?",
+                replacementId
+              )
+            }
+          }
+        }
+      },
+      {
+        prepare: (fixture) => {
+          const result = applyOne(fixture, {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: {
+              subjectId: fixture.heroId,
+              predicate: 'has_ability',
+              value: '预知'
+            },
+            reason: '补充能力'
+          })
+          const newFactId = readChangeSets(fixture.sqlite).find(
+            (row) => row.id === result.changeSetId
+          )!.target_id
+          return {
+            input: {
+              overrideId: result.overrideId,
+              changeSetId: result.changeSetId,
+              chapterId: fixture.chapterId,
+              action: 'assert',
+              targetFactId: null
+            },
+            drift: () => {
+              run(
+                fixture.sqlite,
+                'UPDATE facts SET asserted_in_chapter_id = ? WHERE id = ?',
+                fixture.otherChapterId,
+                newFactId
+              )
+            }
+          }
+        }
+      },
+      {
+        prepare: (fixture) => {
+          const result = applyOne(fixture, {
+            chapterId: fixture.chapterId,
+            action: 'assert',
+            assertion: {
+              subjectId: fixture.heroId,
+              predicate: 'has_ability',
+              value: '预知'
+            },
+            reason: '补充能力'
+          })
+          const newFactId = readChangeSets(fixture.sqlite).find(
+            (row) => row.id === result.changeSetId
+          )!.target_id
+          return {
+            input: {
+              overrideId: result.overrideId,
+              changeSetId: result.changeSetId,
+              chapterId: fixture.chapterId,
+              action: 'assert',
+              targetFactId: null
+            },
+            drift: () => {
+              run(
+                fixture.sqlite,
+                "UPDATE facts SET status = 'retconned' WHERE id = ?",
+                newFactId
+              )
+            }
+          }
+        }
+      }
+    ]
+
+    for (const testCase of cases) {
+      const fixture = createFixture()
+      try {
+        const { input, drift } = testCase.prepare(fixture)
+        drift()
+        expectUndoRejected(fixture, input, UNDO_LEDGER_CHANGED, UNDO_NOW)
+      } finally {
+        dispose(fixture)
+      }
+    }
+  })
+
+  it('rolls back partial undo writes when a late failure occurs', () => {
+    const fixture = createFixture()
+    try {
+      insertFact(fixture.sqlite, {
+        id: 'fact-ability',
+        subjectId: fixture.heroId,
+        predicate: 'has_ability',
+        value: '灵视',
+        assertedInChapterId: fixture.chapterId,
+        sourceRevisionId: fixture.revisionId,
+        sourceQuote: '林昼拥有灵视。'
+      })
+      const result = applyOne(fixture, {
+        chapterId: fixture.chapterId,
+        action: 'suppress',
+        factId: 'fact-ability',
+        reason: '删除能力'
+      })
+      const beforeFacts = readFacts(fixture.sqlite)
+      const beforeOverrides = readOverrides(fixture.sqlite)
+      const beforeChangeSets = readChangeSets(fixture.sqlite)
+      const beforeItems = readImpactItems(fixture.sqlite)
+      const beforeAudits = readAuditRows(fixture.sqlite)
+      const beforeDependencies = queryRows<Record<string, unknown>>(
+        fixture.sqlite,
+        'SELECT * FROM fact_dependencies ORDER BY rowid'
+      )
+      run(fixture.sqlite, 'DELETE FROM project')
+
+      const error = captureError(() =>
+        runUndo(
+          fixture,
+          {
+            overrideId: result.overrideId,
+            changeSetId: result.changeSetId,
+            chapterId: fixture.chapterId,
+            action: 'suppress',
+            targetFactId: 'fact-ability'
+          },
+          UNDO_NOW
+        )
+      )
+
+      expect(error.code).toBe('INTERNAL')
+      expect(error.message).toBe('项目不存在')
+      expect(readFacts(fixture.sqlite)).toEqual(beforeFacts)
+      expect(readOverrides(fixture.sqlite)).toEqual(beforeOverrides)
+      expect(readChangeSets(fixture.sqlite)).toEqual(beforeChangeSets)
+      expect(readImpactItems(fixture.sqlite)).toEqual(beforeItems)
+      expect(readAuditRows(fixture.sqlite)).toEqual(beforeAudits)
+      expect(
+        queryRows<Record<string, unknown>>(
+          fixture.sqlite,
+          'SELECT * FROM fact_dependencies ORDER BY rowid'
+        )
+      ).toEqual(beforeDependencies)
     } finally {
       dispose(fixture)
     }

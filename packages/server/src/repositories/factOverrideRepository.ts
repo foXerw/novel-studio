@@ -6,19 +6,23 @@ import {
   type ChapterFactView,
   type ChapterFactsView,
   type FactCorrectionRequest,
+  type FactOverrideAction,
   type FactOverridePayload,
   type FactOverrideView,
-  type FactPredicate
+  type FactPredicate,
+  type ImpactPreviewItem
 } from '@novel-studio/core'
 import { and, asc, desc, eq, or, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
   auditLog,
   chapters,
+  changeSets,
   entities,
   factOverrides,
   factReveals,
   facts,
+  impactItems,
   project
 } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
@@ -33,8 +37,35 @@ import {
 import {
   insertChangeSetInTx,
   loadImpactSnapshot,
-  rebuildRuleDependenciesInTx
+  rebuildRuleDependenciesInTx,
+  type ImpactDbExecutor
 } from './impactRepository'
+
+/** Transaction handle usable by fact-correction helpers. */
+export type FactOverrideTx = Parameters<
+  Parameters<BetterSQLite3Database['transaction']>[0]
+>[0]
+
+/** Pure preview of an immediate fact correction; mirror of the change set apply writes. */
+export interface FactCorrectionPreview {
+  summary: string
+  items: ImpactPreviewItem[]
+}
+
+/** Identifiers created by one applied fact correction. */
+export interface CorrectionApplyResult {
+  overrideId: string
+  changeSetId: string
+}
+
+/** Input needed to reverse one applied fact correction atomically. */
+export interface FactCorrectionUndoInput {
+  overrideId: string
+  changeSetId: string
+  chapterId: string
+  action: FactOverrideAction
+  targetFactId: string | null
+}
 
 const PREDICATE_LABELS: Record<FactPredicate, string> = {
   has_ability: '拥有能力',
@@ -253,6 +284,704 @@ function requireEntity(
   }
 }
 
+const UNDO_LEDGER_CHANGED_MESSAGE = '修正后的账本已发生变化，无法撤销'
+const UNDO_IMPACTS_RESOLVED_MESSAGE = '修正后的影响已处理，无法撤销'
+const UNDO_RESOLUTION_REASON = '故事医生修正已撤销'
+
+type FactInsert = typeof facts.$inferInsert
+type FactRevealInsert = typeof factReveals.$inferInsert
+
+type PlannedFactMutation =
+  | { kind: 'suppress'; factId: string }
+  | {
+      kind: 'replace'
+      oldFactId: string
+      newFactId: string
+      newFact: FactInsert
+      reveal: FactRevealInsert
+    }
+  | {
+      kind: 'assert'
+      newFactId: string
+      newFact: FactInsert
+      reveal: FactRevealInsert
+    }
+
+interface PlannedCorrection {
+  reason: string
+  matchKey: string
+  overridePayload: FactOverridePayload | null
+  overrideTargetFactId: string | null
+  summary: string
+  changeSetTargetId: string
+  items: ImpactItemDraft[]
+  auditEntityId: string
+  mutation: PlannedFactMutation
+}
+
+/**
+ * Shared read-only planning/validation for preview and apply. Performs every
+ * validation in the same order as apply, computes the ledger mutation, change
+ * set summary/items, and audit identity without writing any row. Callers
+ * decide whether to persist the returned plan.
+ */
+function planCorrection(
+  executor: ImpactDbExecutor,
+  input: FactCorrectionRequest,
+  now: string,
+  mode: 'apply' | 'preview'
+): PlannedCorrection {
+  const chapter = executor
+    .select({
+      id: chapters.id,
+      status: chapters.status,
+      order: chapters.order,
+      title: chapters.title,
+      canonRevisionId: chapters.canonRevisionId
+    })
+    .from(chapters)
+    .where(eq(chapters.id, input.chapterId))
+    .get()
+  if (chapter === undefined) {
+    throw new AppError('NOT_FOUND', '章节不存在')
+  }
+  if (chapter.status !== 'canon' || chapter.canonRevisionId === null) {
+    throw new AppError('INVALID_INPUT', '只有已定稿章节可以纠正事实')
+  }
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+  if (reason.length === 0) {
+    throw new AppError('INVALID_INPUT', '修正理由不能为空')
+  }
+  const canonRevisionId = chapter.canonRevisionId
+
+  // Pre-change snapshot: active facts, pre-rebuild dependencies, chapters,
+  // and entity names used for labels and downstream impact analysis.
+  const snapshot = loadImpactSnapshot(executor)
+  const entityNames = snapshot.entityNames
+  const existingFactIds = new Set(snapshot.facts.map((fact) => fact.id))
+  const allocateFactId = (): string => {
+    if (mode === 'apply') {
+      return newId()
+    }
+    let candidate = `preview-fact:${newId()}`
+    while (existingFactIds.has(candidate)) {
+      candidate = `preview-fact:${newId()}`
+    }
+    return candidate
+  }
+
+  let matchKey = ''
+  let overridePayload: FactOverridePayload | null = null
+  let overrideTargetFactId: string | null = null
+  let summary = ''
+  let changeSetTargetId = ''
+  let oldSnapshot: FactSnapshot | null = null
+  let newSnapshot: FactSnapshot | null = null
+  let mutation: PlannedFactMutation
+
+  if (input.action === 'suppress' || input.action === 'replace') {
+    const factId = input.factId
+    if (typeof factId !== 'string' || factId.length === 0) {
+      throw new AppError('NOT_FOUND', '事实不存在')
+    }
+    const factRow = executor
+      .select()
+      .from(facts)
+      .where(
+        and(
+          eq(facts.id, factId),
+          eq(facts.status, 'active'),
+          eq(facts.assertedInChapterId, input.chapterId)
+        )
+      )
+      .get()
+    if (factRow === undefined) {
+      throw new AppError('NOT_FOUND', '事实不存在')
+    }
+    const oldValue = decodeFactValue(factRow.valueJson)
+    oldSnapshot = toFactSnapshot(factRow.id, {
+      subjectId: factRow.subjectId,
+      predicate: factRow.predicate,
+      objectId: factRow.objectId,
+      value: oldValue,
+      validFromTick: factRow.validFromTick,
+      validToTick: factRow.validToTick,
+      timePrecision: factRow.timePrecision,
+      truthStatus: factRow.truthStatus,
+      narrativeMode: factRow.narrativeMode,
+      assertedInChapterId: factRow.assertedInChapterId,
+      sourceQuote: factRow.sourceQuote,
+      sourceRevisionId: factRow.sourceRevisionId
+    })
+    matchKey = factSemanticKey(oldSnapshot)
+    overrideTargetFactId = factRow.id
+    changeSetTargetId = factRow.id
+    const oldLabel = factLabel(oldSnapshot, entityNames)
+
+    if (input.action === 'suppress') {
+      mutation = { kind: 'suppress', factId: factRow.id }
+      overridePayload = null
+      summary = `事实修正：抑制事实「${oldLabel}」`
+    } else {
+      const patch = input.patch
+      if (patch !== undefined && (typeof patch !== 'object' || patch === null)) {
+        throw new AppError('INVALID_INPUT', '请提供要替换的内容')
+      }
+      const patchObject: FactOverridePayload = patch ?? {}
+      const providedKeys = Object.keys(patchObject).filter(
+        (key) => (patchObject as Record<string, unknown>)[key] !== undefined
+      )
+      if (providedKeys.some((key) => !ALLOWED_REPLACE_KEYS.has(key))) {
+        throw new AppError(
+          'INVALID_INPUT',
+          '替换只能修改对象、值、真值或叙事模式'
+        )
+      }
+      if (providedKeys.length === 0) {
+        throw new AppError('INVALID_INPUT', '请提供要替换的内容')
+      }
+      if (patchObject.objectId !== undefined && patchObject.objectId !== null) {
+        requireEntity(entityNames, patchObject.objectId)
+      }
+
+      const storedPatch: FactOverridePayload = {}
+      if (patchObject.objectId !== undefined) {
+        storedPatch.objectId = patchObject.objectId
+      }
+      if (patchObject.value !== undefined) {
+        storedPatch.value = patchObject.value
+      }
+      if (patchObject.truthStatus !== undefined) {
+        storedPatch.truthStatus = patchObject.truthStatus
+      }
+      if (patchObject.narrativeMode !== undefined) {
+        storedPatch.narrativeMode = patchObject.narrativeMode
+      }
+      overridePayload = storedPatch
+
+      const newObjectId =
+        patchObject.objectId !== undefined
+          ? patchObject.objectId
+          : factRow.objectId
+      const newValue =
+        patchObject.value !== undefined ? patchObject.value : oldValue
+      const newTruthStatus =
+        patchObject.truthStatus !== undefined
+          ? patchObject.truthStatus
+          : factRow.truthStatus
+      const newNarrativeMode =
+        patchObject.narrativeMode !== undefined
+          ? patchObject.narrativeMode
+          : factRow.narrativeMode
+
+      const newFactId = allocateFactId()
+      // Insert the replacement before linking `superseded_by_id` so the
+      // self-referencing foreign key is always satisfied.
+      const newFact: FactInsert = {
+        id: newFactId,
+        subjectId: factRow.subjectId,
+        predicate: factRow.predicate,
+        objectId: newObjectId,
+        valueJson: newValue === null ? null : JSON.stringify(newValue),
+        validFromTick: factRow.validFromTick,
+        validToTick: factRow.validToTick,
+        timePrecision: factRow.timePrecision,
+        revealedInChapterId: factRow.revealedInChapterId,
+        revealedInOrder: factRow.revealedInOrder,
+        assertedInChapterId: factRow.assertedInChapterId,
+        sourceRevisionId: factRow.sourceRevisionId,
+        sourceQuote: factRow.sourceQuote,
+        narrativeMode: newNarrativeMode,
+        truthStatus: newTruthStatus,
+        confidence: factRow.confidence,
+        status: 'active',
+        supersededById: null,
+        createdAt: now,
+        updatedAt: now
+      }
+      const reveal: FactRevealInsert = {
+        id: newId(),
+        factId: newFactId,
+        chapterId: input.chapterId,
+        order: chapter.order,
+        truthStatus: newTruthStatus,
+        narrativeMode: newNarrativeMode,
+        note: '作者修正',
+        sourceRevisionId: canonRevisionId,
+        createdAt: now
+      }
+      mutation = {
+        kind: 'replace',
+        oldFactId: factRow.id,
+        newFactId,
+        newFact,
+        reveal
+      }
+
+      newSnapshot = toFactSnapshot(newFactId, {
+        subjectId: factRow.subjectId,
+        predicate: factRow.predicate,
+        objectId: newObjectId,
+        value: newValue,
+        validFromTick: factRow.validFromTick,
+        validToTick: factRow.validToTick,
+        timePrecision: factRow.timePrecision,
+        truthStatus: newTruthStatus,
+        narrativeMode: newNarrativeMode,
+        assertedInChapterId: input.chapterId,
+        sourceQuote: factRow.sourceQuote,
+        sourceRevisionId: factRow.sourceRevisionId
+      })
+      summary = `事实修正：替换事实「${oldLabel}」`
+    }
+  } else if (input.action === 'assert') {
+    const assertion = input.assertion
+    if (
+      assertion === undefined ||
+      assertion.subjectId === undefined ||
+      assertion.subjectId.length === 0 ||
+      assertion.predicate === undefined
+    ) {
+      throw new AppError('INVALID_INPUT', '补充事实需要提供主体和谓词')
+    }
+    requireEntity(entityNames, assertion.subjectId)
+    if (assertion.objectId !== undefined && assertion.objectId !== null) {
+      requireEntity(entityNames, assertion.objectId)
+    }
+
+    const subjectId = assertion.subjectId
+    const predicate = assertion.predicate
+    const objectId = assertion.objectId ?? null
+    const value = assertion.value ?? null
+    const validFromTick = assertion.validFromTick ?? null
+    const validToTick = assertion.validToTick ?? null
+    const timePrecision = assertion.timePrecision ?? 'unknown'
+    const truthStatus = assertion.truthStatus ?? 'true'
+    const narrativeMode = assertion.narrativeMode ?? 'reality'
+    const normalized: FactOverridePayload = {
+      subjectId,
+      predicate,
+      objectId,
+      value,
+      validFromTick,
+      validToTick,
+      timePrecision,
+      truthStatus,
+      narrativeMode
+    }
+    matchKey = factSemanticKey({ subjectId, predicate, objectId, value })
+    overridePayload = normalized
+    overrideTargetFactId = null
+
+    const newFactId = allocateFactId()
+    const sourceQuote = overrideQuote(reason)
+    const newFact: FactInsert = {
+      id: newFactId,
+      subjectId,
+      predicate,
+      objectId,
+      valueJson: value === null ? null : JSON.stringify(value),
+      validFromTick,
+      validToTick,
+      timePrecision,
+      revealedInChapterId: input.chapterId,
+      revealedInOrder: chapter.order,
+      assertedInChapterId: input.chapterId,
+      sourceRevisionId: canonRevisionId,
+      sourceQuote,
+      narrativeMode,
+      truthStatus,
+      confidence: 1,
+      status: 'active',
+      supersededById: null,
+      createdAt: now,
+      updatedAt: now
+    }
+    const reveal: FactRevealInsert = {
+      id: newId(),
+      factId: newFactId,
+      chapterId: input.chapterId,
+      order: chapter.order,
+      truthStatus,
+      narrativeMode,
+      note: '作者修正',
+      sourceRevisionId: canonRevisionId,
+      createdAt: now
+    }
+    mutation = { kind: 'assert', newFactId, newFact, reveal }
+
+    newSnapshot = toFactSnapshot(newFactId, {
+      subjectId,
+      predicate,
+      objectId,
+      value,
+      validFromTick,
+      validToTick,
+      timePrecision,
+      truthStatus,
+      narrativeMode,
+      assertedInChapterId: input.chapterId,
+      sourceQuote,
+      sourceRevisionId: canonRevisionId
+    })
+    changeSetTargetId = newFactId
+    summary = `事实修正：补充事实「${factLabel(newSnapshot, entityNames)}」`
+  } else {
+    throw new AppError('INVALID_INPUT', '不支持的修正动作')
+  }
+
+  const oldFacts = oldSnapshot === null ? [] : [oldSnapshot]
+  const newFacts = newSnapshot === null ? [] : [newSnapshot]
+  const factsById = new Map(snapshot.facts.map((fact) => [fact.id, fact]))
+  for (const fact of newFacts) {
+    factsById.set(fact.id, fact)
+  }
+  const impact = analyzeChapterImpact({
+    chapterId: input.chapterId,
+    chapterOrder: chapter.order,
+    oldFacts,
+    newFacts,
+    dependencies: snapshot.dependencies,
+    factsById,
+    chaptersById: snapshot.chaptersById,
+    entityNames: snapshot.entityNames,
+    lostForeshadowPayoffs: []
+  })
+  const items =
+    oldSnapshot === null
+      ? impact.items
+      : prependOwnMismatchItem(
+          buildOwnMismatchItem(chapter, oldSnapshot, entityNames),
+          impact.items
+        )
+
+  const auditEntityId = oldSnapshot?.id ?? newSnapshot?.id ?? changeSetTargetId
+  return {
+    reason,
+    matchKey,
+    overridePayload,
+    overrideTargetFactId,
+    summary,
+    changeSetTargetId,
+    items,
+    auditEntityId,
+    mutation
+  }
+}
+
+function mapPreviewItems(items: readonly ImpactItemDraft[]): ImpactPreviewItem[] {
+  return items.map((item) => ({
+    targetChapterId: item.targetChapterId,
+    targetChapterTitle: item.targetChapterTitle,
+    targetChapterOrder: item.targetChapterOrder,
+    severity: item.severity,
+    reason: item.reason,
+    suggestedFix: item.suggestedFix,
+    evidence: item.evidence.map((evidence) => ({
+      evidenceType: evidence.evidenceType,
+      evidenceId: evidence.evidenceId,
+      quote: evidence.quote
+    }))
+  }))
+}
+
+/**
+ * Applies one validated fact correction using the caller's transaction. All
+ * writes (ledger mutation, override, change set/impacts/evidence, dependency
+ * rebuild, ledger version bump, audit record) go through `tx`; callers own the
+ * transaction boundary so multiple corrections can commit atomically.
+ */
+export function applyCorrectionInTx(
+  tx: FactOverrideTx,
+  input: FactCorrectionRequest,
+  now: string
+): CorrectionApplyResult {
+  const planned = planCorrection(tx, input, now, 'apply')
+
+  if (planned.mutation.kind === 'suppress') {
+    tx.update(facts)
+      .set({ status: 'retconned', supersededById: null, updatedAt: now })
+      .where(eq(facts.id, planned.mutation.factId))
+      .run()
+  } else if (planned.mutation.kind === 'replace') {
+    const { newFact, reveal, oldFactId, newFactId } = planned.mutation
+    tx.insert(facts).values(newFact).run()
+    tx.insert(factReveals).values(reveal).run()
+    tx.update(facts)
+      .set({ status: 'superseded', supersededById: newFactId, updatedAt: now })
+      .where(eq(facts.id, oldFactId))
+      .run()
+  } else {
+    const { newFact, reveal } = planned.mutation
+    tx.insert(facts).values(newFact).run()
+    tx.insert(factReveals).values(reveal).run()
+  }
+
+  const overrideId = newId()
+  tx.insert(factOverrides)
+    .values({
+      id: overrideId,
+      chapterId: input.chapterId,
+      revisionId: null,
+      targetFactId: planned.overrideTargetFactId,
+      matchKey: planned.matchKey,
+      action: input.action,
+      payloadJson: planned.overridePayload,
+      scope: 'chapter',
+      reason: planned.reason,
+      status: 'active',
+      createdBy: 'user',
+      createdAt: now,
+      updatedAt: now
+    })
+    .run()
+
+  const { changeSetId } = insertChangeSetInTx(
+    tx,
+    {
+      scope: 'fact',
+      targetId: planned.changeSetTargetId,
+      baseRevisionId: null,
+      newRevisionId: null,
+      summary: planned.summary,
+      items: planned.items
+    },
+    now
+  )
+
+  rebuildRuleDependenciesInTx(tx, now)
+
+  const projectRow = tx
+    .select({ ledgerVersion: project.ledgerVersion })
+    .from(project)
+    .limit(1)
+    .get()
+  if (projectRow === undefined) {
+    throw new AppError('INTERNAL', '项目不存在')
+  }
+  const ledgerVersion = projectRow.ledgerVersion + 1
+  tx.update(project).set({ ledgerVersion }).run()
+
+  tx.insert(auditLog)
+    .values({
+      id: newId(),
+      entityType: 'fact',
+      entityId: planned.auditEntityId,
+      action: 'update',
+      beforeJson: null,
+      afterJson: JSON.stringify({
+        overrideId,
+        action: input.action,
+        matchKey: planned.matchKey
+      }),
+      actor: 'user',
+      model: null,
+      promptVersionId: null,
+      reason: planned.reason,
+      createdAt: now
+    })
+    .run()
+
+  return { overrideId, changeSetId }
+}
+
+/**
+ * Reverses one applied fact correction atomically using the caller's
+ * transaction: restores the ledger facts, revokes the override, dismisses the
+ * change set and its still-pending impacts, rebuilds rule dependencies, bumps
+ * `project.ledger_version`, and records a `rollback` audit row. Rejects when
+ * the ledger drifted or any impact item of the change set was already handled.
+ */
+export function undoCorrectionInTx(
+  tx: FactOverrideTx,
+  input: FactCorrectionUndoInput,
+  now: string
+): void {
+  const overrideRow = tx
+    .select({
+      id: factOverrides.id,
+      chapterId: factOverrides.chapterId,
+      action: factOverrides.action,
+      status: factOverrides.status
+    })
+    .from(factOverrides)
+    .where(eq(factOverrides.id, input.overrideId))
+    .get()
+  if (
+    overrideRow === undefined ||
+    overrideRow.status !== 'active' ||
+    overrideRow.chapterId !== input.chapterId ||
+    overrideRow.action !== input.action
+  ) {
+    throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+  }
+
+  const changeSet = tx
+    .select({
+      id: changeSets.id,
+      targetId: changeSets.targetId
+    })
+    .from(changeSets)
+    .where(eq(changeSets.id, input.changeSetId))
+    .get()
+  if (changeSet === undefined) {
+    throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+  }
+
+  const itemRows = tx
+    .select({ id: impactItems.id, status: impactItems.status })
+    .from(impactItems)
+    .where(eq(impactItems.changeSetId, input.changeSetId))
+    .all()
+  if (itemRows.some((item) => item.status !== 'pending')) {
+    throw new AppError('INVALID_INPUT', UNDO_IMPACTS_RESOLVED_MESSAGE)
+  }
+
+  let auditEntityId: string
+  if (input.action === 'suppress') {
+    const factId = input.targetFactId
+    if (factId === null) {
+      throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+    }
+    const factRow = tx
+      .select({ id: facts.id, status: facts.status })
+      .from(facts)
+      .where(eq(facts.id, factId))
+      .get()
+    if (factRow === undefined || factRow.status !== 'retconned') {
+      throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+    }
+    tx.update(facts)
+      .set({ status: 'active', updatedAt: now })
+      .where(eq(facts.id, factId))
+      .run()
+    auditEntityId = factId
+  } else if (input.action === 'assert') {
+    const newFactId = changeSet.targetId
+    const factRow = tx
+      .select({
+        id: facts.id,
+        status: facts.status,
+        assertedInChapterId: facts.assertedInChapterId
+      })
+      .from(facts)
+      .where(eq(facts.id, newFactId))
+      .get()
+    if (
+      factRow === undefined ||
+      factRow.status !== 'active' ||
+      factRow.assertedInChapterId !== input.chapterId
+    ) {
+      throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+    }
+    tx.update(facts)
+      .set({ status: 'retconned', updatedAt: now })
+      .where(eq(facts.id, newFactId))
+      .run()
+    auditEntityId = newFactId
+  } else if (input.action === 'replace') {
+    const oldFactId = input.targetFactId
+    if (oldFactId === null) {
+      throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+    }
+    const oldFactRow = tx
+      .select({
+        id: facts.id,
+        status: facts.status,
+        supersededById: facts.supersededById
+      })
+      .from(facts)
+      .where(eq(facts.id, oldFactId))
+      .get()
+    if (
+      oldFactRow === undefined ||
+      oldFactRow.status !== 'superseded' ||
+      oldFactRow.supersededById === null
+    ) {
+      throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+    }
+    const replacementId = oldFactRow.supersededById
+    const replacementRow = tx
+      .select({ id: facts.id, status: facts.status })
+      .from(facts)
+      .where(eq(facts.id, replacementId))
+      .get()
+    if (replacementRow === undefined || replacementRow.status !== 'active') {
+      throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+    }
+    tx.update(facts)
+      .set({ status: 'retconned', supersededById: null, updatedAt: now })
+      .where(eq(facts.id, replacementId))
+      .run()
+    tx.update(facts)
+      .set({ status: 'active', supersededById: null, updatedAt: now })
+      .where(eq(facts.id, oldFactId))
+      .run()
+    auditEntityId = oldFactId
+  } else {
+    throw new AppError('INVALID_INPUT', UNDO_LEDGER_CHANGED_MESSAGE)
+  }
+
+  tx.update(factOverrides)
+    .set({ status: 'revoked', updatedAt: now })
+    .where(eq(factOverrides.id, input.overrideId))
+    .run()
+
+  tx.update(changeSets)
+    .set({ status: 'dismissed' })
+    .where(eq(changeSets.id, input.changeSetId))
+    .run()
+
+  tx.update(impactItems)
+    .set({
+      status: 'dismissed',
+      resolutionReason: UNDO_RESOLUTION_REASON,
+      resolvedAt: now,
+      updatedAt: now
+    })
+    .where(
+      and(
+        eq(impactItems.changeSetId, input.changeSetId),
+        eq(impactItems.status, 'pending')
+      )
+    )
+    .run()
+
+  rebuildRuleDependenciesInTx(tx, now)
+
+  const projectRow = tx
+    .select({ ledgerVersion: project.ledgerVersion })
+    .from(project)
+    .limit(1)
+    .get()
+  if (projectRow === undefined) {
+    throw new AppError('INTERNAL', '项目不存在')
+  }
+  tx.update(project)
+    .set({ ledgerVersion: projectRow.ledgerVersion + 1 })
+    .run()
+
+  tx.insert(auditLog)
+    .values({
+      id: newId(),
+      entityType: 'fact',
+      entityId: auditEntityId,
+      action: 'rollback',
+      beforeJson: null,
+      afterJson: JSON.stringify({
+        overrideId: input.overrideId,
+        changeSetId: input.changeSetId,
+        action: input.action
+      }),
+      actor: 'user',
+      model: null,
+      promptVersionId: null,
+      reason: UNDO_RESOLUTION_REASON,
+      createdAt: now
+    })
+    .run()
+}
+
 /**
  * Persistent fact overrides and immediate Canon fact corrections
  * (docs/02-data-model.md §4.7). Immediate corrections run in one transaction
@@ -416,6 +1145,31 @@ export class FactOverrideRepository {
     }
   }
 
+
+  /**
+   * Pure preview of one immediate fact correction: validates with the same
+   * rules/errors as apply and returns the change-set summary and mapped impact
+   * items without writing any row, dependency, ledger version, or audit entry.
+   */
+  previewCorrection(input: FactCorrectionRequest): FactCorrectionPreview {
+    const planned = planCorrection(this.db, input, nowIso(), 'preview')
+    return {
+      summary: planned.summary,
+      items: mapPreviewItems(planned.items)
+    }
+  }
+
+  /**
+   * Applies corrections in input order inside one transaction. Any failure
+   * rolls back every earlier correction; one timestamp is shared by the batch.
+   */
+  applyCorrections(inputs: FactCorrectionRequest[]): CorrectionApplyResult[] {
+    const now = nowIso()
+    return this.db.transaction((tx) =>
+      inputs.map((input) => applyCorrectionInTx(tx, input, now))
+    )
+  }
+
   /**
    * Applies one immediate fact correction on a canon chapter inside a single
    * transaction. Any validation or write failure rolls back the override row,
@@ -423,405 +1177,6 @@ export class FactOverrideRepository {
    * dependency rebuild, ledger version bump, and audit record together.
    */
   applyCorrection(input: FactCorrectionRequest): void {
-    const now = nowIso()
-
-    this.db.transaction((tx) => {
-      const chapter = tx
-        .select({
-          id: chapters.id,
-          status: chapters.status,
-          order: chapters.order,
-          title: chapters.title,
-          canonRevisionId: chapters.canonRevisionId
-        })
-        .from(chapters)
-        .where(eq(chapters.id, input.chapterId))
-        .get()
-      if (chapter === undefined) {
-        throw new AppError('NOT_FOUND', '章节不存在')
-      }
-      if (chapter.status !== 'canon' || chapter.canonRevisionId === null) {
-        throw new AppError('INVALID_INPUT', '只有已定稿章节可以纠正事实')
-      }
-      const reason =
-        typeof input.reason === 'string' ? input.reason.trim() : ''
-      if (reason.length === 0) {
-        throw new AppError('INVALID_INPUT', '修正理由不能为空')
-      }
-      const canonRevisionId = chapter.canonRevisionId
-
-      // Pre-change snapshot: active facts, pre-rebuild dependencies, chapters,
-      // and entity names used for labels and downstream impact analysis.
-      const snapshot = loadImpactSnapshot(tx)
-      const entityNames = snapshot.entityNames
-
-      let matchKey = ''
-      let overridePayload: FactOverridePayload | null = null
-      let overrideTargetFactId: string | null = null
-      let summary = ''
-      let changeSetTargetId = ''
-      let oldSnapshot: FactSnapshot | null = null
-      let newSnapshot: FactSnapshot | null = null
-
-      if (input.action === 'suppress' || input.action === 'replace') {
-        const factId = input.factId
-        if (typeof factId !== 'string' || factId.length === 0) {
-          throw new AppError('NOT_FOUND', '事实不存在')
-        }
-        const factRow = tx
-          .select()
-          .from(facts)
-          .where(
-            and(
-              eq(facts.id, factId),
-              eq(facts.status, 'active'),
-              eq(facts.assertedInChapterId, input.chapterId)
-            )
-          )
-          .get()
-        if (factRow === undefined) {
-          throw new AppError('NOT_FOUND', '事实不存在')
-        }
-        const oldValue = decodeFactValue(factRow.valueJson)
-        oldSnapshot = toFactSnapshot(factRow.id, {
-          subjectId: factRow.subjectId,
-          predicate: factRow.predicate,
-          objectId: factRow.objectId,
-          value: oldValue,
-          validFromTick: factRow.validFromTick,
-          validToTick: factRow.validToTick,
-          timePrecision: factRow.timePrecision,
-          truthStatus: factRow.truthStatus,
-          narrativeMode: factRow.narrativeMode,
-          assertedInChapterId: factRow.assertedInChapterId,
-          sourceQuote: factRow.sourceQuote,
-          sourceRevisionId: factRow.sourceRevisionId
-        })
-        matchKey = factSemanticKey(oldSnapshot)
-        overrideTargetFactId = factRow.id
-        changeSetTargetId = factRow.id
-        const oldLabel = factLabel(oldSnapshot, entityNames)
-
-        if (input.action === 'suppress') {
-          tx.update(facts)
-            .set({ status: 'retconned', supersededById: null, updatedAt: now })
-            .where(eq(facts.id, factRow.id))
-            .run()
-          overridePayload = null
-          summary = `事实修正：抑制事实「${oldLabel}」`
-        } else {
-          const patch = input.patch
-          if (
-            patch !== undefined &&
-            (typeof patch !== 'object' || patch === null)
-          ) {
-            throw new AppError('INVALID_INPUT', '请提供要替换的内容')
-          }
-          const patchObject: FactOverridePayload = patch ?? {}
-          const providedKeys = Object.keys(patchObject).filter(
-            (key) =>
-              (patchObject as Record<string, unknown>)[key] !== undefined
-          )
-          if (providedKeys.some((key) => !ALLOWED_REPLACE_KEYS.has(key))) {
-            throw new AppError(
-              'INVALID_INPUT',
-              '替换只能修改对象、值、真值或叙事模式'
-            )
-          }
-          if (providedKeys.length === 0) {
-            throw new AppError('INVALID_INPUT', '请提供要替换的内容')
-          }
-          if (
-            patchObject.objectId !== undefined &&
-            patchObject.objectId !== null
-          ) {
-            requireEntity(entityNames, patchObject.objectId)
-          }
-
-          const storedPatch: FactOverridePayload = {}
-          if (patchObject.objectId !== undefined) {
-            storedPatch.objectId = patchObject.objectId
-          }
-          if (patchObject.value !== undefined) {
-            storedPatch.value = patchObject.value
-          }
-          if (patchObject.truthStatus !== undefined) {
-            storedPatch.truthStatus = patchObject.truthStatus
-          }
-          if (patchObject.narrativeMode !== undefined) {
-            storedPatch.narrativeMode = patchObject.narrativeMode
-          }
-          overridePayload = storedPatch
-
-          const newObjectId =
-            patchObject.objectId !== undefined
-              ? patchObject.objectId
-              : factRow.objectId
-          const newValue =
-            patchObject.value !== undefined ? patchObject.value : oldValue
-          const newTruthStatus =
-            patchObject.truthStatus !== undefined
-              ? patchObject.truthStatus
-              : factRow.truthStatus
-          const newNarrativeMode =
-            patchObject.narrativeMode !== undefined
-              ? patchObject.narrativeMode
-              : factRow.narrativeMode
-
-          const newFactId = newId()
-          // Insert the replacement before linking `superseded_by_id` so the
-          // self-referencing foreign key is always satisfied.
-          tx.insert(facts)
-            .values({
-              id: newFactId,
-              subjectId: factRow.subjectId,
-              predicate: factRow.predicate,
-              objectId: newObjectId,
-              valueJson: newValue === null ? null : JSON.stringify(newValue),
-              validFromTick: factRow.validFromTick,
-              validToTick: factRow.validToTick,
-              timePrecision: factRow.timePrecision,
-              revealedInChapterId: factRow.revealedInChapterId,
-              revealedInOrder: factRow.revealedInOrder,
-              assertedInChapterId: factRow.assertedInChapterId,
-              sourceRevisionId: factRow.sourceRevisionId,
-              sourceQuote: factRow.sourceQuote,
-              narrativeMode: newNarrativeMode,
-              truthStatus: newTruthStatus,
-              confidence: factRow.confidence,
-              status: 'active',
-              supersededById: null,
-              createdAt: now,
-              updatedAt: now
-            })
-            .run()
-          tx.insert(factReveals)
-            .values({
-              id: newId(),
-              factId: newFactId,
-              chapterId: input.chapterId,
-              order: chapter.order,
-              truthStatus: newTruthStatus,
-              narrativeMode: newNarrativeMode,
-              note: '作者修正',
-              sourceRevisionId: canonRevisionId,
-              createdAt: now
-            })
-            .run()
-          tx.update(facts)
-            .set({
-              status: 'superseded',
-              supersededById: newFactId,
-              updatedAt: now
-            })
-            .where(eq(facts.id, factRow.id))
-            .run()
-
-          newSnapshot = toFactSnapshot(newFactId, {
-            subjectId: factRow.subjectId,
-            predicate: factRow.predicate,
-            objectId: newObjectId,
-            value: newValue,
-            validFromTick: factRow.validFromTick,
-            validToTick: factRow.validToTick,
-            timePrecision: factRow.timePrecision,
-            truthStatus: newTruthStatus,
-            narrativeMode: newNarrativeMode,
-            assertedInChapterId: input.chapterId,
-            sourceQuote: factRow.sourceQuote,
-            sourceRevisionId: factRow.sourceRevisionId
-          })
-          summary = `事实修正：替换事实「${oldLabel}」`
-        }
-      } else if (input.action === 'assert') {
-        const assertion = input.assertion
-        if (
-          assertion === undefined ||
-          assertion.subjectId === undefined ||
-          assertion.subjectId.length === 0 ||
-          assertion.predicate === undefined
-        ) {
-          throw new AppError('INVALID_INPUT', '补充事实需要提供主体和谓词')
-        }
-        requireEntity(entityNames, assertion.subjectId)
-        if (assertion.objectId !== undefined && assertion.objectId !== null) {
-          requireEntity(entityNames, assertion.objectId)
-        }
-
-        const subjectId = assertion.subjectId
-        const predicate = assertion.predicate
-        const objectId = assertion.objectId ?? null
-        const value = assertion.value ?? null
-        const validFromTick = assertion.validFromTick ?? null
-        const validToTick = assertion.validToTick ?? null
-        const timePrecision = assertion.timePrecision ?? 'unknown'
-        const truthStatus = assertion.truthStatus ?? 'true'
-        const narrativeMode = assertion.narrativeMode ?? 'reality'
-        const normalized: FactOverridePayload = {
-          subjectId,
-          predicate,
-          objectId,
-          value,
-          validFromTick,
-          validToTick,
-          timePrecision,
-          truthStatus,
-          narrativeMode
-        }
-        matchKey = factSemanticKey({ subjectId, predicate, objectId, value })
-        overridePayload = normalized
-        overrideTargetFactId = null
-
-        const newFactId = newId()
-        const sourceQuote = overrideQuote(reason)
-        tx.insert(facts)
-          .values({
-            id: newFactId,
-            subjectId,
-            predicate,
-            objectId,
-            valueJson: value === null ? null : JSON.stringify(value),
-            validFromTick,
-            validToTick,
-            timePrecision,
-            revealedInChapterId: input.chapterId,
-            revealedInOrder: chapter.order,
-            assertedInChapterId: input.chapterId,
-            sourceRevisionId: canonRevisionId,
-            sourceQuote,
-            narrativeMode,
-            truthStatus,
-            confidence: 1,
-            status: 'active',
-            supersededById: null,
-            createdAt: now,
-            updatedAt: now
-          })
-          .run()
-        tx.insert(factReveals)
-          .values({
-            id: newId(),
-            factId: newFactId,
-            chapterId: input.chapterId,
-            order: chapter.order,
-            truthStatus,
-            narrativeMode,
-            note: '作者修正',
-            sourceRevisionId: canonRevisionId,
-            createdAt: now
-          })
-          .run()
-
-        newSnapshot = toFactSnapshot(newFactId, {
-          subjectId,
-          predicate,
-          objectId,
-          value,
-          validFromTick,
-          validToTick,
-          timePrecision,
-          truthStatus,
-          narrativeMode,
-          assertedInChapterId: input.chapterId,
-          sourceQuote,
-          sourceRevisionId: canonRevisionId
-        })
-        changeSetTargetId = newFactId
-        summary = `事实修正：补充事实「${factLabel(newSnapshot, entityNames)}」`
-      } else {
-        throw new AppError('INVALID_INPUT', '不支持的修正动作')
-      }
-
-      const overrideId = newId()
-      tx.insert(factOverrides)
-        .values({
-          id: overrideId,
-          chapterId: input.chapterId,
-          revisionId: null,
-          targetFactId: overrideTargetFactId,
-          matchKey,
-          action: input.action,
-          payloadJson: overridePayload,
-          scope: 'chapter',
-          reason,
-          status: 'active',
-          createdBy: 'user',
-          createdAt: now,
-          updatedAt: now
-        })
-        .run()
-
-      const oldFacts = oldSnapshot === null ? [] : [oldSnapshot]
-      const newFacts = newSnapshot === null ? [] : [newSnapshot]
-      const factsById = new Map(snapshot.facts.map((fact) => [fact.id, fact]))
-      for (const fact of newFacts) {
-        factsById.set(fact.id, fact)
-      }
-      const impact = analyzeChapterImpact({
-        chapterId: input.chapterId,
-        chapterOrder: chapter.order,
-        oldFacts,
-        newFacts,
-        dependencies: snapshot.dependencies,
-        factsById,
-        chaptersById: snapshot.chaptersById,
-        entityNames: snapshot.entityNames,
-        lostForeshadowPayoffs: []
-      })
-      const items =
-        oldSnapshot === null
-          ? impact.items
-          : prependOwnMismatchItem(
-              buildOwnMismatchItem(chapter, oldSnapshot, entityNames),
-              impact.items
-            )
-
-      insertChangeSetInTx(
-        tx,
-        {
-          scope: 'fact',
-          targetId: changeSetTargetId,
-          baseRevisionId: null,
-          newRevisionId: null,
-          summary,
-          items
-        },
-        now
-      )
-
-      rebuildRuleDependenciesInTx(tx, now)
-
-      const projectRow = tx
-        .select({ ledgerVersion: project.ledgerVersion })
-        .from(project)
-        .limit(1)
-        .get()
-      if (projectRow === undefined) {
-        throw new AppError('INTERNAL', '项目不存在')
-      }
-      const ledgerVersion = projectRow.ledgerVersion + 1
-      tx.update(project).set({ ledgerVersion }).run()
-
-      const auditEntityId = oldSnapshot?.id ?? newSnapshot?.id ?? changeSetTargetId
-      tx.insert(auditLog)
-        .values({
-          id: newId(),
-          entityType: 'fact',
-          entityId: auditEntityId,
-          action: 'update',
-          beforeJson: null,
-          afterJson: JSON.stringify({
-            overrideId,
-            action: input.action,
-            matchKey
-          }),
-          actor: 'user',
-          model: null,
-          promptVersionId: null,
-          reason,
-          createdAt: now
-        })
-        .run()
-    })
+    this.applyCorrections([input])
   }
 }
