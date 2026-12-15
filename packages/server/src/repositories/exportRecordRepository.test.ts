@@ -112,6 +112,46 @@ describe('ExportRecordRepository', () => {
     expect(ExportRecordViewSchema.parse(failed)).toEqual(failed)
   })
 
+  it('starts a running export row and finishes it as done or error', () => {
+    const fixture = createFixture()
+
+    const started = fixture.repo.start({
+      projectId: 'project-1',
+      format: 'markdown',
+      path: '/exports/started'
+    })
+    expect(started).toMatchObject({
+      projectId: 'project-1',
+      format: 'markdown',
+      path: '/exports/started',
+      status: 'running',
+      error: null
+    })
+    expect(started.id).not.toBe('')
+    expect(Number.isNaN(Date.parse(started.createdAt))).toBe(false)
+    expect(ExportRecordViewSchema.parse(started)).toEqual(started)
+    expect(fixture.repo.list('project-1')).toEqual([started])
+
+    const failed = fixture.repo.start({
+      projectId: 'project-1',
+      format: 'json',
+      path: '/exports/failed'
+    })
+    fixture.repo.finish(started.id, { status: 'done', error: null })
+    fixture.repo.finish(failed.id, { status: 'error', error: '磁盘已满' })
+    expect(() =>
+      fixture.repo.finish('missing', { status: 'error', error: '无此记录' })
+    ).not.toThrow()
+
+    const byId = new Map(fixture.repo.list('project-1').map((row) => [row.id, row]))
+    expect(byId.get(started.id)).toEqual({ ...started, status: 'done', error: null })
+    expect(byId.get(failed.id)).toEqual({
+      ...failed,
+      status: 'error',
+      error: '磁盘已满'
+    })
+  })
+
   it('lists newest first with rowid tie-breaks and filters by project', () => {
     const fixture = createFixture()
     const first = fixture.repo.record({

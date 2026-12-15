@@ -1363,14 +1363,17 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
     章节时，内容 `本卷存在 N 个待修复章节，其中摘要与事实可能已过时，请将相关内容视为待核实。`，
     不可裁剪）、`summary:<chapterId>`（`章节摘要：第 N 章《title》`，仅 canon 章节非空摘要）、
     `characters`（`主要角色`，`type='character'` 且摘要非空，行 `名称：摘要`）、
-    `foreshadows`（`未回收伏笔`，仅 `open` 伏笔）、`state-facts`（`卷末状态切片`，从卷内
-    最大 canon 章序 `stateSlice(lastOrder, null)` 取世界事实/声称并把实体 id 解析为名称）。
-    裁剪顺序：最旧摘要（按章序）→ `characters` → `foreshadows` → `state-facts`；强制段仍超
-    预算时追加 `预算仍超出`。
+    `foreshadows`（`未回收伏笔`，仅 `open` 伏笔，来自 `stateSlice`）、`state-facts`
+    （`卷末状态切片`，从卷内最大 canon 章序 `stateSlice(lastOrder, null)` 取世界事实/声称并把
+    实体 id 解析为名称）。裁剪顺序：最旧摘要（按章序）→ `characters` → `foreshadows` →
+    `state-facts`；强制段仍超预算时追加 `预算仍超出`。
   - L3 段顺序：`book-meta`（`全书概要`，不可裁剪：作品名、前提与故事契约字段）、`stale-note`
     （`全书存在 N 个待修复章节，…`，仅当全书存在 canon 且非 `ok` 章节）、`volumes`
     （`分卷规划`，各卷标题/摘要与章节计划摘要，含未定稿章节的计划）、canon 章节摘要（全书
-    叙事顺序）、`foreshadows`（`伏笔总览`，含已回收/放弃状态）、`facts`（`事实账本概览`，
+    叙事顺序）、`foreshadows`（`伏笔总览`，使用
+    `ReviewInboxRepository.listAllForeshadows()` 的全部伏笔，含 `open`/`resolved`/`abandoned`
+    并按 `created_at ASC, rowid ASC` 排序，渲染 `状态：未回收/已回收/已放弃`、埋设章、应于章、
+    重要度与描述）、`facts`（`事实账本概览`，
     从全书最大 canon 章序 `stateSlice(lastOrder, null)` 取事实；R11：与 L2 一样用批准蓝图
     实体把主体/对象 id 解析为名称，未知实体回退原 id，null 主体为 `世界`）。裁剪顺序：最旧
     摘要 → `foreshadows` → `facts` → `volumes`；强制段仍超预算时追加 `预算仍超出`。
@@ -1390,8 +1393,9 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
   `L3_REPLACED_RESOLUTION_REASON='已被新一轮全书审阅替换'`（更新 `updated_at`），随后插入新
   问题（`status='open'`、`resolution_reason=NULL`、`anchor_quote=NULL`、`target_type` 为
   `'chapter'` 或 NULL、`target_id` 为映射出的 canon 章节 id 或 NULL、`dedup_key`），并将 run
-  置 `done`、写入累计输入/输出 token 与 `finished_at`、清空 error。空问题列表仍会替换旧
-  `open` 问题并完成 run，供 `commit` 去重过滤时使用。`failLongReviewRun` 只把仍 `running`
+  置 `done`、写入累计输入/输出 token 与 `finished_at`、清空 error。空问题列表仍会把先前的
+  `open` 问题以替换原因关闭并完成 run（没有 `commit` 路径消费 L2/L3 完成状态）。
+  `failLongReviewRun` 只把仍 `running`
   的 run 置 `error` 或 `cancelled`（取消由 `signal.aborted` 决定）、保存 error 与已消耗 token
   及 `finished_at`；持久化前检查取消，已取消的响应不会落问题。
 - **去重、映射与替换**：去重键 `l2:<volumeId>:<category>:<normalizedTitle>` 与
@@ -1433,21 +1437,34 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
   `feature='review_l3'`，记录 provider/model/输入/输出 token，`cachedTokens` 存在时一并
   记录（run 行只保存输入/输出 token）；任务进度 0.05 → 0.15 → 0.85 → 0.95 → 1。L2/L3 仅
   手动触发，无自动后台审阅。
-- **导出快照与门禁**：`ExportService.exportSnapshot({ format })` 先校验格式：仅
-  `markdown`/`json` 受支持，`docx`/`epub`/`pdf` 以 `INVALID_INPUT('只支持导出 Markdown 或
-  JSON 快照')` 拒绝且不查概览、不写记录。随后检查 `ImpactRepository.getOverview()`：只要
-  存在 `status='pending'` 且 `severity='blocker'` 的影响项即以
-  `INVALID_INPUT('存在未解决的高严重度一致性影响项，暂不能导出')` 拒绝；`high`/`medium`/
-  `low` 或已 `applied`/`dismissed`/`exception` 的 blocker 不阻断。`ExportRepository.collectSnapshot()`
-  只收集 canon 数据：项目元数据、按 order 的 volumes/planItems（beats/aliases 损坏 JSON
-  降级 `[]`）、entities/bibleEntries/anchors（原始行序）、`status='canon'` 章节及其 canon
-  revision 正文（缺 canon revision/正文以 `INTERNAL('定稿章节缺少定稿正文')` 失败）、该章
-  `active` 一级摘要、`status='active'` 事实（按 revealed_in_order/rowid）、全部伏笔（按
-  created_at/rowid）与 canon 章节 active 摘要；空值归一为：实体 summary/Bible title/锚点
-  description 用 `''`，卷/计划 summary 保持 `null`。无 canon 章节时以
-  `INVALID_INPUT('没有可导出的已定稿章节')` 拒绝。
+- **导出快照与门禁**：每次 `ExportService.exportSnapshot({ format })` 调用（接受完整
+  `ExportFormat` 枚举，包括 `docx`/`epub`/`pdf`）先计算 `exportId`/目录/`exportedAt`，并通过
+  `ExportRecordRepository.start()` 向 `library.db.exports` 插入一行 `status='running'`、
+  `error=NULL`（若插入本身失败则不创建目录并抛
+  `INTERNAL('导出失败，请稍后重试')`）。随后按顺序前置校验：
+  1. 格式：仅 `markdown`/`json` 受支持，`docx`/`epub`/`pdf` 以
+     `INVALID_INPUT('只支持导出 Markdown 或 JSON 快照')` 拒绝且不查概览。
+  2. `ImpactRepository.getOverview()`：存在 `status='pending'` 且 `severity='blocker'` 的
+     影响项即以 `INVALID_INPUT('存在未解决的高严重度一致性影响项，暂不能导出')` 拒绝；
+     `high`/`medium`/`low` 或已 `applied`/`dismissed`/`exception` 的 blocker 不阻断。
+  3. `ExportRepository.collectSnapshot()` 收集 canon 数据：项目元数据、按 order 的
+     volumes/planItems（beats/aliases 损坏 JSON 降级 `[]`）、entities/bibleEntries/anchors
+     （原始行序）、`status='canon'` 章节及其 canon revision 正文（缺 canon revision/正文以
+     `INTERNAL('定稿章节缺少定稿正文')` 失败）、该章 `active` 一级摘要、`status='active'`
+     事实（按 revealed_in_order/rowid）、全部伏笔（按 created_at/rowid）与 canon 章节
+     active 摘要；空值归一为：实体 summary/Bible title/锚点 description 用 `''`，卷/计划
+     summary 保持 `null`。
+  4. 无 canon 章节时以 `INVALID_INPUT('没有可导出的已定稿章节')` 拒绝。
+  - 前置拒绝（未支持格式、pending blocker 门禁、无 canon 章节）尽力调用
+    `finish(id, { status: 'error', error: message })` 写入 `error` 账本行、不创建目录，并
+    原样抛出同一个 typed `AppError`（保留精确 `INVALID_INPUT` 文案）。`collectSnapshot()`
+    失败（例如 canon 章节缺少/悬挂 `canon_revision_id`）或任何非前置拒绝的异常走统一失败
+    路径：尽力 `rm(dir, { recursive: true, force: true })`、尽力 `finish(id, { status:
+    'error', error })`（错误文本取原始 `Error.message`，为空时回退 `导出失败`，截断至 1000
+    字符），随后抛出 `INTERNAL('导出失败，请稍后重试')`。
   - 输出目录为 `<项目文件夹>/exports/<exportId>/`（`exportId = newId()`）；`result.path`
-    指向该目录，`result.id` 为导出账本行 id，二者独立生成。
+    指向该目录，`result.id` 为导出账本行 id（即 `start` 返回的 id），二者独立生成；
+    `result.createdAt` 为 `start` 行创建时间。
   - Markdown：每个 canon 章写 `manuscript/<三位章序>-<safeTitle>.md`（safeTitle 把
     `\ / : * ? " < > |` 与控制字符替换为 `_`，去除首尾空白与末尾 `.`/空格，空标题回退
     `chapter-<order>`，最长 60 字符），内容即 canon revision 正文原文；`manifest.json`
@@ -1461,13 +1478,16 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
     `exportedAt` 与排序后的 `files`）；JSON 文档（`bible.json`/`plan.json`/
     `foreshadows.json`/`summaries.json`/`manifest.json`）以 2 空格缩进并带尾换行，
     `facts.jsonl` 则为紧凑的单行 JSON 对象（每行一条、带尾换行，无事实时为空文件）。
-  - 成功写入后向 `library.db.exports` 写一行 `status='done'`（format/path/error=null）并
-    返回 `ExportResultView`。文件写出阶段失败时尽力删除半成品目录、尽力记录一行
-    `status='error'`（含错误文本）并抛出 `INTERNAL('导出失败，请稍后重试')`；格式不合法、
-    门禁、无 canon 章节等前置拒绝不写账本行也不创建目录。写出阶段只插入终态行
-    （`done` 或 `error`）；schema 允许的 `running` 状态当前保留未使用。
-    `ExportRecordRepository.list(projectId?)` 按 created_at 倒序 → rowid 倒序返回记录，
-    可按项目过滤。`exports.project_id` 外键为 `REFERENCES projects(id) ON DELETE CASCADE`，
+  - 成功写出文件后调用 `finish(id, { status: 'done', error: null })` 并把账本行转为
+    `done`，随后返回 `ExportResultView`。若该 `done` 更新失败，同样进入统一失败路径：删除
+    已写出的（含最终）目录、尽力写 `error` 行并抛出
+    `INTERNAL('导出失败，请稍后重试')`。账本可写时，每次调用（包括前置拒绝与失败）最终只留下
+    一行终态 `done`/`error`；若 `start` 或 `finish` 本身写库失败，则不保证残留状态（`start`
+    失败时无记录、无目录）。
+    `ExportRecordRepository.start()` 插入 `running` 行，`finish()` 按 id 更新 `status`/
+    `error`；既有 `record()` 仍直接插入给定状态行；`list(projectId?)` 按 created_at 倒序 →
+    rowid 倒序返回记录，可按项目过滤。`exports.project_id` 外键为
+    `REFERENCES projects(id) ON DELETE CASCADE`，
     仅在物理删除 `projects` 行时级联删除；当前应用删除项目为软删除（移入回收站并保留
     library 项目行），不会触发级联，导出记录仍保留。草稿章节正文/摘要与 superseded 内容
     永不进入快照（`plan.json`/`planItems` 仍包含全部已批准计划项，含未定稿章节的计划元数据）。

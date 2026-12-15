@@ -15,10 +15,12 @@ import {
   type StoryContract
 } from '@novel-studio/core'
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
   chapters,
   consistencyExceptions,
+  foreshadows,
   planItems,
   project,
   reviewIssues,
@@ -27,7 +29,11 @@ import {
   volumes
 } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
-import type { LongReviewChapterInfo, LongReviewVolumeInfo } from '../services/longReviewContext'
+import type {
+  LongReviewChapterInfo,
+  LongReviewForeshadowInfo,
+  LongReviewVolumeInfo
+} from '../services/longReviewContext'
 
 /** Dismissal reason for open L2 issues superseded by a newer volume review. */
 export const L2_REPLACED_RESOLUTION_REASON = '已被新一轮卷级审阅替换'
@@ -680,6 +686,30 @@ export class ReviewInboxRepository {
         (row) => row.consistencyStatus !== 'ok'
       ).length
     }
+  }
+
+  /**
+   * Every foreshadow row in `created_at`/rowid order for the L3 book overview,
+   * including resolved and abandoned threads. L2 keeps using the open-only
+   * state slice.
+   */
+  listAllForeshadows(): LongReviewForeshadowInfo[] {
+    const plantedChapter = alias(chapters, 'planted_chapter')
+    const dueByChapter = alias(chapters, 'due_by_chapter')
+    return this.db
+      .select({
+        title: foreshadows.title,
+        description: foreshadows.description,
+        status: foreshadows.status,
+        plantedInOrder: plantedChapter.order,
+        dueByOrder: dueByChapter.order,
+        importance: foreshadows.importance
+      })
+      .from(foreshadows)
+      .leftJoin(plantedChapter, eq(plantedChapter.id, foreshadows.plantedChapterId))
+      .leftJoin(dueByChapter, eq(dueByChapter.id, foreshadows.dueByChapterId))
+      .orderBy(asc(foreshadows.createdAt), sql`foreshadows.rowid asc`)
+      .all()
   }
 
   private getProjectInfo(): ProjectInfo {

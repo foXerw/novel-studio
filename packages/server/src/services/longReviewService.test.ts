@@ -538,6 +538,53 @@ function insertL0Issue(
   return issueId
 }
 
+function insertForeshadowRow(
+  sqlite: SqliteDatabase,
+  row: {
+    title: string
+    description?: string | null
+    status: 'open' | 'resolved' | 'abandoned'
+    plantedChapterId?: string | null
+    dueByChapterId?: string | null
+    importance?: 'low' | 'medium' | 'high'
+    createdAt?: string
+  }
+): string {
+  const id = newId()
+  const now = row.createdAt ?? nowIso()
+  sqlite
+    .prepare<
+      [
+        string,
+        string,
+        string | null,
+        string | null,
+        string | null,
+        string,
+        string,
+        string,
+        string
+      ]
+    >(
+      `INSERT INTO foreshadows (
+         id, title, description, planted_chapter_id, due_by_chapter_id, status,
+         importance, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      id,
+      row.title,
+      row.description ?? null,
+      row.plantedChapterId ?? null,
+      row.dueByChapterId ?? null,
+      row.status,
+      row.importance ?? 'medium',
+      now,
+      now
+    )
+  return id
+}
+
 function snapshotProjectTables(sqlite: SqliteDatabase): Record<string, unknown[]> {
   const tables = sqlite
     .prepare<[], { name: string }>(
@@ -751,6 +798,21 @@ describe('LongReviewService.getInbox and dismissIssue', () => {
 describe('LongReviewService.runVolume', () => {
   it('runs an L2 review, builds the context prompt, and maps chapterOrder to canon chapter ids', async () => {
     const fixture = createFixture()
+    insertForeshadowRow(fixture.sqlite, {
+      title: '已回收伏笔',
+      description: '已回收描述',
+      status: 'resolved',
+      plantedChapterId: fixture.chapterIds.c1,
+      dueByChapterId: fixture.chapterIds.c2,
+      createdAt: '2026-01-01T00:00:01.000Z'
+    })
+    insertForeshadowRow(fixture.sqlite, {
+      title: '已放弃伏笔',
+      description: '已放弃描述',
+      status: 'abandoned',
+      plantedChapterId: fixture.chapterIds.c2,
+      createdAt: '2026-01-01T00:00:02.000Z'
+    })
     const volumeId = fixture.volumeIds.v1
     const provider = new FakeAiProvider()
     provider.enqueue(
@@ -874,6 +936,10 @@ describe('LongReviewService.runVolume', () => {
     expect(prompt).toContain(
       '- 青铜钥匙的秘密（埋设：第1章；应于：第5章；重要度：一般；钥匙会开启无光之城。）'
     )
+    expect(prompt).not.toContain('已回收伏笔')
+    expect(prompt).not.toContain('已放弃伏笔')
+    expect(prompt).not.toContain('状态：已回收')
+    expect(prompt).not.toContain('状态：已放弃')
     expect(prompt).toContain('## 卷末状态切片')
     expect(prompt).toContain('- 林昼 拥有能力：灵视（真实·现实；有效期不限）')
     expect(prompt).toContain('- 林昼 身份/状态：被追捕（声称·现实；有效期不限）')
@@ -1123,6 +1189,23 @@ describe('LongReviewService.runVolume', () => {
 describe('LongReviewService.runBook', () => {
   it('runs an L3 review with entity names resolved in facts and maps chapterOrder across volumes', async () => {
     const fixture = createFixture()
+    insertForeshadowRow(fixture.sqlite, {
+      title: '已回收伏笔',
+      description: '回收描述',
+      status: 'resolved',
+      plantedChapterId: fixture.chapterIds.c1,
+      dueByChapterId: fixture.chapterIds.c2,
+      createdAt: '2026-01-01T00:00:01.000Z'
+    })
+    insertForeshadowRow(fixture.sqlite, {
+      title: '已放弃伏笔',
+      description: '放弃描述',
+      status: 'abandoned',
+      plantedChapterId: fixture.chapterIds.c2,
+      dueByChapterId: fixture.chapterIds.c4,
+      importance: 'high',
+      createdAt: '2026-01-01T00:00:02.000Z'
+    })
     const provider = new FakeAiProvider()
     provider.enqueue(
       {
@@ -1229,6 +1312,12 @@ describe('LongReviewService.runBook', () => {
     expect(prompt).toContain('## 伏笔总览')
     expect(prompt).toContain(
       '- 青铜钥匙的秘密（状态：未回收；埋设：第1章；应于：第5章；重要度：一般；钥匙会开启无光之城。）'
+    )
+    expect(prompt).toContain(
+      '- 已回收伏笔（状态：已回收；埋设：第1章；应于：第2章；重要度：一般；回收描述）'
+    )
+    expect(prompt).toContain(
+      '- 已放弃伏笔（状态：已放弃；埋设：第2章；应于：第4章；重要度：重要；放弃描述）'
     )
     expect(prompt).toContain('## 事实账本概览')
     expect(prompt).toContain('- 林昼 拥有能力：灵视（真实·现实；有效期不限）')

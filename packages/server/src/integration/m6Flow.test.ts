@@ -64,6 +64,8 @@ const VOLUME2_TITLE = '第二卷 钟楼真相'
 const FILLER = '雨落在无光之城的城墙上，少年听见影子低语。'
 const HERO_ABILITY_QUOTE = '林昼在钟楼下睁开双眼，看见影子的低语。'
 const FORESHADOW_QUOTE = '钟楼的信号在雨幕中闪烁。'
+const RESOLVED_FORESHADOW_TITLE = '影子的真名'
+const RESOLVED_FORESHADOW_DESCRIPTION = '影子最终说出自己的真名。'
 const CH2_USE_QUOTE = '林昼凭着灵视看穿了城门后的迷雾。'
 const CH2_LOCATION_QUOTE = '林昼站在无光之城的城门前。'
 const CH3_STATUS_QUOTE = '林昼在守光会的密室里保持警觉。'
@@ -473,6 +475,15 @@ function ch1Extraction(ids: M6EntityIds): ChapterExtraction {
         dueByChapterOrder: 4,
         quote: FORESHADOW_QUOTE,
         confidence: 0.9
+      },
+      {
+        action: 'plant',
+        title: RESOLVED_FORESHADOW_TITLE,
+        description: RESOLVED_FORESHADOW_DESCRIPTION,
+        relatedEntityIds: [],
+        dueByChapterOrder: 3,
+        quote: HERO_ABILITY_QUOTE,
+        confidence: 0.9
       }
     ],
     chapterTime: { label: '雨夜', startTick: 10, endTick: 12 }
@@ -496,7 +507,17 @@ function ch2Extraction(ids: M6EntityIds): ChapterExtraction {
     ],
     events: [],
     knowledge: [],
-    foreshadows: [],
+    foreshadows: [
+      {
+        action: 'payoff',
+        title: RESOLVED_FORESHADOW_TITLE,
+        description: '影子在无光之城中说出真名。',
+        relatedEntityIds: [],
+        dueByChapterOrder: null,
+        quote: CH2_USE_QUOTE,
+        confidence: 0.9
+      }
+    ],
     chapterTime: { label: '入城', startTick: 12, endTick: 20 }
   }
 }
@@ -1132,6 +1153,9 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
       expect(l2Prompt).toContain('## 未回收伏笔')
       expect(l2Prompt).toContain('青铜钥匙的秘密')
       expect(l2Prompt).toContain('钥匙会开启无光之城。')
+      // L2 is open-only: the resolved foreshadow never reaches the volume prompt.
+      expect(l2Prompt).not.toContain(RESOLVED_FORESHADOW_TITLE)
+      expect(l2Prompt).not.toContain('状态：已回收')
       expect(l2Prompt).toContain('## 卷末状态切片')
       expect(l2Prompt).toContain('- 林昼 拥有能力：灵视')
       expect(l2Prompt).toContain('- 林昼 位于：无光之城')
@@ -1378,6 +1402,11 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
       expect(l3Prompt).toContain('## 伏笔总览')
       expect(l3Prompt).toContain('青铜钥匙的秘密')
       expect(l3Prompt).toContain('钥匙会开启无光之城。')
+      // L3 receives every foreshadow, including the resolved thread.
+      expect(l3Prompt).toContain(RESOLVED_FORESHADOW_TITLE)
+      expect(l3Prompt).toContain(RESOLVED_FORESHADOW_DESCRIPTION)
+      expect(l3Prompt).toContain('状态：已回收')
+      expect(l3Prompt).toContain('状态：未回收')
       expect(l3Prompt).toContain('## 事实账本概览')
       expect(l3Prompt).toContain('- 林昼 拥有能力：灵视')
       expect(l3Prompt).toContain('- 林昼 位于：无光之城')
@@ -1519,14 +1548,23 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
       const blockerId = seedPendingBlocker(flow, c2)
       expect(await readdir(exportsDir)).toEqual([])
 
-      // Pending blocker impact gates export before anything is written or recorded.
+      // Pending blocker impact gates export: it records an error row, creates
+      // no snapshot directory, and keeps the exact typed message.
       const gateError = await captureRejection(
         flow.exportsService.exportSnapshot({ format: 'markdown' })
       )
       expect(gateError).toBeInstanceOf(AppError)
       expect(gateError.code).toBe('INVALID_INPUT')
       expect(gateError.message).toBe('存在未解决的高严重度一致性影响项，暂不能导出')
-      expect(flow.exportRecords.list(flow.projectId)).toEqual([])
+      const rowsAfterGate = flow.exportRecords.list(flow.projectId)
+      expect(rowsAfterGate).toHaveLength(1)
+      expect(rowsAfterGate[0]).toMatchObject({
+        projectId: flow.projectId,
+        format: 'markdown',
+        status: 'error',
+        error: '存在未解决的高严重度一致性影响项，暂不能导出'
+      })
+      expect(existsSync(rowsAfterGate[0]!.path)).toBe(false)
       expect(await readdir(exportsDir)).toEqual([])
 
       const resolved = flow.impactService.resolveImpact(blockerId, 'dismiss', '测试驳回')
@@ -1672,28 +1710,47 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
         'uses_ability'
       ])
 
-      // Library exports ledger has both done rows with existing paths.
-      const rows = flow.exportRecords.list(flow.projectId)
-      expect(rows).toHaveLength(2)
-      expect(rows.every((row) => row.projectId === flow.projectId)).toBe(true)
-      expect(rows.every((row) => row.status === 'done' && row.error === null)).toBe(true)
-      expect(rows.map((row) => row.format).sort()).toEqual(['json', 'markdown'])
-      expect(rows.map((row) => row.path).sort()).toEqual([markdown.path, json.path].sort())
-      expect(rows.every((row) => existsSync(row.path))).toBe(true)
-      expect(rows.some((row) => row.id === markdown.id && row.path === markdown.path)).toBe(true)
-      expect(rows.some((row) => row.id === json.id && row.path === json.path)).toBe(true)
+      // Library exports ledger now has the gate error plus both done rows.
+      const rowsAfterSnapshots = flow.exportRecords.list(flow.projectId)
+      expect(rowsAfterSnapshots).toHaveLength(3)
+      const doneRows = rowsAfterSnapshots.filter((row) => row.status === 'done')
+      expect(doneRows).toHaveLength(2)
+      expect(doneRows.every((row) => row.projectId === flow.projectId)).toBe(true)
+      expect(doneRows.every((row) => row.error === null)).toBe(true)
+      expect(doneRows.map((row) => row.format).sort()).toEqual(['json', 'markdown'])
+      expect(doneRows.map((row) => row.path).sort()).toEqual(
+        [markdown.path, json.path].sort()
+      )
+      expect(doneRows.every((row) => existsSync(row.path))).toBe(true)
+      expect(
+        doneRows.some((row) => row.id === markdown.id && row.path === markdown.path)
+      ).toBe(true)
+      expect(doneRows.some((row) => row.id === json.id && row.path === json.path)).toBe(true)
 
-      // Unsupported formats are rejected with typed copy and no new ledger row.
-      for (const format of ['docx', 'epub', 'pdf'] as const) {
-        const error = await captureRejection(
-          flow.exportsService.exportSnapshot({ format })
-        )
-        expect(error).toBeInstanceOf(AppError)
-        expect(error.code).toBe('INVALID_INPUT')
-        expect(error.message).toBe('只支持导出 Markdown 或 JSON 快照')
-      }
-      expect(flow.exportRecords.list(flow.projectId)).toHaveLength(2)
-      expect(flow.exportRecords.list()).toHaveLength(2)
+      // Unsupported formats are rejected with typed copy, leave an error row,
+      // and create no snapshot directory.
+      const docxError = await captureRejection(
+        flow.exportsService.exportSnapshot({ format: 'docx' })
+      )
+      expect(docxError).toBeInstanceOf(AppError)
+      expect(docxError.code).toBe('INVALID_INPUT')
+      expect(docxError.message).toBe('只支持导出 Markdown 或 JSON 快照')
+
+      const rows = flow.exportRecords.list(flow.projectId)
+      expect(rows).toHaveLength(4)
+      expect(flow.exportRecords.list()).toHaveLength(4)
+      expect(rows.some((row) => row.status === 'running')).toBe(false)
+      const errorRows = rows.filter((row) => row.status === 'error')
+      expect(errorRows).toHaveLength(2)
+      expect(errorRows.find((row) => row.format === 'markdown')).toMatchObject({
+        status: 'error',
+        error: '存在未解决的高严重度一致性影响项，暂不能导出'
+      })
+      expect(errorRows.find((row) => row.format === 'docx')).toMatchObject({
+        status: 'error',
+        error: '只支持导出 Markdown 或 JSON 快照'
+      })
+      expect(errorRows.every((row) => !existsSync(row.path))).toBe(true)
       expect((await readdir(exportsDir)).sort()).toEqual(
         [markdown.path, json.path].map((path) => path.split(/[\\/]/).at(-1)!).sort()
       )

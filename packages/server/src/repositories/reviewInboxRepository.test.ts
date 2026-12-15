@@ -385,6 +385,52 @@ function seedException(
     )
 }
 
+function seedForeshadow(
+  sqlite: SqliteDatabase,
+  foreshadow: {
+    id: string
+    title: string
+    description?: string | null
+    plantedChapterId?: string | null
+    dueByChapterId?: string | null
+    status?: 'open' | 'resolved' | 'abandoned'
+    importance?: 'low' | 'medium' | 'high'
+    createdAt?: string
+  }
+): void {
+  const createdAt = foreshadow.createdAt ?? BASE_TIME
+  sqlite
+    .prepare<
+      [
+        string,
+        string,
+        string | null,
+        string | null,
+        string | null,
+        string,
+        string,
+        string,
+        string
+      ]
+    >(
+      `INSERT INTO foreshadows (
+         id, title, description, planted_chapter_id, due_by_chapter_id, status,
+         importance, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      foreshadow.id,
+      foreshadow.title,
+      foreshadow.description ?? null,
+      foreshadow.plantedChapterId ?? null,
+      foreshadow.dueByChapterId ?? null,
+      foreshadow.status ?? 'open',
+      foreshadow.importance ?? 'medium',
+      createdAt,
+      createdAt
+    )
+}
+
 function getRunRow(sqlite: SqliteDatabase, id: string): RunDbRow | undefined {
   return sqlite.prepare<[string], RunDbRow>('SELECT * FROM review_runs WHERE id = ?').get(id)
 }
@@ -2107,6 +2153,95 @@ describe('ReviewInboxRepository.getVolumeReviewScope', () => {
     })
     expect(scope?.volume.id).toBe('volume-1')
     expect(scope?.chapters).toHaveLength(1)
+  })
+})
+
+describe('ReviewInboxRepository.listAllForeshadows', () => {
+  it('returns open, resolved, and abandoned rows ordered by created_at then rowid with all fields', () => {
+    const fixture = createFixture()
+    seedChapter(fixture.sqlite, { id: 'chapter-1', order: 1, title: '第一章' })
+    seedChapter(fixture.sqlite, { id: 'chapter-2', order: 2, title: '第二章' })
+    seedForeshadow(fixture.sqlite, {
+      id: 'f-open-late',
+      title: '晚开放伏笔',
+      description: '晚开放描述',
+      status: 'open',
+      plantedChapterId: 'chapter-1',
+      dueByChapterId: 'chapter-2',
+      importance: 'high',
+      createdAt: '2026-01-03T00:00:00.000Z'
+    })
+    seedForeshadow(fixture.sqlite, {
+      id: 'f-resolved',
+      title: '已回收伏笔',
+      description: null,
+      status: 'resolved',
+      plantedChapterId: 'chapter-1',
+      dueByChapterId: 'chapter-2',
+      importance: 'medium',
+      createdAt: '2026-01-02T00:00:00.000Z'
+    })
+    seedForeshadow(fixture.sqlite, {
+      id: 'f-abandoned-first',
+      title: '先放弃伏笔',
+      description: '先放弃描述',
+      status: 'abandoned',
+      plantedChapterId: 'chapter-2',
+      dueByChapterId: null,
+      importance: 'low',
+      createdAt: '2026-01-02T00:00:00.000Z'
+    })
+    seedForeshadow(fixture.sqlite, {
+      id: 'f-abandoned-second',
+      title: '后放弃伏笔',
+      description: '后放弃描述',
+      status: 'abandoned',
+      plantedChapterId: null,
+      dueByChapterId: 'chapter-1',
+      importance: 'medium',
+      createdAt: '2026-01-02T00:00:00.000Z'
+    })
+
+    expect(fixture.repo.listAllForeshadows()).toEqual([
+      {
+        title: '已回收伏笔',
+        description: null,
+        status: 'resolved',
+        plantedInOrder: 1,
+        dueByOrder: 2,
+        importance: 'medium'
+      },
+      {
+        title: '先放弃伏笔',
+        description: '先放弃描述',
+        status: 'abandoned',
+        plantedInOrder: 2,
+        dueByOrder: null,
+        importance: 'low'
+      },
+      {
+        title: '后放弃伏笔',
+        description: '后放弃描述',
+        status: 'abandoned',
+        plantedInOrder: null,
+        dueByOrder: 1,
+        importance: 'medium'
+      },
+      {
+        title: '晚开放伏笔',
+        description: '晚开放描述',
+        status: 'open',
+        plantedInOrder: 1,
+        dueByOrder: 2,
+        importance: 'high'
+      }
+    ])
+  })
+
+  it('returns an empty list when there are no foreshadows', () => {
+    const fixture = createFixture()
+
+    expect(fixture.repo.listAllForeshadows()).toEqual([])
   })
 })
 

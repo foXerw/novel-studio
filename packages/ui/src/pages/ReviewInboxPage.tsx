@@ -46,7 +46,7 @@ interface DismissFormState {
 }
 
 const STALE_BANNER_COPY = '存在待修复章节，卷级/全书审阅可能基于未修复内容。'
-const L0_BLOCKER_GUIDANCE = 'L0 硬冲突请在章级审阅面板处理（驳回或标为例外）。'
+const L0_BLOCKER_GUIDANCE = 'L0 硬冲突请在章级审阅面板标为例外处理。'
 const FALLBACK_JOB_ERROR = '长线审阅失败，请重试。'
 
 const SEVERITY_LABELS: Record<ReviewIssueSeverity, string> = {

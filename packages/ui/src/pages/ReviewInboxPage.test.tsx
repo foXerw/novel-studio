@@ -599,7 +599,7 @@ describe('ReviewInboxPage', () => {
     await screen.findByText('硬冲突问题')
     const blockerCard = issueCard('硬冲突问题')
     expect(
-      within(blockerCard).getByText('L0 硬冲突请在章级审阅面板处理（驳回或标为例外）。')
+      within(blockerCard).getByText('L0 硬冲突请在章级审阅面板标为例外处理。')
     ).toBeInTheDocument()
     expect(
       within(blockerCard).queryByRole('button', { name: '驳回' })

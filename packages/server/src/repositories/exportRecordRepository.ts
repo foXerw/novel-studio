@@ -19,6 +19,19 @@ export interface RecordExportInput {
   error?: string | null
 }
 
+/** Input for starting one export attempt in `running` status. */
+export interface StartExportInput {
+  projectId: string
+  format: ExportFormat
+  path: string
+}
+
+/** Terminal transition for one export attempt. */
+export interface FinishExportInput {
+  status: 'done' | 'error'
+  error: string | null
+}
+
 type ExportRecordRow = typeof exportRecords.$inferSelect
 
 function toExportRecordView(row: ExportRecordRow): ExportRecordView {
@@ -35,14 +48,39 @@ function toExportRecordView(row: ExportRecordRow): ExportRecordView {
 
 /**
  * Ledger of export attempts stored in `library.db.exports` (M6,
- * docs/02-data-model.md §2.4). Rows are inserted once per attempt and listed
- * newest first, optionally scoped to one project.
+ * docs/02-data-model.md §2.4). Every attempt starts as a `running` row and is
+ * finished as `done`/`error`; rows are listed newest first, optionally scoped
+ * to one project.
  */
 export class ExportRecordRepository {
   private readonly db: BetterSQLite3Database
 
   constructor(library: SqliteDatabase) {
     this.db = drizzle(library)
+  }
+
+  /** Inserts a `running` export attempt row and returns its persisted view. */
+  start(input: StartExportInput): ExportRecordView {
+    const row: ExportRecordRow = {
+      id: newId(),
+      projectId: input.projectId,
+      format: input.format,
+      path: input.path,
+      status: 'running',
+      error: null,
+      createdAt: nowIso()
+    }
+    this.db.insert(exportRecords).values(row).run()
+    return toExportRecordView(row)
+  }
+
+  /** Transitions an export attempt row to its terminal status and error. */
+  finish(id: string, input: FinishExportInput): void {
+    this.db
+      .update(exportRecords)
+      .set({ status: input.status, error: input.error })
+      .where(eq(exportRecords.id, id))
+      .run()
   }
 
   /** Inserts a new export attempt row and returns its persisted view. */

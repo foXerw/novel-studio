@@ -1250,8 +1250,17 @@ describe('ExportService', () => {
     expect(error.code).toBe('INVALID_INPUT')
     expect(error.message).toBe('存在未解决的高严重度一致性影响项，暂不能导出')
     expect(overviewSpy).toHaveBeenCalledTimes(1)
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      projectId: fixture.projectId,
+      format: 'markdown',
+      status: 'error',
+      error: '存在未解决的高严重度一致性影响项，暂不能导出'
+    })
+    expect(dirname(rows[0]!.path)).toBe(join(fixture.projectFolder, 'exports'))
+    expect(existsSync(rows[0]!.path)).toBe(false)
     expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
-    expect(fixture.exportsRepo.list(fixture.projectId)).toEqual([])
   })
 
   it('allows export when pending impacts are only high or below', async () => {
@@ -1262,7 +1271,15 @@ describe('ExportService', () => {
 
     const result = await fixture.service.exportSnapshot({ format: 'markdown' })
     expect(result.status).toBe('done')
-    expect(fixture.exportsRepo.list(fixture.projectId)).toHaveLength(1)
+    expect(fixture.exportsRepo.list(fixture.projectId)).toEqual([
+      expect.objectContaining({
+        id: result.id,
+        status: 'done',
+        error: null,
+        format: 'markdown',
+        path: result.path
+      })
+    ])
   })
 
   it('allows export when blocker impacts are applied, dismissed, or excepted', async () => {
@@ -1293,8 +1310,20 @@ describe('ExportService', () => {
       expect(error.message).toBe('只支持导出 Markdown 或 JSON 快照')
     }
     expect(overviewSpy).not.toHaveBeenCalled()
+    const rows = fixture.exportsRepo.list()
+    expect(rows).toHaveLength(3)
+    expect(rows.map((row) => row.format).sort()).toEqual(['docx', 'epub', 'pdf'])
+    expect(
+      rows.every(
+        (row) =>
+          row.status === 'error' && row.error === '只支持导出 Markdown 或 JSON 快照'
+      )
+    ).toBe(true)
+    for (const row of rows) {
+      expect(dirname(row.path)).toBe(join(fixture.projectFolder, 'exports'))
+      expect(existsSync(row.path)).toBe(false)
+    }
     expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
-    expect(fixture.exportsRepo.list()).toEqual([])
   })
 
   it('rejects export when there are no canon chapters', async () => {
@@ -1328,8 +1357,15 @@ describe('ExportService', () => {
     expect(error.code).toBe('INVALID_INPUT')
     expect(error.message).toBe('没有可导出的已定稿章节')
     expect(overviewSpy).toHaveBeenCalledTimes(1)
+    const rows = fixture.exportsRepo.list()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      format: 'markdown',
+      status: 'error',
+      error: '没有可导出的已定稿章节'
+    })
+    expect(existsSync(rows[0]!.path)).toBe(false)
     expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
-    expect(fixture.exportsRepo.list()).toEqual([])
   })
 
   it('filters the export ledger by project', async () => {
@@ -1390,7 +1426,7 @@ describe('ExportService', () => {
   it('still throws the typed INTERNAL error when recording the failure row fails', async () => {
     const fixture = createFixture()
     writeFileSync(join(fixture.projectFolder, 'exports'), '不是目录')
-    vi.spyOn(fixture.exportsRepo, 'record').mockImplementation(() => {
+    vi.spyOn(fixture.exportsRepo, 'finish').mockImplementation(() => {
       throw new Error('library unavailable')
     })
 
@@ -1400,5 +1436,115 @@ describe('ExportService', () => {
     expect(error).toBeInstanceOf(AppError)
     expect(error.code).toBe('INTERNAL')
     expect(error.message).toBe('导出失败，请稍后重试')
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ status: 'running', error: null })
+  })
+
+  it('inserts a running row before collection and finishes it done', async () => {
+    const fixture = createFixture()
+    const observed: string[] = []
+    const collect = fixture.repo.collectSnapshot.bind(fixture.repo)
+    vi.spyOn(fixture.repo, 'collectSnapshot').mockImplementation(() => {
+      observed.push(...fixture.exportsRepo.list(fixture.projectId).map((row) => row.status))
+      return collect()
+    })
+
+    const result = await fixture.service.exportSnapshot({ format: 'markdown' })
+
+    expect(observed).toEqual(['running'])
+    expect(fixture.exportsRepo.list(fixture.projectId)).toEqual([
+      {
+        id: result.id,
+        projectId: fixture.projectId,
+        format: 'markdown',
+        path: result.path,
+        status: 'done',
+        error: null,
+        createdAt: result.createdAt
+      }
+    ])
+  })
+
+  it('records an error row and throws INTERNAL when snapshot collection fails', async () => {
+    const fixture = createFixture()
+    fixture.projectSqlite
+      .prepare(
+        "UPDATE chapters SET canon_revision_id = 'missing-revision' WHERE id = 'chapter-1'"
+      )
+      .run()
+
+    const error = await captureExportError(
+      fixture.service.exportSnapshot({ format: 'markdown' })
+    )
+    expect(error).toBeInstanceOf(AppError)
+    expect(error.code).toBe('INTERNAL')
+    expect(error.message).toBe('导出失败，请稍后重试')
+
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      format: 'markdown',
+      status: 'error',
+      error: '定稿章节缺少定稿正文'
+    })
+    expect(existsSync(rows[0]!.path)).toBe(false)
+    expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
+  })
+
+  it('cleans up the written directory and records an error row when the done ledger update fails', async () => {
+    const fixture = createFixture()
+    const originalFinish = fixture.exportsRepo.finish.bind(fixture.exportsRepo)
+    const finishSpy = vi
+      .spyOn(fixture.exportsRepo, 'finish')
+      .mockImplementation((id, input) => {
+        if (input.status === 'done') {
+          throw new Error('library locked')
+        }
+        originalFinish(id, input)
+      })
+
+    const error = await captureExportError(
+      fixture.service.exportSnapshot({ format: 'markdown' })
+    )
+    expect(error).toBeInstanceOf(AppError)
+    expect(error.code).toBe('INTERNAL')
+    expect(error.message).toBe('导出失败，请稍后重试')
+
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      format: 'markdown',
+      status: 'error',
+      error: 'library locked'
+    })
+    expect(finishSpy).toHaveBeenNthCalledWith(1, rows[0]!.id, {
+      status: 'done',
+      error: null
+    })
+    expect(finishSpy).toHaveBeenNthCalledWith(2, rows[0]!.id, {
+      status: 'error',
+      error: 'library locked'
+    })
+    expect(existsSync(rows[0]!.path)).toBe(false)
+    const exportsDir = join(fixture.projectFolder, 'exports')
+    expect(existsSync(exportsDir) ? await readdir(exportsDir) : []).toEqual([])
+  })
+
+  it('throws typed INTERNAL without creating a directory when the ledger cannot start', async () => {
+    const fixture = createFixture()
+    const startSpy = vi.spyOn(fixture.exportsRepo, 'start').mockImplementation(() => {
+      throw new Error('library unavailable')
+    })
+
+    const error = await captureExportError(
+      fixture.service.exportSnapshot({ format: 'markdown' })
+    )
+    expect(error).toBeInstanceOf(AppError)
+    expect(error.code).toBe('INTERNAL')
+    expect(error.message).toBe('导出失败，请稍后重试')
+    expect(startSpy).toHaveBeenCalledTimes(1)
+    expect(fixture.exportsRepo.list()).toEqual([])
+    expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
   })
 })

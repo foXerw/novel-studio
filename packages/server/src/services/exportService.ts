@@ -5,6 +5,7 @@ import {
   newId,
   nowIso,
   type ExportFormat,
+  type ExportRecordView,
   type ExportResultView
 } from '@novel-studio/core'
 import type { ExportRecordRepository } from '../repositories/exportRecordRepository'
@@ -32,6 +33,24 @@ const UNSUPPORTED_FORMAT_MESSAGE = '只支持导出 Markdown 或 JSON 快照'
 const BLOCKER_GATE_MESSAGE = '存在未解决的高严重度一致性影响项，暂不能导出'
 const NO_CANON_CHAPTERS_MESSAGE = '没有可导出的已定稿章节'
 const EXPORT_FAILED_MESSAGE = '导出失败，请稍后重试'
+const ERROR_ROW_FALLBACK_MESSAGE = '导出失败'
+const MAX_ERROR_MESSAGE_LENGTH = 1000
+
+/** Original failure text for the error ledger row, bounded and non-empty. */
+function exportErrorMessage(error: unknown): string {
+  let raw = ''
+  if (error instanceof Error) {
+    raw = error.message
+  } else if (typeof error === 'string') {
+    raw = error
+  } else if (error !== null && error !== undefined) {
+    raw = String(error)
+  }
+  const trimmed = raw.trim()
+  return trimmed === ''
+    ? ERROR_ROW_FALLBACK_MESSAGE
+    : trimmed.slice(0, MAX_ERROR_MESSAGE_LENGTH)
+}
 
 function prettyJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`
@@ -201,30 +220,77 @@ export class ExportService {
     this.impact = deps.impact
   }
 
-  /** Writes a canon snapshot in the requested format and records the result. */
+  /**
+   * Every attempt starts by inserting a `running` ledger row, then preflights
+   * (format, blocker gate, snapshot collection, canon presence), writes a
+   * self-contained snapshot, and transitions the row to `done` or `error`.
+   * Preflight rejections keep their exact `INVALID_INPUT` message and create no
+   * directory; any collection/write/ledger failure removes the directory,
+   * best-effort records the original message, and throws a typed `INTERNAL`.
+   * The returned `id`/`createdAt`/`format` come from the started ledger row;
+   * `path` is the snapshot directory.
+   */
   async exportSnapshot(input: { format: ExportFormat }): Promise<ExportResultView> {
     const { format } = input
-    if (format !== 'markdown' && format !== 'json') {
-      throw new AppError('INVALID_INPUT', UNSUPPORTED_FORMAT_MESSAGE)
-    }
-
-    const overview = this.impact.getOverview()
-    if (
-      overview.impactItems.some(
-        (item) => item.status === 'pending' && item.severity === 'blocker'
-      )
-    ) {
-      throw new AppError('INVALID_INPUT', BLOCKER_GATE_MESSAGE)
-    }
-
-    const snapshot = this.repository.collectSnapshot()
-    if (snapshot.chapters.length === 0) {
-      throw new AppError('INVALID_INPUT', NO_CANON_CHAPTERS_MESSAGE)
-    }
-
     const exportId = newId()
     const dir = join(this.projectFolder, 'exports', exportId)
     const exportedAt = nowIso()
+
+    let started: ExportRecordView
+    try {
+      started = this.records.start({
+        projectId: this.projectId,
+        format,
+        path: dir
+      })
+    } catch {
+      throw new AppError('INTERNAL', EXPORT_FAILED_MESSAGE)
+    }
+
+    const finishWithError = (message: string): void => {
+      try {
+        this.records.finish(started.id, { status: 'error', error: message })
+      } catch {
+        // Preserve the export failure if error ledger bookkeeping also fails.
+      }
+    }
+
+    const failInternal = async (error: unknown): Promise<never> => {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      finishWithError(exportErrorMessage(error))
+      throw new AppError('INTERNAL', EXPORT_FAILED_MESSAGE)
+    }
+
+    type PreflightResult = { snapshot: ExportSnapshotData } | { rejection: string }
+    let preflight: PreflightResult
+    try {
+      if (format !== 'markdown' && format !== 'json') {
+        preflight = { rejection: UNSUPPORTED_FORMAT_MESSAGE }
+      } else {
+        const overview = this.impact.getOverview()
+        if (
+          overview.impactItems.some(
+            (item) => item.status === 'pending' && item.severity === 'blocker'
+          )
+        ) {
+          preflight = { rejection: BLOCKER_GATE_MESSAGE }
+        } else {
+          const collected = this.repository.collectSnapshot()
+          preflight =
+            collected.chapters.length === 0
+              ? { rejection: NO_CANON_CHAPTERS_MESSAGE }
+              : { snapshot: collected }
+        }
+      }
+    } catch (error) {
+      return failInternal(error)
+    }
+
+    if ('rejection' in preflight) {
+      finishWithError(preflight.rejection)
+      throw new AppError('INVALID_INPUT', preflight.rejection)
+    }
+    const snapshot = preflight.snapshot
 
     try {
       const files =
@@ -232,36 +298,17 @@ export class ExportService {
           ? buildMarkdownFiles(snapshot, this.projectId, exportedAt)
           : buildJsonFiles(snapshot, this.projectId, exportedAt)
       await writeExportFiles(dir, files)
+      this.records.finish(started.id, { status: 'done', error: null })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
-      try {
-        this.records.record({
-          projectId: this.projectId,
-          format,
-          path: dir,
-          status: 'error',
-          error: message
-        })
-      } catch {
-        // Preserve the typed export failure if recording the error also fails.
-      }
-      throw new AppError('INTERNAL', EXPORT_FAILED_MESSAGE)
+      return failInternal(error)
     }
 
-    const row = this.records.record({
-      projectId: this.projectId,
-      format,
+    return {
+      id: started.id,
+      format: started.format,
       path: dir,
       status: 'done',
-      error: null
-    })
-    return {
-      id: row.id,
-      format: row.format,
-      path: row.path,
-      status: 'done',
-      createdAt: row.createdAt
+      createdAt: started.createdAt
     }
   }
 }

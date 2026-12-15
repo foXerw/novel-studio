@@ -267,7 +267,9 @@ export class LongReviewService {
     const target = this.loadBookTarget()
     const slice = this.consistency.stateSlice(target.lastOrder, null)
     const facts = [...slice.worldFacts, ...slice.claims].map(toFactInfo)
-    const foreshadows = slice.foreshadows.map(toForeshadowInfo)
+    // L3 reviews the whole book, so resolved and abandoned foreshadows stay
+    // visible; L2 keeps the open-only state slice.
+    const foreshadows = this.inbox.listAllForeshadows()
     // R11: entity names resolve fact subjects/objects identically to L2.
     const entities = toEntityInfos(target.blueprint.entities)
     const context = buildBookReviewContext({

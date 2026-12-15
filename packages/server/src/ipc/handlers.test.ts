@@ -3255,7 +3255,24 @@ describe('createIpcHandlers', () => {
         message: '存在未解决的高严重度一致性影响项，暂不能导出'
       }
     })
-    expect(fixture.exportRecords.list()).toEqual([])
+    const rows = fixture.exportRecords.list(fixture.project.id)
+    expect(rows).toHaveLength(4)
+    expect(rows.filter((row) => row.format === 'markdown')).toEqual([
+      expect.objectContaining({
+        status: 'error',
+        error: '存在未解决的高严重度一致性影响项，暂不能导出'
+      })
+    ])
+    for (const format of ['docx', 'epub', 'pdf'] as const) {
+      expect(rows.filter((row) => row.format === format)).toEqual([
+        expect.objectContaining({
+          status: 'error',
+          error: '只支持导出 Markdown 或 JSON 快照'
+        })
+      ])
+    }
+    expect(rows.every((row) => !existsSync(row.path))).toBe(true)
+    expect(existsSync(join(fixture.project.folderPath, 'exports'))).toBe(false)
   })
 
   it('validates M6 style, review inbox, and export inputs', async () => {
