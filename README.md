@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M8 导入与出版导出**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M9 备份、恢复与项目分享**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -18,11 +18,14 @@ Markdown/JSON，M8 扩展 DOCX/ePub，含未解决阻断影响项门禁与库级
 修改，`project.lock` 不复制）、Markdown/纯文本手稿导入（预览切章 → 创建项目与已批准最小
 蓝图 → 章节定稿/版本/摘要/审计与同步计数，导入阶段不调用 AI、不生成事实），以及基于既有
 Canon 导出快照流程的 DOCX（最小 OOXML）与 ePub 3 出版导出（仅含已定稿章节，沿用未解决
-高严重度阻断影响项门禁与 `running`→`done`/`error` 导出账本）。影响分析仍只覆盖确定性事实
-依赖；PDF 导出/字体嵌入、导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与递归
-依赖闭包、货币成本估算/预算、批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体合并/
-实体进展线、评测 harness、规划/锚点编辑、多服务商管理、项目文件夹导出/压缩分享/备份分享、
-系列/多窗口与 userData 路径迁移/清理留待 M9+。
+高严重度阻断影响项门禁与 `running`→`done`/`error` 导出账本）之上，M9 再加入项目备份与恢复
+（列出/立即备份/恢复/删除、可配置保留数量 1–50、打开/关闭/每日首次打开/迁移前自动快照）
+以及项目压缩包 `.zip` 的导出与安全导入（`VACUUM INTO` 一致快照、新项目 id 克隆、排除锁/
+备份/导出快照、严格 ZIP 校验与失败清理）。影响分析仍只覆盖确定性事实依赖；PDF 导出/字体
+嵌入、导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与递归依赖闭包、货币成本估算/
+预算、批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体合并/实体进展线、评测 harness、
+规划/锚点编辑、多服务商管理、系列/多窗口、备份锁定/独立于打开的后台定时备份、userData 路径
+迁移/清理留待 M10+。
 
 ## 环境要求
 
@@ -256,7 +259,24 @@ npm run typecheck && npm test && npm run lint && npm run build
     或 drafting 章节。PDF 导出无界面入口，服务端 `exports:snapshot({ format: 'pdf' })` 的
     `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` typed 错误与 `error` 账本行由自动化测试
     覆盖。
-25. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+25. M9 备份页：在章节工作室左侧“项目导航”点“备份”进入“备份与分享”页；确认“备份记录”至少
+    列出打开项目时自动生成的“每日备份”/“打开前自动备份”；点“立即备份”，确认出现“手动备份”
+    与 `已创建备份`；把“保留备份数量”改为较小值（如 2）并点“保存保留策略”，确认出现
+    `保留策略已保存`；再点“立即备份”，确认只保留最新 2 份（更早的备份从列表与
+    `<项目文件夹>/backups/` 消失）；对一份备份点“恢复”→“确认恢复”，确认出现
+    `已从备份恢复项目` 且项目保持打开；对另一份点“删除”→“确认删除”，确认出现 `已删除备份`；
+    手动删除某份备份文件后刷新页面，对应条目显示 `文件缺失` 且“恢复”按钮禁用。
+26. M9 导出项目压缩包：在“备份与分享”页“项目压缩包”区点“导出项目压缩包”并选择目标文件夹，
+    确认出现 `已导出项目压缩包：<目录>/<书名>-<id 前 8 位>.zip`；用 ZIP 工具确认压缩包包含
+    `project.json`、`project.db` 与 `assets/…` 等文件，且不包含 `project.lock`、`backups/`、
+    `exports/`；确认源项目文件夹内容未被修改。
+27. M9 导入项目压缩包：在库首页点“导入” → 切到“导入项目压缩包”标签页 → 点“选择文件”（或填写
+    `.zip` 路径）→“导入项目压缩包”，确认自动打开导入后的新项目（新项目 id 与源不同，章节正文/
+    资产/摘要保留，源压缩包不变，`project.lock` 不复制，书库工作区无 `.archive-import-*` 残留）；
+    空白路径提示 `请选择项目压缩包`；非 `.zip`、损坏压缩包、缺少 `project.json`/`project.db`、
+    无效清单、损坏数据库或 schema 过新（`SCHEMA_TOO_NEW`）以“导入失败”与 typed 文案拒绝且
+    不新增项目或残留目录。
+28. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -727,10 +747,11 @@ npm run typecheck && npm test && npm run lint && npm run build
   最小可用出版包，不包含封面/插图/目录页排版/字体嵌入/PDF；无导出取消、无下载 UI，文件写到
   项目文件夹 `exports/<id>/`；也不提供项目文件夹导出/压缩分享/备份分享。
 - **M9+ 推迟**：PDF 导出与字体嵌入；导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible
-  生成、DOCX 手稿转换；项目文件夹导出/压缩分享/备份分享；系列/多窗口；Bible/规划/锚点影响；
+  生成、DOCX 手稿转换；系列/多窗口；Bible/规划/锚点影响；
   LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出取消；
   自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；多服务商管理；
-  故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+  故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。（备份/恢复与项目压缩包分享
+  已在 M9 落地，见“M9 范围与限制”。）
 - **手动冒烟（M8，可选）**：见上方“手动冒烟（Electron）”步骤 22–24；本环境未执行 Electron
   手动冒烟（按计划不启动 Electron，且无真实 provider/key），M8 导入与出版导出本身不需要 AI，
   行为由 `packages/server/src/integration/m8Flow.test.ts`、服务/仓储/IPC/UI 自动化测试与构建
@@ -743,8 +764,163 @@ npm run typecheck && npm test && npm run lint && npm run build
   以及发布导出（pending blocker 门禁与解决、DOCX/ePub ZIP 结构与 manifest、仅 canon 章节、
   Markdown/JSON 仍可用、PDF 新文案拒绝、导出账本 done/error 行与路径）。全程无网络。
 
+## M9 范围与限制
+
+- **已实现（M9）**：项目备份与恢复（备份列表/手动备份/从备份恢复/删除/保留数量设置，以及
+  打开前、关闭时、每日首次打开、迁移前自动快照）与项目压缩包 `.zip` 的导出/导入；新增 7 个
+  IPC 通道（63→70：`projects:exportArchive`、`projects:importArchive`、`backups:list`、
+  `backups:create`、`backups:restore`、`backups:delete`、`backups:setRetention`）；路径选择器
+  新增 `archive` 类型（`.zip` 过滤器）；新增“备份与分享”页（章节工作室左侧导航“备份”进入）与
+  导入页“导入项目压缩包”标签页。
+- **ZIP 读取器**：无新依赖，基于 Node 内置 `node:zlib` 的 `inflateRawSync`（`zipReader.ts`）。
+  只信任中央目录；支持 stored（0）与 deflate（8）与 data-descriptor 标志（bit 3）；跳过目录
+  条目（名称以 `/` 结尾，仍校验路径）；严格校验 UTF-8 文件名、CRC-32 与解压后长度。拒绝条件
+  与文案（均为 `AppError('INVALID_INPUT', ...)`）：多盘、Zip64 标记（0xFFFF/0xFFFFFFFF）、
+  截断/越界/损坏 EOCD/中央目录/本地头、CRC 或长度不符、文件名非 UTF-8、zlib 解压失败 →
+  `压缩包无效`；加密标志（bit 0 或 bit 6）→ `压缩包已加密，暂不支持`；非 0/8 压缩方式 →
+  `不支持的压缩方式`；不安全路径（空段、`.`/`..`、绝对路径、`\`、`:` 等非法字符
+  `<>:"|?*`、控制字符、段尾 `.`/空格、Windows 保留设备名 `CON`/`PRN`/`AUX`/`NUL`/`COM1`–`9`/
+  `LPT1`–`9` 按整段或首个 `.` 前段大小写不敏感匹配）→ `压缩包路径无效`；重复文件路径 →
+  `压缩包条目重复`；条目数超过 `maxEntries` → `压缩包条目过多`；单条或累计解压后大小超过限制
+  → `压缩包内容过大`。默认上限：`maxEntries=10000`、单条 256 MiB、累计 512 MiB。
+- **项目压缩包导出**：`ProjectRegistry.exportArchive(projectId, destinationDir)` 对非回收站
+  项目只读导出：目标目录空白 `请选择导出目录`、不存在 `导出目录不存在`、不是目录
+  `导出目录无效`；项目/数据库文件缺失 `项目文件已丢失`。项目数据库用 `VACUUM INTO` 生成
+  WAL 一致快照（包含尚未 checkpoint 的已提交写入；活动项目复用当前连接，否则临时打开副本/
+  源库后关闭），临时快照目录位于系统临时目录并在 `finally` 清理。压缩包条目顺序固定为
+  `project.json`（精确字节，缺失 `项目文件夹缺少 project.json`，无效 `项目清单无效`）、
+  `project.db`（快照），其后为项目根目录其余文件按路径代码单元序排序；根目录排除
+  `project.lock`、`backups/`、`exports/`、`project.db`、`project.db-wal`、`project.db-shm`、
+  `project.db-journal` 以及 `.project.json.*`、`.restore-*` 临时文件；跳过符号链接；支持
+  `assets/` 子目录与自定义根文件。文件名 `<makeProjectFolderName(书名, 项目 id)>.zip`
+  （即 `<净化书名>-<id 前 8 位>.zip`），冲突时依次追加 `-1`、`-2`…；ZIP 由 `buildZip` 生成
+  （固定时间取注入时钟 `now()`），先写目标目录隐藏临时文件再原子重命名；失败清理临时文件
+  并抛 `INTERNAL('导出项目压缩包失败，请稍后重试')`（上述 typed 前置错误保留）。返回
+  `{ path, sizeBytes }`；源项目文件与数据库内容不被修改（仅 SQLite 运行时 `-shm`/`-wal`
+  辅助文件可能由读取连接更新）。
+- **项目压缩包导入**：`ProjectRegistry.importArchive(archivePath)` 只接受 `.zip`：空白
+  `请选择项目压缩包`；路径不存在/非文件 `项目压缩包不存在`；扩展名不是 `.zip`
+  `只支持导入 .zip 项目压缩包`；文件大于 512 MiB、`readZip` 任意失败（含加密/不支持方式/
+  不安全路径/重复/CRC/限额等）压缩为 `INVALID_INPUT('项目压缩包无效')`。解压到工作区下隐藏
+  暂存目录 `.archive-import-<uuid>`（`extractProjectArchive` 跳过根目录 `project.lock` 条目；
+  写文件冲突/失败 → `项目压缩包无效`），随后校验并复用文件夹克隆管线：缺少
+  `project.json` `项目压缩包缺少 project.json`；缺少 `project.db` `项目压缩包缺少 project.db`；
+  清单 JSON/schema/空标题无效 `项目清单无效`；SQLite 头/损坏库/无 `project` 行
+  `项目数据库无效`；schema 高于支持版本 `SCHEMA_TOO_NEW`。克隆为新项目 id（文件夹
+  `<净化标题>-<新 id 前 8 位>`）、排除根 `project.lock`、在副本上迁移/改写 `project.id`/
+  `project.title`、清单 `projectId`/`title` 与 `manifest_hash`、统计章数/字数并写书库行；
+  源压缩包不被修改、不覆盖已有项目、重复导入得到独立项目；任何失败删除目标文件夹与书库行，
+  暂存目录始终在 `finally` 清理（不留 `.archive-import-*`）。
+- **备份管理**：`backups` 表（library v3 既有表，无迁移）记录 `reason` 为 `manual`/
+  `auto_open`/`auto_close`/`daily`/`pre_migration` 的快照，文件位于
+  `<项目文件夹>/backups/<reason>-<时间戳>.db`（`VACUUM INTO` 生成，冲突加后缀）。注入时钟
+  `now()` 同时决定文件名与 `created_at`。`listBackups(projectId)`/`getBackupListView` 返回
+  `BackupView { id, projectId, path, fileName, reason, schemaVersion, sizeBytes, createdAt,
+  exists }`（`fileName` 为路径 basename，`exists` 检查文件是否仍在）与当前 `retention`；
+  回收站/不存在项目 `NOT_FOUND('项目不存在')`。保留数量存 `app_settings` 键
+  `backup_retention`（JSON 数字，1–50，默认 5；缺失或存储值非法回退 5），
+  `setBackupRetention` 非法（非整数/越界）抛 `INVALID_INPUT('备份保留数量必须是 1 到 50 之间的
+  整数')`；设置本身不立即清理，下一次成功备份后 `pruneBackups` 按 `created_at DESC, rowid DESC`
+  保留最新 N 份并删除更早的行与文件（只删除位于该项目 `backups/` 目录内的文件；按项目隔离）。
+  `backup(projectId, reason)` 仍是同步返回路径，创建后自动执行保留清理；手动/自动失败行为：
+  手动备份失败原样抛出（如 `备份项目数据库失败：…`）。
+- **自动快照**：`open()` 取得项目锁后先探测 `schema_migrations` 最高版本：
+  - `0 < 版本 < 支持版本`：迁移前严格创建 `pre_migration` 备份并清理保留；备份失败则中止
+    打开（数据库保持旧版本、释放锁、写 `last_error`）；成功则迁移并跳过本次的 `daily`/
+    `auto_open`。
+  - `版本 === 支持版本`：尽力创建自动备份——当天（UTC 日期 `now().slice(0,10)`）尚无
+    `daily` 备份时创建 `daily`（每日第一次打开），否则创建 `auto_open`；失败被吞掉，不阻塞
+    打开。
+  - `版本 > 支持版本` 或无版本表：不创建自动备份，沿用既有打开/迁移流程（更高版本仍以
+    `SCHEMA_TOO_NEW` 拒绝）。
+  `close()` 关闭数据库后尽力创建 `auto_close`（失败吞掉）再释放锁；`delete()`、
+  `discardNewProject()` 与恢复流程内部关闭不创建 `auto_close`，恢复后的重新打开也不创建自动
+  备份。所有自动备份同样应用保留清理。
+- **备份恢复**：`restoreBackup(backupId)` 校验备份行（不存在 `备份不存在`）、项目行非回收站
+  （否则 `项目不存在`）与备份文件存在（`备份文件不存在`）。先把备份复制到项目目录内临时
+  `.restore-<uuid>.db`：SQLite 头无效 `备份数据库无效`；打开并切换为 `journal_mode=DELETE`、
+  应用 forward-only 迁移（旧备份自动升到当前 schema；更高版本以 `SCHEMA_TOO_NEW` 拒绝），
+  要求 `project` 行存在（否则 `备份数据库无效`）且 `project.id` 与目标项目一致（否则
+  `备份与项目不匹配`）。校验全部在临时副本完成，失败删除临时文件、原项目不变。随后活动项目
+  先内部关闭（不自动备份），非活动项目先取项目锁；把旧 `project.db` 及 `-wal`/`-shm`/
+  `-journal` 重命名为 `.restore-old-*`，将临时文件重命名为 `project.db`（失败回滚旧文件并抛
+  `INTERNAL('恢复备份失败，请稍后重试')`），成功后删除旧文件，从而丢弃恢复后不应重放的旧 WAL；
+  更新书库 `schema_version` 为当前最新并通过 `syncProjectSummary` 同步 `word_count`/
+  `chapter_count`；活动项目以跳过自动备份的内部打开重新打开并保持 active，非活动项目释放锁后
+  返回摘要。恢复不修改 `project.json`、不创建额外备份（无预恢复快照）、不改写备份历史行。
+- **备份删除**：`deleteBackup(backupId)` 备份不存在 `NOT_FOUND('备份不存在')`；仅当记录的路径
+  位于所属项目 `backups/` 目录内才删除文件（缺失文件忽略；目录外路径不删除），随后删除书库
+  行。
+- **核心契约与 IPC**：核心新增 `BACKUP_REASONS`/`BackupReason`、`BackupView`、
+  `BackupListView`、`ExportArchiveInput`、`ImportArchiveInput`、`ProjectArchiveView`、
+  `SetBackupRetentionInput` 及对应严格 Zod schema；`PickPathKind` 增加 `'archive'`。7 个新通道
+  共 70 个：
+  - `projects:exportArchive`（输入 `{ destinationDir }` trim 1–4096；要求活动项目，否则
+    `NO_ACTIVE_PROJECT('请先打开一个项目')`；调用 `registry.exportArchive(active.id, dest)`）
+  - `projects:importArchive`（输入 `{ path }` trim 1–4096；不要求活动项目；调用
+    `registry.importArchive(path)`）
+  - `backups:list`（无输入；要求活动项目；返回 `BackupListView`）
+  - `backups:create`（无输入；要求活动项目；`backup(active.id, 'manual')` 后返回刷新后的
+    `BackupListView`）
+  - `backups:restore`（输入 `{ backupId }`；要求活动项目且无本进程存活任务，否则
+    `JOB_RUNNING`；备份必须属于活动项目的列表否则 `NOT_FOUND('备份不存在')`；恢复后丢弃该
+    项目缓存的 IPC runtime 并返回 `ProjectSummary`）
+  - `backups:delete`（输入 `{ backupId }`；要求活动项目且备份属于活动项目否则
+    `NOT_FOUND('备份不存在')`；返回刷新后的 `BackupListView`）
+  - `backups:setRetention`（输入 `{ retention }` 整数 1–50；要求活动项目；返回刷新后的
+    `BackupListView`）。
+  Electron 主进程 `pickPath` 对 `archive` 使用 `openFile` + `项目压缩包` `zip` 过滤器；
+  `ProjectRegistryLike` 增加对应方法供 IPC 测试替身实现。全部输入经严格 Zod 校验（未知键/
+  越界/空白路径/非法 backupId 返回 `INVALID_INPUT('输入参数无效')`），错误按既有信封映射
+  （`AppError` 保留 code/文案，原始异常统一 `INTERNAL('发生内部错误，请稍后重试')` 不泄露路径
+  或密钥）。
+- **界面**：`BackupPage`（“备份与分享”）由章节工作室左侧“项目导航”新增的“备份”入口进入，
+  提供：当前保留数量输入与“保存保留策略”、 “立即备份”、“备份记录”列表（中文原因标签
+  `手动备份`/`打开前自动备份`/`关闭时自动备份`/`每日备份`/`迁移前备份`、本地时间
+  `YYYY-MM-DD HH:mm`、字节/KB/MB 大小、文件名、缺失徽标 `文件缺失`）、“恢复”/“删除”内联
+  二次确认（`确认恢复到此备份？当前项目数据会被覆盖。`/`确认删除这份备份？`）、以及“项目
+  压缩包”区的“导出项目压缩包”（先调用 `pickPath({kind:'folder'})` 选择目录，取消不调用
+  导出，成功显示 `已导出项目压缩包：<path>`）；错误分别以 `备份载入失败`/`备份失败`/`保存
+  失败`/`操作失败`/`无法选择导出目录`/`导出失败` 显示并保持页面可用，缺文件备份禁用“恢复”。
+  `ImportPage` 新增第三个标签页“导入项目压缩包”（`项目压缩包路径` 输入、“选择文件”使用
+  `pickPath({kind:'archive'})`、“导入项目压缩包”按钮；空白 `请选择项目压缩包`、超长
+  `路径不能超过 4096 个字符` 本地校验不调用 API；成功 `onImported` 自动打开新项目；失败
+  “导入失败”+typed 文案并保留输入）。`App` 新增 `'backup'` 视图并在工作室与备份页间往返。
+- **Schema 与依赖**：M9 不新增 schema 迁移、不新增依赖；`project.db` 保持 v8、`library.db`
+  保持 v3，复用既有 `backups` 表与 `app_settings`；M1–M8 所有约束（草稿/Canon 分离、L0 门禁、
+  影响/override/故事医生/回滚、导出门禁与账本、导入不调用 AI、IPC 63 通道语义等）继续生效。
+- **限制与边界**：ZIP 仅支持 stored/deflate、非加密、非 Zip64/非分卷、UTF-8 文件名；不支持
+  分卷/加密压缩包、目录属性、ZIP 注释以外的额外扩展字段语义。项目压缩包是完整项目克隆
+  （不是 Canon 快照，不写导出账本，不进入 `exports/`）；导出不包含 `backups/`、`exports/`
+  与 `project.lock`；导入时若压缩包含有根 `project.lock` 会被忽略，`backups/`/`exports/` 等
+  其它安全路径条目会随项目复制。备份没有锁定/置顶保护（保留清理可能删除任意原因的最旧备份）；
+  每日备份只在当天首次打开项目时触发，不提供独立于项目打开的定时后台任务；恢复不自动创建
+  预恢复快照、不恢复 `project.json`/书库标题元数据；关闭/打开/每日自动备份失败被静默忽略
+  （仅迁移前备份失败阻止打开）；`backups` 行只按项目维度清理，回收站项目的备份行保持但路径
+  失效；压缩包导出/导入为同步操作，超大项目会占用内存与事件循环；导入不调用 AI，不做安全
+  扫描或病毒检测。
+- **M10+ 推迟**：PDF 导出与字体嵌入；导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible
+  生成、DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；
+  预恢复自动快照与恢复历史审计；zip 加密/分卷/压缩算法扩展；项目压缩包增量/断点导入；系列/
+  多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；
+  批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；
+  规划/锚点编辑；多服务商管理；故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/
+  清理。
+- **手动冒烟（M9，可选）**：见上方“手动冒烟（Electron）”步骤 25–27；本环境未执行 Electron
+  手动冒烟（不启动 Electron 且无真实 provider/key），M9 备份/恢复与项目压缩包不依赖 AI，
+  行为由 `packages/server/src/integration/m9Flow.test.ts`、`zipReader`/`projectArchive`/
+  `registry`/`handlers` 与 UI 自动化测试及构建覆盖。
+- 没有真实 provider/key 时，以 `packages/server/src/integration/m9Flow.test.ts` 作为等价验证：
+  临时工作区 + 真实 `library.db`（v3）/`project.db`（v8）+ 可注入时钟，覆盖自动 `daily`/
+  `auto_open`/`auto_close`、手动备份、活动/非活动恢复与计数同步、保留清理行/文件、损坏备份
+  拒绝与删除；项目压缩包导出（WAL 一致快照与排除项、源不变）→ 新工作区导入克隆（新 id、
+  清单/DB id 改写、章节/风格/资产保留、重复导入、`.archive-import-*` 清理）与无效/损坏/
+  缺清单/缺库/损坏库/schema 过新/不安全路径拒绝；以及经真实 IPC handlers 的打开 → 备份 →
+  改动 → 恢复后 runtime 刷新（`style:get`/`chapters:list`）→ 导出/导入 → 删除/保留/非法输入/
+  无活动项目门禁。全程无网络。
+
 ## 设计与技术栈
 
-M1–M8 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M9 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
