@@ -125,6 +125,8 @@ const EXPORT_FORMAT_LABELS: Record<ExportFormat, string> = {
   pdf: 'PDF'
 }
 
+type ExportableFormat = 'markdown' | 'json' | 'docx' | 'epub'
+
 const EXPORT_STATUS_LABELS: Record<ExportResultView['status'], string> = {
   done: '已完成'
 }
@@ -208,7 +210,7 @@ function sortChangeSets(changeSets: readonly ChangeSetView[]): ChangeSetView[] {
 export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageProps) {
   const [overviewState, setOverviewState] = useState<OverviewState>({ status: 'loading' })
   const [overviewAttempt, setOverviewAttempt] = useState(0)
-  const [exporting, setExporting] = useState<'markdown' | 'json' | null>(null)
+  const [exporting, setExporting] = useState<ExportableFormat | null>(null)
   const [exportResult, setExportResult] = useState<ExportResultView | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [resolveForm, setResolveForm] = useState<ResolveFormState | null>(null)
@@ -408,7 +410,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
     }
   }
 
-  async function handleExport(format: 'markdown' | 'json') {
+  async function handleExport(format: ExportableFormat) {
     if (exporting !== null) return
     if (impactItems.some((item) => item.status === 'pending' && item.severity === 'blocker')) {
       return
@@ -863,6 +865,22 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                   }}
                 >
                   导出 JSON
+                </Button>
+                <Button
+                  disabled={hasPendingBlocker || exporting !== null}
+                  onClick={() => {
+                    void handleExport('docx')
+                  }}
+                >
+                  导出 DOCX
+                </Button>
+                <Button
+                  disabled={hasPendingBlocker || exporting !== null}
+                  onClick={() => {
+                    void handleExport('epub')
+                  }}
+                >
+                  导出 ePub
                 </Button>
               </div>
 
