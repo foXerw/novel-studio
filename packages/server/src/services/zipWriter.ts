@@ -55,7 +55,7 @@ const CRC32_TABLE = (() => {
 })()
 
 /** Standard CRC-32 (IEEE 802.3, polynomial 0xEDB88320) over raw bytes. */
-function crc32(data: Buffer): number {
+export function crc32(data: Buffer): number {
   let crc = 0xffffffff
   for (let index = 0; index < data.length; index += 1) {
     crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ data[index]) & 0xff]
