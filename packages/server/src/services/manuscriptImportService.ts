@@ -1,0 +1,288 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { basename, extname, join } from 'node:path'
+import {
+  AppError,
+  type BlueprintDraft,
+  type ImportManuscriptInput,
+  type ManuscriptPreviewView,
+  type ProjectSummary
+} from '@novel-studio/core'
+import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import type { ProjectRegistry } from '../projects/registry'
+import { PROJECT_DB_FILE } from '../projects/workspace'
+import { BlueprintRepository } from '../repositories/blueprintRepository'
+import { ChapterRepository } from '../repositories/chapterRepository'
+import {
+  combineManuscriptFiles,
+  type ParsedManuscriptChapter,
+  type ParseManuscriptFile
+} from './manuscriptParser'
+
+const SUPPORTED_EXTENSIONS: readonly string[] = ['.md', '.markdown', '.txt']
+const SUMMARY_MAX_CHARACTERS = 200
+
+export interface ManuscriptImportServiceDeps {
+  registry: ProjectRegistry
+}
+
+interface ParsedManuscriptSource {
+  preview: ManuscriptPreviewView
+  chapters: ParsedManuscriptChapter[]
+}
+
+/** Maps a file name's lowercase extension to the parser kind, or null if unsupported. */
+function manuscriptKindFor(fileName: string): ParseManuscriptFile['kind'] | null {
+  const extension = extname(fileName).toLowerCase()
+  if (!SUPPORTED_EXTENSIONS.includes(extension)) {
+    return null
+  }
+  return extension === '.txt' ? 'text' : 'markdown'
+}
+
+/** Deterministic file ordering: zh-CN collation with a code-unit tie-break. */
+function compareFileNames(left: string, right: string): number {
+  const collated = left.localeCompare(right, 'zh-CN')
+  if (collated !== 0) {
+    return collated
+  }
+  if (left < right) {
+    return -1
+  }
+  return left > right ? 1 : 0
+}
+
+/**
+ * Collapses whitespace and truncates a chapter body to a deterministic active
+ * summary, falling back to the chapter title if the body has no visible text.
+ */
+function buildImportSummary(content: string, fallbackTitle: string): string {
+  const normalized = content.replace(/\s+/g, ' ').trim()
+  const summary = Array.from(normalized).slice(0, SUMMARY_MAX_CHARACTERS).join('')
+  if (summary.length > 0) {
+    return summary
+  }
+  const fallback = Array.from(fallbackTitle.trim()).slice(0, SUMMARY_MAX_CHARACTERS).join('')
+  return fallback.length > 0 ? fallback : '导入章节'
+}
+
+/**
+ * Builds the minimal approved-ready blueprint for an imported manuscript: one
+ * plan volume holding one chapter per parsed chapter, plus a single `must`
+ * anchor spanning the whole book. No entities or Bible entries are invented.
+ */
+function buildImportDraft(
+  title: string,
+  genre: string | null,
+  chapterTitles: readonly string[]
+): BlueprintDraft {
+  return {
+    premise: `导入的手稿《${title}》`,
+    storyContract: {
+      genre: genre ?? '',
+      tone: '',
+      themes: [],
+      audience: '',
+      endingDirection: ''
+    },
+    entities: [],
+    bibleEntries: [],
+    anchors: [
+      {
+        title: '导入手稿',
+        description: '手稿已作为定稿章节导入',
+        type: 'event',
+        hardness: 'must',
+        targetChapterStart: 1,
+        targetChapterEnd: chapterTitles.length
+      }
+    ],
+    plan: [
+      {
+        key: 'import-volume-1',
+        level: 'volume',
+        title: '正文',
+        summary: '导入的手稿正文',
+        beats: [],
+        children: chapterTitles.map((chapterTitle, index) => ({
+          key: `import-chapter-${index + 1}`,
+          level: 'chapter',
+          title: chapterTitle,
+          summary: '',
+          beats: [],
+          children: []
+        }))
+      }
+    ]
+  }
+}
+
+function parseSourcePreview(
+  sourceName: string,
+  files: readonly ParseManuscriptFile[],
+  sourceKind: ManuscriptPreviewView['sourceKind']
+): ParsedManuscriptSource {
+  const combined = combineManuscriptFiles(sourceName, files)
+  if (combined.chapters.length === 0) {
+    throw new AppError('INVALID_INPUT', '手稿内容为空')
+  }
+  return {
+    preview: {
+      suggestedTitle: combined.suggestedTitle,
+      chapters: combined.chapters.map(({ title, wordCount }) => ({ title, wordCount })),
+      totalWords: combined.totalWords,
+      sourceKind
+    },
+    chapters: combined.chapters
+  }
+}
+
+/**
+ * Imports a Markdown/text manuscript file or a flat folder of such files into
+ * a new project: validates and parses the source, creates the project, builds
+ * and approves the minimal blueprint, materializes planned chapters, and
+ * stores every parsed chapter as canon with a deterministic active summary.
+ * No AI calls or consistency ledger rows are produced.
+ */
+export class ManuscriptImportService {
+  private readonly registry: ProjectRegistry
+
+  constructor(deps: ManuscriptImportServiceDeps) {
+    this.registry = deps.registry
+  }
+
+  /** Validates a manuscript source and returns its parsed chapter preview. */
+  previewManuscript(sourcePath: string): ManuscriptPreviewView {
+    return this.readParsedManuscript(sourcePath).preview
+  }
+
+  /**
+   * Imports a manuscript as a new project. Preview/parse failures throw before
+   * any project is created; any failure after creation closes the database and
+   * discards the new project before rethrowing the original error.
+   */
+  importManuscript(input: ImportManuscriptInput): ProjectSummary {
+    const parsed = this.readParsedManuscript(input.path)
+    const title = input.title?.trim() || parsed.preview.suggestedTitle
+    if (title.trim().length === 0) {
+      throw new AppError('INVALID_INPUT', '项目标题不能为空')
+    }
+    const genre = input.genre?.trim() || null
+
+    const summary = this.registry.create({
+      title,
+      genre: genre ?? undefined,
+      permissionMode: 'director',
+      reviewPreset: 'standard'
+    })
+
+    let db: SqliteDatabase | null = null
+    try {
+      db = openSqlite(join(summary.folderPath, PROJECT_DB_FILE))
+      const blueprints = new BlueprintRepository(db)
+      const chapters = new ChapterRepository(db)
+
+      blueprints.saveDraft(
+        buildImportDraft(
+          title,
+          genre,
+          parsed.chapters.map((chapter) => chapter.title)
+        )
+      )
+      const view = blueprints.get()
+      if (view === null) {
+        throw new AppError('INTERNAL', '蓝图数据不存在')
+      }
+      const mustAnchor = view.anchors.find((anchor) => anchor.hardness === 'must')
+      if (mustAnchor === undefined) {
+        throw new AppError('INTERNAL', '缺少必选锚点')
+      }
+      blueprints.approveAnchor(mustAnchor.id)
+      blueprints.approve()
+
+      chapters.materializeFromPlan()
+      const materialized = chapters.list()
+      if (materialized.length !== parsed.chapters.length) {
+        throw new AppError('INTERNAL', '章节导入数量不匹配')
+      }
+
+      chapters.importCanonChapters(
+        materialized.map((chapter, index) => {
+          const parsedChapter = parsed.chapters[index]!
+          return {
+            chapterId: chapter.id,
+            content: parsedChapter.content,
+            summary: buildImportSummary(parsedChapter.content, parsedChapter.title)
+          }
+        })
+      )
+
+      db.close()
+      db = null
+      return this.registry.syncProjectSummary(summary.id)
+    } catch (error) {
+      if (db !== null) {
+        try {
+          db.close()
+        } catch {
+          // Preserve the original failure.
+        }
+      }
+      try {
+        this.registry.discardNewProject(summary.id)
+      } catch {
+        // Best-effort cleanup; preserve the original failure.
+      }
+      throw error
+    }
+  }
+
+  private readParsedManuscript(sourcePath: string): ParsedManuscriptSource {
+    const trimmedPath = sourcePath.trim()
+    if (trimmedPath.length === 0) {
+      throw new AppError('INVALID_INPUT', '请选择手稿文件或文件夹')
+    }
+    if (!existsSync(trimmedPath)) {
+      throw new AppError('NOT_FOUND', '手稿路径不存在')
+    }
+
+    const stats = statSync(trimmedPath)
+    if (stats.isDirectory()) {
+      return this.readFolder(trimmedPath)
+    }
+    if (!stats.isFile()) {
+      throw new AppError('INVALID_INPUT', '只支持 Markdown 或纯文本手稿')
+    }
+    return this.readFile(trimmedPath)
+  }
+
+  private readFile(filePath: string): ParsedManuscriptSource {
+    const kind = manuscriptKindFor(filePath)
+    if (kind === null) {
+      throw new AppError('INVALID_INPUT', '只支持 Markdown 或纯文本手稿')
+    }
+    const fileName = basename(filePath)
+    const content = readFileSync(filePath, 'utf8')
+    return parseSourcePreview(fileName, [{ fileName, content, kind }], 'file')
+  }
+
+  private readFolder(directoryPath: string): ParsedManuscriptSource {
+    const files: ParseManuscriptFile[] = readdirSync(directoryPath, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => ({ fileName: entry.name, kind: manuscriptKindFor(entry.name) }))
+      .filter(
+        (entry): entry is { fileName: string; kind: ParseManuscriptFile['kind'] } =>
+          entry.kind !== null
+      )
+      .sort((left, right) => compareFileNames(left.fileName, right.fileName))
+      .map(({ fileName, kind }) => ({
+        fileName,
+        content: readFileSync(join(directoryPath, fileName), 'utf8'),
+        kind
+      }))
+
+    if (files.length === 0) {
+      throw new AppError('INVALID_INPUT', '只支持 Markdown 或纯文本手稿')
+    }
+    return parseSourcePreview(basename(directoryPath), files, 'folder')
+  }
+}

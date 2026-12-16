@@ -5563,3 +5563,315 @@ describe('BlueprintRepository chapter lock', () => {
     }
   })
 })
+
+describe('ChapterRepository.importCanonChapters', () => {
+  it('writes canon revisions, active summaries, chapter state and audit rows byte-exact', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second, third] = fixture.chapters.list()
+      const firstContent = '# 第一章 雨夜\r\n\r\n雨落在城墙上。\r\n\r\n- **钟声**  \r\n'
+      const secondContent = '第二段。\n\n第二段续行。'
+      const firstWordCount = countCharacters(firstContent)
+      const secondWordCount = countCharacters(secondContent)
+
+      fixture.chapters.importCanonChapters([
+        { chapterId: first!.id, content: firstContent, summary: '  雨夜摘要  ' },
+        { chapterId: second!.id, content: secondContent, summary: '第二章摘要' }
+      ])
+
+      const listed = fixture.chapters.list()
+      expect(listed.map((chapter) => chapter.title)).toEqual([
+        first!.title,
+        second!.title,
+        third!.title
+      ])
+      expect(listed.map((chapter) => chapter.status)).toEqual(['canon', 'canon', 'planned'])
+      expect(listed.map((chapter) => chapter.wordCount)).toEqual([
+        firstWordCount,
+        secondWordCount,
+        0
+      ])
+
+      const auditRows = readAuditRows(fixture.sqlite)
+      const expectations = [
+        {
+          chapter: first!,
+          content: firstContent,
+          expectedSummary: '雨夜摘要'
+        },
+        {
+          chapter: second!,
+          content: secondContent,
+          expectedSummary: '第二章摘要'
+        }
+      ]
+
+      for (const { chapter, content, expectedSummary } of expectations) {
+        const rawRevisions = fixture.sqlite
+          .prepare<[string], Record<string, unknown>>(
+            'SELECT * FROM chapter_revisions WHERE chapter_id = ? ORDER BY revision_no'
+          )
+          .all(chapter.id)
+        expect(rawRevisions).toHaveLength(1)
+        const revision = rawRevisions[0]!
+        expect(revision).toMatchObject({
+          chapter_id: chapter.id,
+          revision_no: 1,
+          parent_revision_id: null,
+          content_text: content,
+          content_json: null,
+          format: 'markdown',
+          source: 'human',
+          model: null,
+          prompt_version_id: null,
+          context_json: null,
+          status: 'canon',
+          word_count: countCharacters(content),
+          diff_summary: null,
+          analysis_status: 'none',
+          analysis_error: null,
+          approved_at: expect.any(String),
+          created_at: expect.any(String)
+        })
+        expect(revision.root_revision_id).toBe(revision.id)
+        expect(revision.approved_at).toBe(revision.created_at)
+
+        const rawSummaries = fixture.sqlite
+          .prepare<[string], Record<string, unknown>>(
+            "SELECT * FROM summaries WHERE scope = 'chapter' AND target_id = ? AND level = 1"
+          )
+          .all(chapter.id)
+        expect(rawSummaries).toHaveLength(1)
+        const summary = rawSummaries[0]!
+        expect(summary).toMatchObject({
+          target_id: chapter.id,
+          content: expectedSummary,
+          source_revision_ids_json: JSON.stringify([revision.id]),
+          version: 1,
+          status: 'active',
+          model: null,
+          created_at: revision.created_at,
+          updated_at: revision.created_at
+        })
+
+        const chapterRow = fixture.sqlite
+          .prepare<[string], Record<string, unknown>>('SELECT * FROM chapters WHERE id = ?')
+          .get(chapter.id)!
+        expect(chapterRow).toMatchObject({
+          status: 'canon',
+          canon_revision_id: revision.id,
+          word_count: countCharacters(content),
+          summary_id: summary.id,
+          consistency_status: 'ok',
+          stale_since: null,
+          verified_ledger_version: 0,
+          updated_at: revision.created_at
+        })
+
+        const createAudit = auditRows.find(
+          (row) => row.entity_type === 'chapter' && row.entity_id === chapter.id
+        )
+        expect(createAudit).toMatchObject({
+          action: 'create',
+          actor: 'user',
+          before_json: null,
+          after_json: JSON.stringify({ revisionId: revision.id, summaryId: summary.id }),
+          model: null,
+          prompt_version_id: null,
+          reason: '导入手稿',
+          created_at: revision.created_at
+        })
+
+        const view = fixture.chapters.get(chapter.id)
+        expect(view.chapter).toMatchObject({
+          status: 'canon',
+          canonRevisionId: revision.id,
+          wordCount: countCharacters(content),
+          summaryId: summary.id,
+          consistencyStatus: 'ok',
+          staleSince: null,
+          verifiedLedgerVersion: 0
+        })
+        expect(view.plan.title).toBe(chapter.title)
+        expect(view.revision).toMatchObject({
+          id: revision.id,
+          chapterId: chapter.id,
+          revisionNo: 1,
+          parentRevisionId: null,
+          rootRevisionId: revision.id,
+          content,
+          format: 'markdown',
+          source: 'human',
+          model: null,
+          promptVersionId: null,
+          status: 'canon',
+          wordCount: countCharacters(content),
+          diffSummary: null,
+          analysisStatus: 'none',
+          analysisError: null,
+          createdAt: revision.created_at,
+          approvedAt: revision.created_at
+        })
+        expect(view.summary).toBe(expectedSummary)
+        expect(fixture.chapters.listRevisions(chapter.id).map((item) => item.id)).toEqual([
+          revision.id
+        ])
+      }
+
+      expect(readChapterRevisionRows(fixture.sqlite, third!.id)).toEqual([])
+      expect(readChapterSummaryRows(fixture.sqlite, third!.id)).toEqual([])
+      expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(2)
+      expect(countTableRows(fixture.sqlite, 'summaries')).toBe(2)
+      expect(
+        auditRows.filter((row) => row.entity_type === 'chapter' && row.action === 'create')
+      ).toHaveLength(2)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rolls back the whole batch when a later item is invalid', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const [first, second] = fixture.chapters.list()
+      const error = captureAppError(() =>
+        fixture.chapters.importCanonChapters([
+          { chapterId: first!.id, content: '第一段。', summary: '第一段摘要。' },
+          { chapterId: second!.id, content: '第二段。', summary: '   ' }
+        ])
+      )
+      expect(error).toMatchObject({ code: 'INVALID_INPUT', message: '章节摘要不能为空' })
+
+      for (const chapter of [first!, second!]) {
+        expect(readChapterRevisionRows(fixture.sqlite, chapter.id)).toEqual([])
+        expect(readChapterSummaryRows(fixture.sqlite, chapter.id)).toEqual([])
+        const row = fixture.sqlite
+          .prepare<[string], Record<string, unknown>>('SELECT * FROM chapters WHERE id = ?')
+          .get(chapter.id)!
+        expect(row).toMatchObject({
+          status: 'planned',
+          canon_revision_id: null,
+          summary_id: null,
+          word_count: 0,
+          stale_since: null,
+          verified_ledger_version: 0
+        })
+      }
+      expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'summaries')).toBe(0)
+      expect(
+        readAuditRows(fixture.sqlite).filter(
+          (row) => row.entity_type === 'chapter' && row.action === 'create'
+        )
+      ).toEqual([])
+      expect(fixture.chapters.list().map((chapter) => chapter.status)).toEqual([
+        'planned',
+        'planned',
+        'planned'
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects a missing chapter id', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const error = captureAppError(() =>
+        fixture.chapters.importCanonChapters([
+          { chapterId: 'missing-chapter', content: '正文。', summary: '摘要。' }
+        ])
+      )
+      expect(error).toMatchObject({ code: 'NOT_FOUND', message: '章节不存在' })
+      expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'summaries')).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects chapters that are not planned', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapter = fixture.chapters.list()[0]!
+      for (const status of ['drafting', 'reviewing', 'canon']) {
+        fixture.sqlite
+          .prepare<[string, string]>('UPDATE chapters SET status = ? WHERE id = ?')
+          .run(status, chapter.id)
+        const error = captureAppError(() =>
+          fixture.chapters.importCanonChapters([
+            { chapterId: chapter.id, content: '正文。', summary: '摘要。' }
+          ])
+        )
+        expect(error).toMatchObject({
+          code: 'INVALID_INPUT',
+          message: '只能导入到尚未写入正文的章节'
+        })
+      }
+      expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'summaries')).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects a planned chapter that already has revisions', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapter = fixture.chapters.list()[0]!
+      fixture.chapters.createDraft(
+        chapter.id,
+        { content: '已有草稿。', summary: '已有摘要。' },
+        { model: null, promptVersionId: null, source: 'human' }
+      )
+      fixture.sqlite
+        .prepare<[string]>("UPDATE chapters SET status = 'planned' WHERE id = ?")
+        .run(chapter.id)
+
+      const error = captureAppError(() =>
+        fixture.chapters.importCanonChapters([
+          { chapterId: chapter.id, content: '导入正文。', summary: '导入摘要。' }
+        ])
+      )
+      expect(error).toMatchObject({
+        code: 'INVALID_INPUT',
+        message: '只能导入到尚未写入正文的章节'
+      })
+      expect(readChapterRevisionRows(fixture.sqlite, chapter.id)).toHaveLength(1)
+      expect(readChapterSummaryRows(fixture.sqlite, chapter.id)).toHaveLength(1)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects blank content and summary after trimming whitespace', () => {
+    const fixture = createMaterializedFixture()
+    try {
+      const chapter = fixture.chapters.list()[0]!
+
+      for (const content of ['', ' \n\t ']) {
+        const error = captureAppError(() =>
+          fixture.chapters.importCanonChapters([
+            { chapterId: chapter.id, content, summary: '摘要。' }
+          ])
+        )
+        expect(error).toMatchObject({ code: 'INVALID_INPUT', message: '章节内容不能为空' })
+      }
+
+      for (const summary of ['', ' \n\t ']) {
+        const error = captureAppError(() =>
+          fixture.chapters.importCanonChapters([
+            { chapterId: chapter.id, content: '正文。', summary }
+          ])
+        )
+        expect(error).toMatchObject({ code: 'INVALID_INPUT', message: '章节摘要不能为空' })
+      }
+
+      expect(countTableRows(fixture.sqlite, 'chapter_revisions')).toBe(0)
+      expect(countTableRows(fixture.sqlite, 'summaries')).toBe(0)
+      expect(fixture.chapters.list()[0]!.status).toBe('planned')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})

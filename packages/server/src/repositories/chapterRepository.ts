@@ -748,6 +748,126 @@ export class ChapterRepository {
   }
 
   /**
+   * Imports parsed manuscript chapters as canon in one transaction. Each item
+   * targets a planned chapter with no existing revisions: the body becomes a
+   * `human` canon revision 1 (stored byte-exact), a trimmed deterministic
+   * summary becomes the active L1 chapter summary, the chapter flips to
+   * `canon` with its word count and summary pointer, and a `chapter`/`create`
+   * audit row is recorded. Any invalid item rolls the entire batch back.
+   */
+  importCanonChapters(
+    items: readonly { chapterId: string; content: string; summary: string }[]
+  ): void {
+    const now = nowIso()
+
+    this.db.transaction((tx) => {
+      for (const item of items) {
+        const chapter = tx
+          .select({ id: chapters.id, status: chapters.status })
+          .from(chapters)
+          .where(eq(chapters.id, item.chapterId))
+          .get()
+        if (chapter === undefined) {
+          throw new AppError('NOT_FOUND', '章节不存在')
+        }
+        if (chapter.status !== 'planned') {
+          throw new AppError('INVALID_INPUT', '只能导入到尚未写入正文的章节')
+        }
+        const existingRevision = tx
+          .select({ id: chapterRevisions.id })
+          .from(chapterRevisions)
+          .where(eq(chapterRevisions.chapterId, item.chapterId))
+          .limit(1)
+          .get()
+        if (existingRevision !== undefined) {
+          throw new AppError('INVALID_INPUT', '只能导入到尚未写入正文的章节')
+        }
+        if (item.content.trim().length === 0) {
+          throw new AppError('INVALID_INPUT', '章节内容不能为空')
+        }
+        const summaryContent = item.summary.trim()
+        if (summaryContent.length === 0) {
+          throw new AppError('INVALID_INPUT', '章节摘要不能为空')
+        }
+
+        const revisionId = newId()
+        const summaryId = newId()
+        const wordCount = countCharacters(item.content)
+
+        tx.insert(chapterRevisions)
+          .values({
+            id: revisionId,
+            chapterId: item.chapterId,
+            revisionNo: 1,
+            parentRevisionId: null,
+            rootRevisionId: revisionId,
+            contentText: item.content,
+            contentJson: null,
+            format: 'markdown',
+            source: 'human',
+            model: null,
+            promptVersionId: null,
+            contextJson: null,
+            status: 'canon',
+            wordCount,
+            diffSummary: null,
+            analysisStatus: 'none',
+            analysisError: null,
+            createdAt: now,
+            approvedAt: now
+          })
+          .run()
+
+        tx.insert(summaries)
+          .values({
+            id: summaryId,
+            scope: 'chapter',
+            targetId: item.chapterId,
+            level: 1,
+            content: summaryContent,
+            sourceRevisionIdsJson: [revisionId],
+            version: 1,
+            status: 'active',
+            model: null,
+            createdAt: now,
+            updatedAt: now
+          })
+          .run()
+
+        tx.update(chapters)
+          .set({
+            status: 'canon',
+            canonRevisionId: revisionId,
+            wordCount,
+            summaryId,
+            consistencyStatus: 'ok',
+            staleSince: null,
+            verifiedLedgerVersion: 0,
+            updatedAt: now
+          })
+          .where(eq(chapters.id, item.chapterId))
+          .run()
+
+        tx.insert(auditLog)
+          .values({
+            id: newId(),
+            entityType: 'chapter',
+            entityId: item.chapterId,
+            action: 'create',
+            actor: 'user',
+            model: null,
+            promptVersionId: null,
+            beforeJson: null,
+            afterJson: JSON.stringify({ revisionId, summaryId }),
+            reason: '导入手稿',
+            createdAt: now
+          })
+          .run()
+      }
+    })
+  }
+
+  /**
    * Stages a rollback draft for a canon chapter from a superseded canon
    * revision. In one transaction it copies the target revision's body, format,
    * and word count into a new draft revision parented to the current canon,
