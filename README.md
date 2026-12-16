@@ -1,22 +1,28 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M7 故事医生与版本回滚**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M8 导入与出版导出**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
 M4 的手动章级（L1）语义审阅与问题驳回、草稿候选接受/拒绝、生成上下文快照检查器、项目级
 token 用量，M5 的已定稿章节分支修订与影响预览、确定性事实依赖影响分析、change set/
 影响项/一致性债、修复草稿任务、事实纠正与持久 override（抑制/替换/补充）、带理由和范围且
-可撤销的 L0 硬冲突例外，以及 M6 的项目级文风档案（生成上下文与 L1 提示词注入）、预算化的
-卷级（L2）与全书（L3）建议性审阅及项目级审阅收件箱、Canon 导出快照（Markdown/JSON，含未
-解决阻断影响项门禁与库级导出账本）和项目重开时的孤儿任务清理之上，M7 加入故事医生
-（自然语言事实账本修正提案：预算化只读上下文、严格 AI 输出校验与持久化提案、只读影响预览、
-原子应用/拒绝/撤销，绝不修改章节正文或摘要）以及章节版本历史与回滚（列出全部版本、从
-`superseded` 历史版本创建逐字节复制的新草稿并回退历史摘要、记录 `rollback` 审计，经正常
-分析+定稿后恢复账本，旧版本永久保留）。影响分析仍只覆盖确定性事实依赖；手稿/文件夹导入、
-DOCX/ePub/PDF 导出、Bible/规划/锚点影响、LLM 语义影响与递归依赖闭包、货币成本估算/预算、
-批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体合并/实体进展线、评测 harness、
-规划/锚点编辑、多服务商管理与 userData 路径迁移/清理留待 M8+。
+可撤销的 L0 硬冲突例外，M6 的项目级文风档案（生成上下文与 L1 提示词注入）、预算化的
+卷级（L2）与全书（L3）建议性审阅及项目级审阅收件箱、Canon 导出快照（M6 起支持
+Markdown/JSON，M8 扩展 DOCX/ePub，含未解决阻断影响项门禁与库级导出账本）和项目重开时的
+孤儿任务清理，以及 M7 的故事医生（自然语言事实账本修正提案：预算化只读上下文、严格 AI
+输出校验与持久化提案、只读影响预览、原子应用/拒绝/撤销，绝不修改章节正文或摘要）和章节
+版本历史与回滚（列出全部版本、从 `superseded` 历史版本创建逐字节复制的新草稿并回退历史
+摘要、记录 `rollback` 审计，经正常分析+定稿后恢复账本，旧版本永久保留）之上，M8 加入
+项目文件夹导入（把已有 Novel Studio 项目文件夹克隆到本地书库并获得新项目 id，源文件夹不被
+修改，`project.lock` 不复制）、Markdown/纯文本手稿导入（预览切章 → 创建项目与已批准最小
+蓝图 → 章节定稿/版本/摘要/审计与同步计数，导入阶段不调用 AI、不生成事实），以及基于既有
+Canon 导出快照流程的 DOCX（最小 OOXML）与 ePub 3 出版导出（仅含已定稿章节，沿用未解决
+高严重度阻断影响项门禁与 `running`→`done`/`error` 导出账本）。影响分析仍只覆盖确定性事实
+依赖；PDF 导出/字体嵌入、导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与递归
+依赖闭包、货币成本估算/预算、批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体合并/
+实体进展线、评测 harness、规划/锚点编辑、多服务商管理、项目文件夹导出/压缩分享/备份分享、
+系列/多窗口与 userData 路径迁移/清理留待 M9+。
 
 ## 环境要求
 
@@ -127,9 +133,13 @@ npm run typecheck && npm test && npm run lint && npm run build
   首章定稿无 change set 与依赖重建）和 `packages/server/src/integration/m6Flow.test.ts`
   （文风档案保存 → 上下文/L1 提示词注入与缺席对照；L2 卷级（仅未回收伏笔）/L3 全书（全部
   伏笔）审阅任务 → 收件箱映射、驳回去重与替换 → 无账本写入；导出门禁（写 `error` 账本行）
-  → 解决 → Markdown/JSON 快照与 `done` 账本行 → 未支持格式拒绝（写 `error` 账本行））与
+  → 解决 → Markdown/JSON 快照与 `done` 账本行 → 未支持格式拒绝（写 `error` 账本行））、
   `packages/server/src/integration/m7Flow.test.ts`（故事医生 `story_doctor` 任务 → 提示词安全与
-  只读预览 → 应用/撤销/拒绝与无效 AI 输出；版本历史 → 回滚草稿 → 分析+定稿）作为等价验证。
+  只读预览 → 应用/撤销/拒绝与无效 AI 输出；版本历史 → 回滚草稿 → 分析+定稿）与
+  `packages/server/src/integration/m8Flow.test.ts`（手稿预览/导入 → 已批准最小蓝图、canon
+  章节/摘要/审计与失败清理；独立项目文件夹克隆导入 → 新 id/清单与 DB id 改写/锁定文件排除/
+  源不变/重复导入/错误源拒绝；DOCX/ePub 阻断门禁 → 解决 → ZIP 结构/清单/mimetype/章节内容与
+  草稿排除 → Markdown/JSON 仍可用 → PDF 拒绝与导出账本）作为等价验证。
 
 清单：
 
@@ -176,23 +186,28 @@ npm run typecheck && npm test && npm run lint && npm run build
     确认已驳回的问题不再出现、其余旧问题被“已被新一轮卷级审阅替换”关闭并生成新一轮问题。
     再运行全书（L3）审阅，确认出现 L3 问题、用量记录 `review_l2`/`review_l3`，且 L2/L3 问题
     不阻断定稿或导出。
-17. M6 导出门禁：在一致性页保留或制造一条未处理（pending）的 `blocker` 影响项，确认一致性
-    页“导出”区的“导出 Markdown”/“导出 JSON”按钮禁用，并显示提示“存在未处理的高严重度
-    影响项，暂不能导出。”（`exports:snapshot` 服务端对直接调用返回的 typed 错误
-    `存在未解决的高严重度一致性影响项，暂不能导出` 并记录一条 `error` 导出账本行、不建
-    目录，由服务/IPC 自动化测试覆盖，界面在按钮禁用时不会发起调用）；将影响项驳回或标为
-    例外后按钮恢复可用。
-18. M6 导出：在一致性页“导出”区分别点击“导出 Markdown”与“导出 JSON”，确认项目文件夹
-    `exports/<id>/` 生成快照——Markdown 含 `manifest.json` 与 `manuscript/NNN-标题.md`，
-    JSON 含 `bible.json`/`plan.json`/`facts.jsonl`/`foreshadows.json`/`summaries.json`
-    与 `manifest.json`；确认 canon 章节正文/摘要/账本只包含已定稿内容（草稿正文、草稿摘要
-    不出现，正文与 canon 版本一致），但 `plan.json` 仍包含全部已批准计划项（含未定稿章节
-    的计划元数据）；成功写出后 `library.db` 导出账本新增一条 `done` 行。每次导出调用
-    都会先写 `running` 行再转为 `done`/`error`：格式/门禁/无 canon 等前置拒绝写 `error`
-    行但不建目录；收集/写出/账本终态更新失败时清理目录、尽力写 `error` 行并返回
-    `导出失败，请稍后重试`。界面仅提供 Markdown/JSON 两个导出按钮；
-    DOCX/ePub/PDF 的 `只支持导出 Markdown 或 JSON 快照` 拒绝（同样写 `error` 行且不建
-    目录）由服务/IPC 自动化测试验证。
+17. M6/M8 导出门禁：在一致性页保留或制造一条未处理（pending）的 `blocker` 影响项，确认一致性
+    页“导出”区的“导出 Markdown”/“导出 JSON”/“导出 DOCX”/“导出 ePub”四个按钮全部禁用，
+    并显示提示“存在未处理的高严重度影响项，暂不能导出。”（`exports:snapshot` 服务端对直接
+    调用返回的 typed 错误 `存在未解决的高严重度一致性影响项，暂不能导出` 并记录一条 `error`
+    导出账本行、不建目录，由服务/IPC 自动化测试覆盖，界面在按钮禁用时不会发起调用）；将影响项
+    驳回或标为例外后四个按钮恢复可用。
+18. M6/M8 导出：在一致性页“导出”区分别点击“导出 Markdown”“导出 JSON”“导出 DOCX”与
+    “导出 ePub”，确认项目文件夹 `exports/<id>/` 生成快照——Markdown 含 `manifest.json` 与
+    `manuscript/NNN-标题.md`；JSON 含 `bible.json`/`plan.json`/`facts.jsonl`/
+    `foreshadows.json`/`summaries.json` 与 `manifest.json`；DOCX 含 `manifest.json` 与
+    `<安全书名>.docx`（ZIP 内 `[Content_Types].xml`/`_rels/.rels`/`word/document.xml`，
+    标题、章节标题与正文以 XML 转义）；ePub 含 `manifest.json` 与 `<安全书名>.epub`（ZIP 内
+    `mimetype` 首先且不压缩为 `application/epub+zip`，另有 `META-INF/container.xml`、
+    `OEBPS/content.opf`、`OEBPS/nav.xhtml`、`OEBPS/styles.css`、`OEBPS/chapter-NNN.xhtml`）；
+    确认 canon 章节正文/摘要/账本只包含已定稿内容（草稿正文、草稿摘要与 drafting 章节不出现，
+    正文与 canon 版本一致），但 `plan.json` 仍包含全部已批准计划项（含未定稿章节的计划元数据）；
+    成功写出后 `library.db` 导出账本新增一条 `done` 行且 `path` 存在。每次导出调用都会先写
+    `running` 行再转为 `done`/`error`：格式/门禁/无 canon 等前置拒绝写 `error` 行但不建目录；
+    收集/写出/账本终态更新失败时清理目录、尽力写 `error` 行并返回 `导出失败，请稍后重试`。
+    界面提供 Markdown/JSON/DOCX/ePub 四个导出按钮，不提供 PDF 按钮；PDF 的
+    `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` 拒绝（同样写 `error` 行且不建目录）由
+    服务/IPC 自动化测试验证。
 19. M6 孤儿任务（可选）：在任务运行期间直接退出应用后重新打开项目，确认遗留的
     queued/running/paused 任务被标记为 `error`（应用重启，任务已中断），不阻塞导航，也不会
     自动恢复。
@@ -216,7 +231,30 @@ npm run typecheck && npm test && npm run lint && npm run build
     账本事实恢复为历史版本内容且产生 chapter 范围 change set。非已定稿章节/当前定稿/已有草稿等
     typed 错误（`只有已定稿章节可以回滚`/`目标版本已是当前定稿`/`章节已有未定稿的草稿`）
     由服务与 IPC 自动化测试覆盖。
-22. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+22. M8 导入项目文件夹：在库首页点“导入”进入导入页，切到“导入项目文件夹”标签页；点
+    “选择文件夹”或直接填写包含 `project.json` 与 `project.db` 的项目文件夹路径，点
+    “导入项目文件夹”，确认自动打开导入后的新项目——书库新增一条项目行（新项目 id 与原项目
+    不同，源文件夹与其 `project.json`/`project.db` 不被修改，源文件夹内的 `project.lock`
+    不复制），章数与字数和导入项目一致；对同一源文件夹再次导入应得到第二个独立项目。空白
+    路径提示 `请选择项目文件夹`；工作区内项目文件夹、缺少 `project.json`/`project.db`、无效
+    清单、损坏数据库或 schema 过新（`SCHEMA_TOO_NEW`）以“导入失败”与 typed 文案拒绝且不留下
+    目标文件夹或书库行。
+23. M8 导入手稿：在导入页“导入手稿”标签页点“选择文件”或“选择文件夹”（或手动填写路径），
+    点“解析手稿”，确认出现“手稿预览”（`共 N 章 · 约 M 字` 与章节标题/字数）并自动预填
+    “项目标题”；按需修改“项目标题”与“类型（可选）”（留空时使用建议标题、类型为空），点
+    “导入手稿”，确认自动打开新项目，蓝图已批准（前提 `导入的手稿《书名》`、单卷“正文”+每章
+    计划项、必选锚点“导入手稿”），章节全部为已定稿且正文与解析结果逐字节一致、摘要为确定性
+    规范化文本，事实与一致性债为空（导入不调用 AI）。空白路径提示 `请选择手稿文件或文件夹`；
+    缺失、不支持、空手稿以“解析失败”/“导入失败”与 typed 文案拒绝且不创建项目。
+24. M8 DOCX/ePub 导出：在一致性页有未处理 `blocker` 影响项时，确认四个导出按钮禁用并显示
+    `存在未处理的高严重度影响项，暂不能导出。`；驳回或标为例外后分别点击“导出 DOCX”和
+    “导出 ePub”，确认出现 `已导出：<项目文件夹>/exports/<id>` 与 `DOCX`/`ePub` 标记，并在
+    该目录确认 `manifest.json` 与 `<书名>.docx`/`<书名>.epub` 存在；用 ZIP 工具确认 DOCX 的
+    `word/document.xml` 与 ePub 的 `OEBPS/chapter-NNN.xhtml` 只含已定稿章节正文，不包含草稿
+    或 drafting 章节。PDF 导出无界面入口，服务端 `exports:snapshot({ format: 'pdf' })` 的
+    `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` typed 错误与 `error` 账本行由自动化测试
+    覆盖。
+25. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -432,16 +470,18 @@ npm run typecheck && npm test && npm run lint && npm run build
   不重报（原问题保持驳回），重新运行会把同层同范围仍 `open` 的旧问题以“已被新一轮卷级/
   全书审阅替换”关闭并写入新一轮问题。收件箱可填写理由驳回非阻断问题；`open` 的 L0
   `blocker` 仍拒绝驳回（请修复或标为例外）。
-- **导出快照与门禁**：`exports:snapshot` 只支持 `markdown`（`manifest.json` +
-  `manuscript/NNN-标题.md`）与 `json`（`bible.json`/`plan.json`/`facts.jsonl`/
-  `foreshadows.json`/`summaries.json` + `manifest.json`）；写出到
-  `<项目文件夹>/exports/<exportId>/`（`manifest.json` 记录 `schemaVersion`/`projectId`/
-  `title`/`format`/`exportedAt`/章节或文件列表）。canon 章节正文、`active` 摘要与当前账本
-  数据只包含已定稿内容；草稿章节正文/摘要与 superseded 内容不会进入导出，但
-  `plan.json`/`planItems` 仍包含全部已批准计划项（含未定稿章节的计划元数据）。存在任意
-  `pending` 的 `blocker` 影响项时以 `存在未解决的高严重度一致性影响项，暂不能导出` 拒绝；
-  无已定稿章节时以 `没有可导出的已定稿章节` 拒绝；DOCX/ePub/PDF 等未支持格式以
-  `只支持导出 Markdown 或 JSON 快照` 拒绝。每次 `exportSnapshot` 调用都会先在
+- **导出快照与门禁**：`exports:snapshot` 支持 `markdown`（`manifest.json` +
+  `manuscript/NNN-标题.md`）、`json`（`bible.json`/`plan.json`/`facts.jsonl`/
+  `foreshadows.json`/`summaries.json` + `manifest.json`），以及 M8 扩展的 `docx` 与 `epub`
+  （最小 OOXML / ePub 3 ZIP 与各自 `manifest.json`，生成细节见“M8 范围与限制”与
+  `docs/02-data-model.md` §4.15）；写出到 `<项目文件夹>/exports/<exportId>/`
+  （`manifest.json` 记录 `schemaVersion`/`projectId`/`title`/`format`/`exportedAt`/
+  章节或文件列表）。canon 章节正文、`active` 摘要与当前账本数据只包含已定稿内容；草稿章节
+  正文/摘要与 superseded 内容不会进入导出，但 `plan.json`/`planItems` 仍包含全部已批准计划项
+  （含未定稿章节的计划元数据）。存在任意 `pending` 的 `blocker` 影响项时以
+  `存在未解决的高严重度一致性影响项，暂不能导出` 拒绝；无已定稿章节时以
+  `没有可导出的已定稿章节` 拒绝；`pdf` 等未支持格式以
+  `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` 拒绝。每次 `exportSnapshot` 调用都会先在
   `library.db.exports` 写入一行 `running`，随后转为 `done` 或 `error`。上述前置拒绝
   （未支持格式、pending blocker 门禁、无 canon 章节）会写入 `error` 账本行（保留原始
   `INVALID_INPUT` 消息）、不创建快照目录，并抛出原 typed 错误。收集快照、写文件或把账本行
@@ -456,15 +496,15 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **Schema 版本**：`project.db` 升至 v7（新增 `style_profiles`）；`library.db` 升至 v2（新增
   `exports`）。均为 forward-only，旧数据保留；更高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
 - **限制与边界**：L2/L3 仅手动触发（无自动卷级/全书审阅，也无批量审阅/取消）；长线审阅
-  上下文只来自摘要/规划/状态切片事实/伏笔/角色卡，不读取草稿正文；导出仅 Markdown/JSON，不包含
-  封面/插图/排版/电子书打包，不做导出取消；文风档案仅项目级且不提供评分或质量门禁；L1
-  审阅仍使用完整上下文（无独立 token 预算）；影响引擎仍只覆盖确定性事实依赖；成本只记录
-  token，无货币估算/预算限额。
-- **M7+ 推迟（R8）**：手稿/文件夹导入；DOCX/ePub/PDF 导出；故事医生自然语言修正提案
-  （`fact_corrections`）；Bible/规划/锚点影响；回滚 UI；评测 harness；批量收件箱动作与导出
-  取消；货币成本估算/预算；L1 审阅上下文 token 预算；自动 L2 触发；跨章并行/批量生成；
-  人物级文风档案；多服务商管理；规划/锚点编辑；新实体抽取、实体合并与实体进展线；LLM 语义
-  影响与递归依赖闭包；用户数据路径迁移/清理。
+  上下文只来自摘要/规划/状态切片事实/伏笔/角色卡，不读取草稿正文；M6 时导出仅 Markdown/JSON，
+  M8 已扩展 DOCX/ePub 出版导出（仍不含 PDF 字体嵌入、封面/插图/排版，也不做导出取消）；文风
+  档案仅项目级且不提供评分或质量门禁；L1 审阅仍使用完整上下文（无独立 token 预算）；影响
+  引擎仍只覆盖确定性事实依赖；成本只记录 token，无货币估算/预算限额。
+- **M7+ 推迟（R8）**：M7 已落地故事医生与回滚 UI，M8 已落地手稿/文件夹导入与 DOCX/ePub 导出
+  （见“M8 范围与限制”）；PDF 导出/字体嵌入仍推迟。故事医生之外的 Bible/规划/锚点影响、评测
+  harness、批量收件箱动作与导出取消、货币成本估算/预算、L1 审阅上下文 token 预算、自动 L2
+  触发、跨章并行/批量生成、人物级文风档案、多服务商管理、规划/锚点编辑、新实体抽取、实体
+  合并与实体进展线、LLM 语义影响与递归依赖闭包、用户数据路径迁移/清理仍留待 M9+。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m6Flow.test.ts` 作为等价
   验证：临时工作区 + 真实 `library.db`（v3）/`project.db`（v8）、2 卷 4 章批准蓝图、仓储/
   服务/任务与 `FakeAiProvider`，覆盖文风档案保存 → 上下文与 L1 提示词（含缺席对照、不阻断
@@ -472,7 +512,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   无账本写入 → 驳回 → 重跑去重与替换 → L3 全书任务（全部伏笔含已回收）与实体名解析（R11）
   → 无事实/change set/影响项；`pending blocker` 影响项的导出门禁（写 `error` 行、不建目录）
   → 解决 → Markdown/JSON 快照（草稿排除、正文逐字节一致、manifest 清单与 `done` 账本行）
-  → 未支持格式拒绝（写 `error` 行、不建目录）；全程无网络。
+  → 未支持格式拒绝（写 `error` 行、不建目录；M8 起 DOCX/ePub 已支持，仅 PDF 被拒绝，新文案见
+  “M8 范围与限制”）；全程无网络。
 
 ## M7 范围与限制
 
@@ -564,10 +605,13 @@ npm run typecheck && npm test && npm run lint && npm run build
   查看器）；故事医生一次提案最多 8 条、完整渲染上下文 10k tokens（含标题与省略标记）/160 事实；
   成本仍只记 token，无货币
   预算/限额；不提供故事医生任务取消按钮或批量操作。
-- **M8+ 推迟**：手稿/文件夹导入；DOCX/ePub/PDF 导出；Bible/规划/锚点影响；LLM 语义影响与递归
-  依赖传递闭包；货币成本估算/预算；批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并
-  与实体进展线；评测 harness；规划/锚点编辑；多服务商管理；userData 路径迁移/清理。M1–M6 已
-  落地的约束（R17/R18 存活任务门禁、草稿/Canon 分离、L0 门禁、L2/L3 建议性、导出门禁等）继续生效。
+- **M8+ 推迟**：M8 已落地手稿/文件夹导入与 DOCX/ePub 出版导出（见“M8 范围与限制”）；仍推迟的
+  包括 PDF 导出与字体嵌入、导入时 AI 抽取实体/事实/摘要候选、项目文件夹导出/压缩分享/备份分享、
+  Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算；批量收件箱动作与导出
+  取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；多服务商
+  管理；系列/多窗口；userData 路径迁移/清理。M1–M7 已落地的约束（R17/R18 存活任务门禁、草稿/
+  Canon 分离、L0 门禁、L2/L3 建议性、导出门禁与账本、故事医生只改账本、回滚草稿需正常分析+定稿等）
+  继续生效。
 - **手动冒烟（M7，可选，需真实 provider/key）**：见上方“手动冒烟（Electron）”步骤 20–21；本环境
   未执行 Electron 手动冒烟（无真实 provider/key），M7 行为由自动化测试等价覆盖。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m7Flow.test.ts` 作为等价验证：
@@ -575,8 +619,111 @@ npm run typecheck && npm test && npm run lint && npm run build
   仓储/服务/任务与 `FakeAiProvider`，覆盖故事医生任务/提示词安全/只读预览/应用/撤销/拒绝/无效
   AI 输出，以及版本列表/回滚校验/回滚草稿（历史摘要+审计）/分析+重新定稿，全程无网络。
 
+## M8 范围与限制
+
+- **已实现（M8）**：项目文件夹导入（克隆到本地书库）、Markdown/纯文本手稿文件或文件夹导入
+  （预览 → 项目 + 已批准最小蓝图 + 定稿章节/版本/摘要/审计），以及 Canon 快照的 DOCX（最小
+  OOXML）与 ePub 3 出版导出；库首页“导入”入口与导入页、路径选择器、一致性页 DOCX/ePub 导出
+  按钮，IPC 通道 59→63（`app:pickPath`、`projects:importFolder`、
+  `projects:previewManuscript`、`projects:importManuscript`）。
+- **项目文件夹导入**：`ProjectRegistry.importFolder(sourcePath)` 始终把源文件夹**克隆**为工作区
+  内的新项目（新 id、文件夹名为净化标题 + 新 id 前 8 位），源文件夹、`project.json` 与
+  `project.db` 绝不被修改、移动或加锁。校验顺序与文案：空白 `请选择项目文件夹`；不存在/非目录
+  `项目文件夹不存在`；源路径等于或位于工作区内（含解析符号链接/junction 后）`不能导入工作区内的
+  项目文件夹`；缺少 `project.json` `项目文件夹缺少 project.json`；清单 JSON/schema/空标题无效
+  `项目清单无效`；缺少 `project.db` `项目文件夹缺少 project.db`。复制时使用递归复制并排除源根目录
+  的 `project.lock`（嵌套同名文件照常复制）；校验 SQLite 头/页大小/文件长度（无效为
+  `项目数据库无效`），在副本上应用 forward-only 迁移（更高 schema 版本以 `SCHEMA_TOO_NEW` 拒绝
+  且不降级），验证 `project` 行存在后改写 `project.id = 新 id`、`project.title = 清单标题`，按
+  清单标题重写 `project.json`（`projectId` 新 id、`title` 清单标题）并计算其 sha256 作为
+  `manifest_hash`；从副本 `chapters` 统计 `chapter_count` 与 `word_count` 写入 `library.db`
+  （`status='active'`、`last_opened_at=NULL`）。任何失败关闭数据库、删除已创建的目标文件夹并
+  不写书库行，原错误原样抛出；同一源文件夹可重复导入为多个互不冲突的项目。
+  `syncProjectSummary(projectId)` 依据项目库重算并更新书库计数；`discardNewProject` 用于撤销刚
+  创建的项目（必要时先关闭 active、删除文件夹与书库行，尽力清理）。工作区内部源、损坏/无效库、
+  schema 过新与缺失文件均不留下目标文件夹或书库行。
+- **手稿导入**：`ManuscriptImportService.previewManuscript(sourcePath)` 与
+  `importManuscript(input)` 支持 `.md`/`.markdown`/`.txt` 文件，或包含这些文件的**单层**文件夹
+  （不递归；只读取顶层文件；按文件名 `zh-CN` 排序并以代码单元序决胜；忽略其它扩展名与子目录）。
+  大小为写不敏感；文件或文件夹基名去掉支持的扩展名、trim 后作为 `suggestedTitle`（空时回退
+  `导入手稿`）。解析是确定性的：Markdown 按 ATX 标题行 `/^#{1,3}\s+(.+?)\s*#*\s*$/` 切章；
+  纯文本按中文章节标题行 `/^\s*第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章节回卷](?:[\s:：、.-]+(.*))?$/`
+  切章；首个标题之前的非空文本成为以文件名/来源名为标题的章节；没有任何标题时整份内容成为
+  一个该名称的单章；每个章节内容去掉首尾空白，空内容章节被丢弃，空标题回退 `第 N 章`，字数用
+  `countCharacters` 计算；文件按给定顺序合并、`totalWords` 求和。预览返回 `suggestedTitle`、
+  各章 `{title, wordCount}`、`totalWords` 与 `sourceKind`（`file`/`folder`）。输入校验文案：
+  空白 `请选择手稿文件或文件夹`；路径不存在 `手稿路径不存在`；文件扩展名不支持、或文件夹中没有
+  受支持文件 `只支持 Markdown 或纯文本手稿`；解析后无章节 `手稿内容为空`；`importManuscript`
+  还会在标题 trim 后为空时拒绝 `项目标题不能为空`。所有解析/校验失败都发生在创建项目之前。
+  `importManuscript` 创建项目（`title` 取输入 trim 值或建议标题；`genre` 取输入 trim 值或
+  `null`；`permissionMode='director'`、`reviewPreset='standard'`），随后在单次导入中构建并
+  批准最小蓝图（前提 `导入的手稿《<title>》`，`storyContract` 为输入类型与空字段，无实体/
+  Bible 条目，1 条必选 `event` 锚点“导入手稿”覆盖第 1–N 章，1 卷“正文”下 N 个章节规划项），
+  物化章节，并以一个事务导入全部定稿章节：每章 canon 版本 1（正文逐字节等于解析文本、格式
+  markdown、`source='human'`、无模型/提示词/上下文、`analysisStatus='none'`、`approvedAt` 非空）、
+  active 一级章节摘要（空白折叠为单空格、trim、截取前 200 字符，正文为空时回退章节标题，
+  版本 1、`source_revision_ids=[版本 id]`、model null）、章节置 `canon` 且
+  `consistencyStatus='ok'`、`verifiedLedgerVersion=0`，并写 `chapter`/`create` 审计（actor
+  `user`、reason `导入手稿`、after `{revisionId, summaryId}`）；导入过程不调用 AI、不写事实/
+  事件/认知/伏笔/change set/影响项，账本版本保持 0。随后 `syncProjectSummary` 同步书库
+  `word_count`/`chapter_count`。创建项目后任何失败（如章节导入异常）都会关闭数据库、尽力丢弃
+  新项目（删除文件夹与书库行）并原样抛出原错误。导入后的项目可直接 `ProjectRegistry.open`，
+  蓝图、章节、版本、摘要与上下文预览按普通项目工作。
+- **DOCX/ePub 出版导出**：无新依赖，基于 Node 内置 `zlib` 的纯 ZIP 写入器（CRC32、UTF-8 文件名
+  标记、deflate 或 store、固定 DOS 时间戳由 `modifiedAt` 派生，默认 1980-01-01T00:00:00Z；
+  拒绝重复或穿越/绝对/反斜杠路径）与纯 DOCX/ePub 生成器。`ExportService.exportSnapshot` 支持
+  `markdown`/`json`/`docx`/`epub`，全部沿用同一 Canon 快照、待处理 `blocker` 门禁、无 canon
+  章节拒绝与 `running`→`done`/`error` 生命周期（前置拒绝写 `error` 行且不建目录；收集/写出/
+  终态写账本失败清理目录、尽力写 `error` 行并抛 `INTERNAL('导出失败，请稍后重试')`）。DOCX/ePub
+  只含 `status='canon'` 章节的 canon 版本正文，草稿/未定稿/drafting 章节与 superseded 内容绝不
+  进入；`plan.json` 等既有行为不变。DOCX 输出 `<安全书名>.docx`（ZIP 内 `[Content_Types].xml`、
+  `_rels/.rels`、`word/document.xml`，含标题、各章 `第 N 章 <标题>` 与小节正文段落，XML 文本按
+  `& < > " '` 转义）；ePub 输出 `<安全书名>.epub`（条目顺序固定：`mimetype` 第一且不压缩、内容
+  精确为 `application/epub+zip`；`META-INF/container.xml`；EPUB 3.0 `OEBPS/content.opf`（标识符
+  `urn:novel-studio:<projectId>`、`dc:title`、`dc:language`、`dcterms:modified`、manifest
+  nav/styles/chapter-NNN、spine 按章序）；`OEBPS/nav.xhtml` 目录链接；`OEBPS/styles.css`；
+  `OEBPS/chapter-NNN.xhtml` 标题 `第 N 章 · <标题>` 与转义正文段落）。安全书名把
+  `\ / : * ? " < > |` 与控制字符替换为 `_`、去尾点/空格、空时回退 `book`、最长 60、不加路径
+  分隔符。每次 DOCX/ePub 导出写出 `manifest.json`：`{schemaVersion:1, projectId, title, format,
+  exportedAt, files}`，`files` 为 `[<书名文件>, 'manifest.json']` 排序后的相对路径；成功行在
+  `library.db.exports` 为 `done` 且 `path` 存在。PDF 仍以 `INVALID_INPUT('只支持导出 Markdown、
+  JSON、DOCX 或 ePub 快照')` 拒绝（写 `error` 行、不建目录），不进行 PDF 生成或字体嵌入。
+- **IPC 与界面**：新增 4 通道（共 63）：`app:pickPath`（主进程注入 `pickPath`，Electron 用
+  `dialog.showOpenDialog` 选择文件/文件夹，取消返回 `null`；渲染进程不直接访问文件系统）、
+  `projects:importFolder`、`projects:previewManuscript`、`projects:importManuscript`，均使用
+  严格 Zod 输入校验与 `ProjectSummary`/`ManuscriptPreviewView` 输出。库首页新增“导入”按钮；
+  导入页（`ImportPage`）有“导入手稿”/“导入项目文件夹”两个标签页：手稿页提供路径输入、
+  “选择文件”/“选择文件夹”、“解析手稿”、预览（`共 N 章 · 约 M 字` 与章节列表）、“项目标题”、
+  “类型（可选）”、“导入手稿”与“返回书库”；文件夹页提供路径输入、“选择文件夹”、“导入项目
+  文件夹”；导入成功后自动打开新项目。一致性页导出区提供“导出 Markdown”“导出 JSON”
+  “导出 DOCX”“导出 ePub”，存在未处理 blocker 时四个按钮全部禁用并显示
+  `存在未处理的高严重度影响项，暂不能导出。`，成功显示 `已导出：<path>` 与格式标记。
+- **Schema 与依赖**：M8 不新增 schema 迁移、不新增依赖；`project.db` 保持 v8、`library.db` 保持
+  v3，`SCHEMA_TOO_NEW` 保护不变，M1–M7 所有约束继续生效。
+- **限制与边界**：手稿导入不调用 AI，不抽取实体/事实/摘要候选、不生成或推断 Bible 条目，也不
+  转换 DOCX；仅支持单层文件夹（不递归）。文件夹导入始终复制而非移动，不覆盖已有项目，只排除
+  源根目录 `project.lock`（嵌套同名文件保留）；源为工作区内部路径会被拒绝。DOCX/ePub 导出是
+  最小可用出版包，不包含封面/插图/目录页排版/字体嵌入/PDF；无导出取消、无下载 UI，文件写到
+  项目文件夹 `exports/<id>/`；也不提供项目文件夹导出/压缩分享/备份分享。
+- **M9+ 推迟**：PDF 导出与字体嵌入；导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible
+  生成、DOCX 手稿转换；项目文件夹导出/压缩分享/备份分享；系列/多窗口；Bible/规划/锚点影响；
+  LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出取消；
+  自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；多服务商管理；
+  故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+- **手动冒烟（M8，可选）**：见上方“手动冒烟（Electron）”步骤 22–24；本环境未执行 Electron
+  手动冒烟（按计划不启动 Electron，且无真实 provider/key），M8 导入与出版导出本身不需要 AI，
+  行为由 `packages/server/src/integration/m8Flow.test.ts`、服务/仓储/IPC/UI 自动化测试与构建
+  等价覆盖。步骤 22–24 覆盖库首页“导入” → 导入页两模式、路径选择与预览、成功打开新项目与
+  typed 错误，以及一致性页“导出 DOCX”/“导出 ePub”、门禁复制与 PDF 服务端拒绝。
+- 没有真实 provider/key 时，以 `packages/server/src/integration/m8Flow.test.ts` 作为等价验证：
+  临时工作区 + 真实 `library.db`（v3）/`project.db`（v8），覆盖手稿预览/导入（ATX 与中文标题、
+  文件夹排序、标题/类型覆盖、无效输入、失败清理）、独立项目文件夹克隆导入（新 id、清单/DB
+  id 改写、锁定文件排除、源不变、重复导入、工作区内/缺失/无效/损坏/schema 过新拒绝且无残留），
+  以及发布导出（pending blocker 门禁与解决、DOCX/ePub ZIP 结构与 manifest、仅 canon 章节、
+  Markdown/JSON 仍可用、PDF 新文案拒绝、导出账本 done/error 行与路径）。全程无网络。
+
 ## 设计与技术栈
 
-M1–M7 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M8 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

@@ -38,7 +38,7 @@ Workspace/
 │  ├─ project.db            # SQLite 主库
 │  ├─ project.lock          # 单写实例锁（PID + 时间戳 + 主机名）
 │  ├─ assets/               # 封面、插图、地图
-│  ├─ exports/              # Markdown/JSON/Word/ePub/PDF 快照
+│  ├─ exports/              # Markdown/JSON/DOCX/ePub 快照（PDF 待后续）
 │  └─ backups/              # 自动/手动备份（时间戳命名）
 └─ Novel B/...
 ```
@@ -1444,8 +1444,9 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
   `ExportRecordRepository.start()` 向 `library.db.exports` 插入一行 `status='running'`、
   `error=NULL`（若插入本身失败则不创建目录并抛
   `INTERNAL('导出失败，请稍后重试')`）。随后按顺序前置校验：
-  1. 格式：仅 `markdown`/`json` 受支持，`docx`/`epub`/`pdf` 以
-     `INVALID_INPUT('只支持导出 Markdown 或 JSON 快照')` 拒绝且不查概览。
+  1. 格式：`markdown`/`json`/`docx`/`epub` 受支持（`docx`/`epub` 为 M8 扩展，生成细节见
+     §4.15）；`pdf` 以 `INVALID_INPUT('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')`
+     拒绝且不查概览。
   2. `ImpactRepository.getOverview()`：存在 `status='pending'` 且 `severity='blocker'` 的
      影响项即以 `INVALID_INPUT('存在未解决的高严重度一致性影响项，暂不能导出')` 拒绝；
      `high`/`medium`/`low` 或已 `applied`/`dismissed`/`exception` 的 blocker 不阻断。
@@ -1480,6 +1481,11 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
     `exportedAt` 与排序后的 `files`）；JSON 文档（`bible.json`/`plan.json`/
     `foreshadows.json`/`summaries.json`/`manifest.json`）以 2 空格缩进并带尾换行，
     `facts.jsonl` 则为紧凑的单行 JSON 对象（每行一条、带尾换行，无事实时为空文件）。
+  - DOCX/ePub（M8 扩展）：分别写出 `<安全书名>.docx` / `<安全书名>.epub` 与 `manifest.json`
+    （`schemaVersion:1`、`projectId`、`title`、`format:'docx'|'epub'`、`exportedAt` 与
+    排序后的 `files`，即书名文件与 `manifest.json`）；OOXML/ePub 3 ZIP 结构、XML 转义、安全
+    书名与 canon-only 规则见 §4.15，同样遵守上述门禁、账本生命周期与 `running`→`done`/`error`
+    语义。
   - 成功写出文件后调用 `finish(id, { status: 'done', error: null })` 并把账本行转为
     `done`，随后返回 `ExportResultView`。若该 `done` 更新失败，同样进入统一失败路径：删除
     已写出的（含最终）目录、尽力写 `error` 行并抛出
@@ -1501,11 +1507,13 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
   的持久行必来自上一进程；本进程存活任务不受影响）。孤儿任务不再保留为伪运行态，但仍不
   参与 R17/R18 的项目打开/关闭/删除门禁，也不恢复；`recoverInterruptedAnalyses()` 保持
   现有行为（running 分析置 `error` + `应用重启，分析已中断`）。
-- **M6 明确未实现 / M7+ 推迟（R8）**：手稿/文件夹导入；DOCX/ePub/PDF 导出；故事医生自然
-  语言修正提案（`fact_corrections`）；Bible/规划/锚点影响；回滚 UI；评测 harness；批量
-  收件箱动作与导出取消；货币成本估算/预算；L1 审阅上下文 token 预算；自动 L2 触发；人物级
-  文风档案 UI；跨章并行/批量生成；多服务商管理；规划/锚点编辑；新实体抽取/合并/进展线；
-  LLM 语义影响与递归依赖闭包；userData 路径迁移/清理。
+- **M6 明确未实现 / 后续里程碑**：故事医生自然语言修正提案（`fact_corrections`）与回滚 UI 已在
+  M7 落地（§4.14）；手稿/文件夹导入与 DOCX/ePub 出版导出已在 M8 落地（§4.15），**PDF 导出/
+  字体嵌入是唯一仍推迟的导出格式**；导入时的 AI 抽取候选（实体/事实/摘要）与 Bible 生成仍推迟。
+  以下继续留待 M9+：Bible/规划/锚点影响；评测 harness；批量收件箱动作与导出取消；货币成本
+  估算/预算；L1 审阅上下文 token 预算；自动 L2 触发；人物级文风档案 UI；跨章并行/批量生成；
+  多服务商管理；规划/锚点编辑；新实体抽取/合并/进展线；LLM 语义影响与递归依赖闭包；项目
+  文件夹导出/压缩分享/备份分享；系列/多窗口；userData 路径迁移/清理。
 
 ### 4.14 M7 故事医生与版本回滚实现说明
 
@@ -1724,10 +1732,184 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
       摘要最大值 +1）、按当前 canon 旧事实与新候选生成 chapter 范围 change set（base=旧 canon、
       new=回滚版本；无下游影响时直接 `applied`）、替换账本事实、标记受影响下游 stale、重建规则依赖、
       `ledger_version + 1`、写 `chapter`/`approve` 审计；所有旧版本行永久保留。
-- **M7 明确未实现 / M8+ 推迟**：手稿/文件夹导入；DOCX/ePub/PDF 导出；Bible/规划/锚点影响；LLM
-  语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出取消；自动 L2
-  触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；多服务商管理；userData
-  路径迁移/清理；故事医生批量/取消 UI；回滚 diff 查看器与自动分析/定稿。
+- **M7 明确未实现 / 后续里程碑**：项目文件夹导入与 Markdown/纯文本手稿导入、DOCX/ePub 出版导出
+  已在 M8 落地（§4.15）；**PDF 导出与字体嵌入仍是唯一推迟的导出格式**，导入时的 AI 抽取
+  （实体/事实/摘要候选）与 Bible 生成、项目文件夹导出/压缩分享/备份分享、系列/多窗口仍推迟。
+  以下继续留待 M9+：Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/
+  强制限额；批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测
+  harness；规划/锚点编辑；多服务商管理；userData 路径迁移/清理；故事医生批量/取消 UI；回滚
+  diff 查看器与自动分析/定稿。
+
+---
+
+### 4.15 M8 导入与出版导出实现说明
+
+M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/ePub 出版导出”，以及 4 个新 IPC
+通道（59→63）与导入/导出界面，以下为已实现约定：
+
+- **无 schema 迁移 / 无新依赖**：`project.db` 保持 v8、`library.db` 保持 v3，`schema_migrations`
+  不新增版本；M8 不新增 npm 依赖。ZIP/DOCX/ePub 生成仅用 Node 内置 `zlib` 与纯函数；两库版本
+  高于当前支持时仍以 `SCHEMA_TOO_NEW` 拒绝打开/导入。既有 M1–M7 表、索引与约束不变。
+- **项目文件夹导入（`ProjectRegistry.importFolder`）**：
+  - 校验顺序与文案：`sourcePath` trim 后为空 → `INVALID_INPUT('请选择项目文件夹')`；路径不存在
+    或不是目录 → `NOT_FOUND('项目文件夹不存在')`；源目录（解析 `resolve` 与 `realpathSync.native`
+    规范化后的路径，Windows 大小写不敏感）等于或位于 `workspaceDir` 内（含符号链接/junction
+    指向工作区）→ `INVALID_INPUT('不能导入工作区内的项目文件夹')`；缺少 `project.json` →
+    `NOT_FOUND('项目文件夹缺少 project.json')`；清单 JSON/schema 无效或标题 trim 后为空 →
+    `INVALID_INPUT('项目清单无效')`；缺少 `project.db` → `NOT_FOUND('项目文件夹缺少 project.db')`。
+  - 克隆：生成新 `id = newId()`，目标文件夹为
+    `join(workspaceDir, makeProjectFolderName(manifest.title, id))`（标题 NFC 规范化、非法/控制
+    字符替换为 `-`、去首尾空白与 `.`/`-`、最长 80 字符、Windows 保留名加 `_` 前缀、空标题回退
+    `project`，再加 `-` 与新 id 前 8 位）。递归复制（`cpSync`，`dereference: true`）**仅过滤源根
+    目录的 `project.lock`**（子目录内同名文件照常复制）；源文件夹从不被修改、移动或加锁。
+  - 副本校验与改写：复制后先校验 SQLite 文件头（`SQLite format 3\0`、读写版本字节、页大小
+    在合法集合内、文件大小 ≥ 页大小且为页大小整数倍，无效 → `INVALID_INPUT('项目数据库无效')`），
+    再打开副本并应用 forward-only 项目迁移（更高版本 `SCHEMA_TOO_NEW` 原样传播；SQLite 错误
+    归一化为 `INVALID_INPUT('项目数据库无效')`）。要求副本 `project` 表存在一行（否则同一错误），
+    然后 `UPDATE project SET id = 新 id, title = 清单标题`；按副本 `chapters` 计算
+    `chapterCount = COUNT(*)` 与 `wordCount = COALESCE(SUM(word_count), 0)`；关闭副本数据库。
+    最后用 `writeProjectManifest` 重写副本 `project.json`（`...manifest, projectId: 新 id,
+    title: 清单标题`，原子写入并 2 空格缩进 + 尾换行），其序列化文本的 sha256 作为
+    `manifest_hash`。
+  - 书库行与失败清理：向 `library.db.projects` 插入 `id`、`name = 清单标题`、
+    `folder_path = 目标文件夹`、`manifest_hash`、`genre = 清单 genre`、`status='active'`、
+    `word_count`、`chapter_count`、`last_opened_at=NULL`、`created_at=updated_at=now`、
+    `schema_version=1`、`pinned=0`、`sort_order=0`、`last_error=NULL`，返回含同步计数的
+    `ProjectSummary`。复制/校验/迁移/插入任一失败都关闭数据库、删除已创建的目标文件夹
+    （最多重试 5 次）并**不写书库行**，原错误原样抛出。同一源文件夹可重复导入为多个不同 id 与
+    文件夹的项目；既有书库项目与文件夹绝不被覆盖。导入后的项目通过 `ProjectRegistry.open`
+    正常打开（读取章节、版本、蓝图、事实等）。
+  - `syncProjectSummary(projectId)`：非回收站项目不存在 → `NOT_FOUND('项目不存在')`；文件夹或
+    `project.db` 丢失 → `NOT_FOUND('项目文件已丢失')`；数据库头无效 →
+    `INVALID_INPUT('项目数据库无效')`；打开数据库（不应用迁移）读取 `chapters` 计数与字数和，更新
+    书库行 `word_count`/`chapter_count`/`updated_at` 并同步 active summary（若正在打开）。
+    `discardNewProject(projectId)` 用于撤销刚创建的项目：若该项目为 active 先 `close()`；
+    尽力删除项目文件夹（存在时最多重试 5 次）并删除书库行；不存在的项目安全返回，清理错误不覆盖
+    原始失败。
+- **手稿解析器（`manuscriptParser.ts`）**：
+  - 输入文件 `{ fileName, content, kind: 'markdown' | 'text' }`：先把 `\r\n?` 规范为 `\n` 再按行
+    切分。Markdown 标题行匹配 `/^#{1,3}\s+(.+?)\s*#*\s*$/`，标题取捕获组 trim；纯文本标题行匹配
+    `/^\s*第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章节回卷](?:[\s:：、.-]+(.*))?$/`，
+    标题取整行 trim。每个标题开始一个新章节，标题之间内容按 `\n` 连接后 trim；首个标题之前的
+    非空文本成为标题为“文件名去掉受支持扩展名并 trim”的章节；没有任何标题时整份内容（trim）
+    成为同名的单章。
+  - 丢弃 trim 后内容为空的章节；空标题回退为按保留章节 1-based 位置生成的 `第 N 章`；每章
+    `wordCount = countCharacters(content)`。`combineManuscriptFiles(sourceName, files)` 按给定
+    文件顺序拼接各文件的解析章节并累加 `totalWords`；`suggestedTitle` 为 `sourceName` 去掉末尾
+    一个受支持扩展名（`.markdown`/`.md`/`.txt`，大小写不敏感）后的 basename trim 值，空时回退
+    `导入手稿`。解析完全确定，不读取任何外部状态。
+- **手稿导入服务（`ManuscriptImportService`）**：
+  - 来源读取与预览：`previewManuscript(sourcePath)` 与 `importManuscript` 都先调用同一解析路径：
+    trim 后路径为空 → `INVALID_INPUT('请选择手稿文件或文件夹')`；不存在 → `NOT_FOUND('手稿路径不存在')`；
+    普通文件按小写扩展名仅接受 `.md`/`.markdown`/`.txt`（`kind` 为 `markdown` 或 `text`），否则
+    `INVALID_INPUT('只支持 Markdown 或纯文本手稿')`；目录只读取**顶层文件**（不递归），保留受支持
+    扩展名文件并按文件名 `localeCompare(..., 'zh-CN')` 排序（相等时按代码单元 `<`/`>` 决胜），
+    忽略子目录与其它扩展名，无受支持文件同样以 `只支持 Markdown 或纯文本手稿` 拒绝。合并解析后
+    无章节 → `INVALID_INPUT('手稿内容为空')`。预览返回
+    `{ suggestedTitle, chapters: [{ title, wordCount }], totalWords, sourceKind: 'file' | 'folder' }`，
+    其中文件夹的 `sourceKind='folder'` 且 `sourceName` 为文件夹 basename。
+  - 导入流程：先解析（以上错误均在创建项目前抛出，不产生文件夹/书库行）；`title = input.title?.trim()
+    || 建议标题`，trim 后为空 → `INVALID_INPUT('项目标题不能为空')`；`genre = input.genre?.trim()
+    || null`；调用 `registry.create({ title, genre, permissionMode: 'director', reviewPreset:
+    'standard' })`。随后直接打开项目库，保存并批准最小蓝图：
+    - 前提 `导入的手稿《${title}》`；`storyContract = { genre: genre ?? '', tone: '', themes: [],
+      audience: '', endingDirection: '' }`；`entities = []`、`bibleEntries = []`；
+    - 锚点仅 1 条：`{ title: '导入手稿', description: '手稿已作为定稿章节导入', type: 'event',
+      hardness: 'must', targetChapterStart: 1, targetChapterEnd: 章节数 }`；
+    - 计划仅 1 卷：`{ key: 'import-volume-1', level: 'volume', title: '正文', summary:
+      '导入的手稿正文', beats: [], children: 每章 { key: 'import-chapter-<index+1>', level:
+      'chapter', title: <解析标题>, summary: '', beats: [], children: [] } }`。
+    `BlueprintRepository.saveDraft` 后通过视图找到 `must` 锚点并 `approveAnchor(id)`，再
+    `approve()`（全部计划项 `approved`）；`ChapterRepository.materializeFromPlan()` 后章节数必须
+    与解析章节数一致（否则 `INTERNAL('章节导入数量不匹配')`）。
+  - 定稿章节导入（`ChapterRepository.importCanonChapters`）在一个事务内完成全部章节，任一失败
+    整批回滚；逐项校验：章节不存在 → `NOT_FOUND('章节不存在')`；章节 `status !== 'planned'` 或
+    已有任何版本 → `INVALID_INPUT('只能导入到尚未写入正文的章节')`；`content.trim()` 为空 →
+    `INVALID_INPUT('章节内容不能为空')`；`summary.trim()` 为空 → `INVALID_INPUT('章节摘要不能为空')`。
+    每章写入：canon 版本（`revisionNo=1`、`parentRevisionId=NULL`、`rootRevisionId=自身 id`、
+    `contentText = 解析章节正文`（逐字节保留解析结果，内部换行保留）、`contentJson=NULL`、
+    `format='markdown'`、`source='human'`、`model=NULL`、`promptVersionId=NULL`、`contextJson=NULL`、
+    `status='canon'`、`wordCount=countCharacters(content)`、`diffSummary=NULL`、
+    `analysisStatus='none'`、`analysisError=NULL`、`createdAt=approvedAt=now`）；active 一级章节
+    摘要（`scope='chapter'`、`targetId=chapterId`、`level=1`、`content` 为确定性摘要、
+    `sourceRevisionIdsJson=[revisionId]`、`version=1`、`status='active'`、`model=NULL`）；章节行
+    更新（`status='canon'`、`canonRevisionId=revisionId`、`wordCount`、`summaryId=summaryId`、
+    `consistencyStatus='ok'`、`staleSince=NULL`、`verifiedLedgerVersion=0`）；`audit_log` 写入
+    `entity_type='chapter'`、`entity_id=chapterId`、`action='create'`、`actor='user'`、
+    `before_json=NULL`、`after_json=JSON.stringify({ revisionId, summaryId })`、
+    `model/promptVersionId=NULL`、`reason='导入手稿'`。确定性摘要为：把正文中连续空白折叠为单个
+    空格并 trim 后的 Unicode 字符数组前 200 个字符；正文无可见字符时回退为标题的同样截断，仍空
+    时 `导入章节`。
+  - 导入不调用任何 AI provider，不写 `facts`/`fact_reveals`/`events`/`knowledge`/`foreshadows`/
+    `change_sets`/`impact_items`，不递增 `project.ledger_version`，不修改章节之外的项目数据。
+    导入成功后关闭项目库并调用 `registry.syncProjectSummary(summary.id)` 返回同步后的
+    `ProjectSummary`（书库 `word_count = SUM(chapters.word_count)`、`chapter_count = COUNT(*)`）。
+    创建项目后任一步失败：尽力关闭数据库、调用 `registry.discardNewProject(summary.id)`（删除
+    文件夹与书库行，不覆盖原始错误）并原样抛出原异常。导入后的项目可由 `ProjectRegistry.open`
+    打开，蓝图/章节/版本/摘要/上下文预览按普通项目使用。
+  - 限制：仅 `.md`/`.markdown`/`.txt` 文件或单层文件夹；不转换 DOCX，不做 AI 抽取/实体/事实/
+    摘要候选/Bible 生成，不递归目录；标题与类型仅来自输入或建议标题/空类型。
+- **出版导出（ZIP/DOCX/ePub，`zipWriter.ts` / `publishingExport.ts` / `exportService.ts`）**：
+  - ZIP 写入器 `buildZip(entries, { modifiedAt })`：条目严格按输入顺序写入；文件名以 UTF-8
+    编码并设置通用标志位 11；计算 CRC32；`compress !== false` 用 `deflateRawSync`（method 8），
+    `compress === false` 原样存储（method 0）；DOS 日期/时间由 `modifiedAt`（默认
+    `1980-01-01T00:00:00Z`）确定性派生；生成 local file header、central directory 与 EOCD。
+    重复路径或空/绝对/以 `/` 开头/含 `\`/含 `..` 段的路径以 typed `INVALID_INPUT` 拒绝；同一输入
+    与 `modifiedAt` 输出确定。
+  - 安全书名 `safeBookFileName(title, 'docx' | 'epub')`：把 `\ / : * ? " < > |` 与 C0 控制
+    字符替换为 `_`，trim，去除末尾 `.` 与空格；超过 60 个 UTF-16 码元时截断且不拆开代理对，
+    再次去尾点/空格；为空回退 `book`；追加 `.docx` 或 `.epub`。结果不含路径分隔符，不能穿越
+    目录。
+  - DOCX（最小 OOXML）：ZIP 条目顺序固定为 `[Content_Types].xml`、`_rels/.rels`、
+    `word/document.xml`。`[Content_Types].xml` 声明 `rels`/`xml` 默认类型与
+    `/word/document.xml` 的 `application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml`
+    override；`_rels/.rels` 以 `Target="word/document.xml"` 建立主文档关系。`word/document.xml`
+    使用 `w:document`/`w:body` 命名空间：首段为书名（加粗居中），每个 canon 章节一段标题
+    `第 N 章 <标题>`（标题 trim 为空时为 `第 N 章`，加粗），正文按 `\r?\n` 拆行、跳过空白行逐段
+    输出；所有文本按 `& < > " '` 做 XML 转义（`&amp;` 等），需要保留首尾/连续空格时加
+    `xml:space="preserve"`；末尾为 `<w:sectPr/>`。
+  - ePub 3：ZIP 条目顺序固定为 `mimetype`（method 0 不压缩，内容精确
+    `application/epub+zip`，必须第一条）、`META-INF/container.xml`（rootfile
+    `full-path="OEBPS/content.opf"`）、`OEBPS/content.opf`、`OEBPS/nav.xhtml`、
+    `OEBPS/styles.css`、`OEBPS/chapter-001.xhtml`…。`content.opf` 为 EPUB 3.0
+    `<package unique-identifier="book-id">`：`dc:identifier id="book-id"` 为
+    `urn:novel-studio:<projectId>`（XML 转义）、`dc:title` 为项目标题（转义）、`dc:language`
+    默认 `zh-CN`、`<meta property="dcterms:modified">` 为 `modifiedAt` 的 UTC
+    `YYYY-MM-DDTHH:MM:SSZ`（默认 epoch）；`manifest` 含 `nav.xhtml`（`properties="nav"`）、
+    `styles.css` 与按章序的 `chapter-<三位序号>.xhtml`；`spine` 以相同顺序 `itemref`。`nav.xhtml`
+    为 XHTML 目录 `nav epub:type="toc"`，每章 `<a href="chapter-NNN.xhtml">标题</a>`
+    （空标题回退 `第 N 章`）。章节 XHTML 含 `html xmlns`/`xml:lang`/`lang`、标题
+    `第 N 章 · <标题>` 与转义后的正文段落 `<p>`，并链接 `styles.css`。标题与正文均按 XML 规则
+    转义。
+  - `ExportService` 集成：`format` 支持 `markdown`/`json`/`docx`/`epub`；DOCX/ePub 分别写出
+    `safeBookFileName(project.title, format)` 与 `manifest.json`，`manifest.json` 以 2 空格缩进 +
+    尾换行记录 `{ schemaVersion:1, projectId, title, format, exportedAt, files }`，其中 `files`
+    为 `[bookFile, 'manifest.json'].sort()`。DOCX 的 `modifiedAt` 与 ePub 的 `modifiedAt` 均取
+    本次 `exportedAt`。三种/四种格式共享同一 `collectSnapshot()` canon 快照（仅
+    `chapters.status='canon'` 的 canon 版本正文与 active 摘要；drafting 章节即使仍保留
+    `canon_revision_id` 也不进入；草稿/历史内容不进入）、pending `blocker` 门禁
+    `存在未解决的高严重度一致性影响项，暂不能导出`、无 canon `没有可导出的已定稿章节` 以及
+    `running`→`done`/`error` 账本生命周期：前置拒绝写 `error` 行且不建目录并抛出原
+    `INVALID_INPUT`；收集/生成/写文件/终态账本失败删除导出目录、尽力写 `error` 行并抛出
+    `INTERNAL('导出失败，请稍后重试')`。`pdf`（及其它未支持格式）以
+    `INVALID_INPUT('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')` 拒绝（写 `error` 行、不建
+    目录）；不生成 PDF、不做字体嵌入。成功的 DOCX/ePub 账本行 `status='done'`、`error=NULL`、
+    `path` 指向存在的快照目录。
+- **IPC 与界面**：通道 59→63：`app:pickPath`（输入 `{ kind: 'file' | 'folder' }`，返回
+  `string | null`）、`projects:importFolder`（`{ sourcePath }` → `ProjectSummary`）、
+  `projects:previewManuscript`（`{ path }` → `ManuscriptPreviewView`）、
+  `projects:importManuscript`（`ImportManuscriptInput` → `ProjectSummary`），均为严格 schema。
+  路径选择由主进程注入的 `pickPath` 回调完成（Electron `dialog.showOpenDialog`，取消返回 `null`），
+  渲染进程不直接访问文件系统。库首页“导入”进入导入页（“导入手稿”/“导入项目文件夹”两模式，
+  手稿预览与路径选择器、标题/类型输入、`返回书库`），导入后自动打开新项目；一致性页导出区
+  提供 Markdown/JSON/DOCX/ePub 四个按钮，存在待处理 blocker 时全部禁用并显示
+  `存在未处理的高严重度影响项，暂不能导出。`。
+- **M8 明确未实现 / M9+ 推迟**：PDF 导出与字体嵌入（M8 唯一未支持的导出格式）；导入时的 AI
+  抽取（实体/事实/摘要候选与人工确认）、Bible 生成与 DOCX 手稿转换；项目文件夹导出/压缩分享/
+  备份分享；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/
+  预算/强制限额；批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；
+  评测 harness；规划/锚点编辑；多服务商管理；故事医生批量/取消 UI 与回滚 diff 查看器；userData
+  路径迁移/清理。
 
 ---
 
@@ -2003,8 +2185,11 @@ M5 已落地第 1–5 步的章节文本与事实纠正路径（`startRevision`/
 
 ### 8.4 导入
 
-- 项目文件夹：校验 manifest/schema → 复制 → 打开。
-- Markdown/纯文本：切章 → 建 project/chapters → 可选抽取实体/事实/摘要（低置信度进候选）→ 人工确认。
+- 项目文件夹：M8 已实现为克隆导入（校验 manifest/schema/DB → 复制并排除根 `project.lock` →
+  新 id/改写 manifest 与 `project.db` 的 `project.id` → 同步计数 → 打开；源不变、失败清理；见 §4.15）。
+- Markdown/纯文本：M8 已实现确定性切章 → 建 project/chapters、已批准最小蓝图与定稿章节/摘要
+  （导入阶段不调用 AI、不生成事实；见 §4.15）；可选 AI 抽取实体/事实/摘要候选（低置信度进候选）
+  与人工确认、Bible 生成留待 M9+。
 - DOCX：先转 Markdown（后续）。
 
 ---
@@ -2032,8 +2217,9 @@ export/
 
 ### 9.2 发布格式
 
-- Markdown / DOCX / ePub / PDF。
-- 导出前可选 L3 审计；导出记录写 `exports`。
+- Markdown / JSON / DOCX / ePub 已实现（DOCX 最小 OOXML、ePub 3 最小出版包，见 §4.15）；PDF
+  导出与字体嵌入推迟，服务端以 `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` 拒绝。
+- 导出前可选 L3 审计（尚未实现）；导出记录写 `library.db.exports`（`running`→`done`/`error`）。
 
 ---
 
