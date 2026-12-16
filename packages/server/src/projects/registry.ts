@@ -15,11 +15,13 @@ import {
   writeFileSync
 } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
-import { extname, join, resolve, sep } from 'node:path'
+import { basename, extname, join, resolve, sep } from 'node:path'
 import {
   AppError,
   newId,
   nowIso,
+  type BackupListView,
+  type BackupView,
   type ProjectArchiveView,
   type ProjectCreateInput,
   type ProjectStatus,
@@ -27,7 +29,7 @@ import {
 } from '@novel-studio/core'
 import type { BackupReason } from '../db/librarySchema'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
-import { applyProjectMigrations } from '../db/projectMigrations'
+import { PROJECT_MIGRATIONS, applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { readZip } from '../services/zipReader'
 import { buildZip } from '../services/zipWriter'
@@ -56,6 +58,19 @@ import {
 /** M1 project schema version recorded in both `project.json` and `library.db`. */
 const PROJECT_SCHEMA_VERSION = 1
 
+/** Latest project DB schema version supported by this build. */
+const LATEST_PROJECT_SCHEMA_VERSION = PROJECT_MIGRATIONS.reduce(
+  (highest, migration) => Math.max(highest, migration.version),
+  0
+)
+
+export const DEFAULT_BACKUP_RETENTION = 5
+export const MIN_BACKUP_RETENTION = 1
+export const MAX_BACKUP_RETENTION = 50
+export const BACKUP_RETENTION_SETTING_KEY = 'backup_retention'
+export const BACKUP_RETENTION_INVALID_MESSAGE = '备份保留数量必须是 1 到 50 之间的整数'
+const RESTORE_FAILURE_MESSAGE = '恢复备份失败，请稍后重试'
+
 export interface ProjectRegistryDeps {
   /** Already-migrated library DB; bundled migrations are re-applied idempotently. */
   library: SqliteDatabase
@@ -83,6 +98,16 @@ interface LibraryProjectRow {
   pinned: number
   sort_order: number
   last_error: string | null
+}
+
+interface BackupDbRow {
+  id: string
+  project_id: string
+  path: string
+  reason: BackupReason
+  schema_version: number
+  size_bytes: number
+  created_at: string
 }
 
 interface ActiveProject {
@@ -716,6 +741,10 @@ export class ProjectRegistry {
    * a rejected second writer never writes schema or content.
    */
   open(projectId: string): ProjectSummary {
+    return this.openProject(projectId, true)
+  }
+
+  private openProject(projectId: string, autoBackup: boolean): ProjectSummary {
     if (this.active?.projectId === projectId) {
       return this.active.summary
     }
@@ -738,6 +767,33 @@ export class ProjectRegistry {
 
     let database: SqliteDatabase | null = null
     try {
+      if (autoBackup) {
+        const appliedVersion = this.readAppliedProjectVersion(databasePath)
+        if (appliedVersion > 0 && appliedVersion < LATEST_PROJECT_SCHEMA_VERSION) {
+          // Migrating an older project is the one automatic backup whose
+          // failure must abort the open so no schema change happens unprotected.
+          backupProjectDatabase(row.folder_path, 'pre_migration', {
+            library: this.library,
+            projectId,
+            now: this.now
+          })
+          this.pruneBackups(projectId)
+        } else if (appliedVersion === LATEST_PROJECT_SCHEMA_VERSION) {
+          const today = this.now().slice(0, 10)
+          const existingDaily = this.library
+            .prepare<[string, string], { count: number }>(
+              `SELECT COUNT(*) AS count FROM backups
+               WHERE project_id = ? AND reason = 'daily' AND substr(created_at, 1, 10) = ?`
+            )
+            .get(projectId, today)
+          this.tryCreateAutoBackup(
+            projectId,
+            row.folder_path,
+            (existingDaily?.count ?? 0) === 0 ? 'daily' : 'auto_open'
+          )
+        }
+      }
+
       database = openSqlite(databasePath)
       applyProjectMigrations(database)
 
@@ -779,6 +835,10 @@ export class ProjectRegistry {
 
   /** Closes the active database and releases its lock (if this process owns it). */
   close(): void {
+    this.closeActive(true)
+  }
+
+  private closeActive(autoBackup: boolean): void {
     const active = this.active
     if (active === null) {
       return
@@ -788,7 +848,49 @@ export class ProjectRegistry {
     try {
       active.db.close()
     } finally {
+      if (autoBackup) {
+        this.tryCreateAutoBackup(active.projectId, active.folderPath, 'auto_close')
+      }
       releaseProjectLock(active.folderPath)
+    }
+  }
+
+  private readAppliedProjectVersion(databasePath: string): number {
+    const database = openSqlite(databasePath)
+    try {
+      const table = database
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        )
+        .get()
+      if (table === undefined) {
+        return 0
+      }
+      const row = database
+        .prepare<[], { version: number | null }>(
+          'SELECT MAX(version) AS version FROM schema_migrations'
+        )
+        .get()
+      return row?.version ?? 0
+    } finally {
+      database.close()
+    }
+  }
+
+  private tryCreateAutoBackup(
+    projectId: string,
+    folderPath: string,
+    reason: BackupReason
+  ): void {
+    try {
+      backupProjectDatabase(folderPath, reason, {
+        library: this.library,
+        projectId,
+        now: this.now
+      })
+      this.pruneBackups(projectId)
+    } catch {
+      // Automatic open/close/daily backups are best-effort and never block access.
     }
   }
 
@@ -808,7 +910,7 @@ export class ProjectRegistry {
     }
 
     if (this.active?.projectId === projectId) {
-      this.close()
+      this.closeActive(false)
     }
 
     const source = row.folder_path
@@ -967,7 +1069,7 @@ export class ProjectRegistry {
    */
   discardNewProject(projectId: string): void {
     if (this.active?.projectId === projectId) {
-      this.close()
+      this.closeActive(false)
     }
 
     const row = this.findProject(projectId)
@@ -997,10 +1099,294 @@ export class ProjectRegistry {
     if (row === null) {
       throw new AppError('NOT_FOUND', '项目不存在')
     }
-    return backupProjectDatabase(row.folder_path, reason, {
+    const backupPath = backupProjectDatabase(row.folder_path, reason, {
       library: this.library,
-      projectId
+      projectId,
+      now: this.now
     })
+    this.pruneBackups(projectId)
+    return backupPath
+  }
+
+  /** Lists a project's backups newest first, reporting whether each file exists. */
+  listBackups(projectId: string): BackupView[] {
+    this.requireProject(projectId)
+    return this.library
+      .prepare<[string], BackupDbRow>(
+        'SELECT * FROM backups WHERE project_id = ? ORDER BY created_at DESC, rowid DESC'
+      )
+      .all(projectId)
+      .map((row) => this.toBackupView(row))
+  }
+
+  /** Backup list plus the current project's retention limit. */
+  getBackupListView(projectId: string): BackupListView {
+    return { backups: this.listBackups(projectId), retention: this.getBackupRetention() }
+  }
+
+  /** Reads the stored retention limit, falling back to the default when invalid. */
+  getBackupRetention(): number {
+    const row = this.library
+      .prepare<[string], { value_json: string }>(
+        'SELECT value_json FROM app_settings WHERE key = ?'
+      )
+      .get(BACKUP_RETENTION_SETTING_KEY)
+    if (row === undefined) {
+      return DEFAULT_BACKUP_RETENTION
+    }
+    try {
+      const parsed: unknown = JSON.parse(row.value_json)
+      if (
+        typeof parsed === 'number' &&
+        Number.isInteger(parsed) &&
+        parsed >= MIN_BACKUP_RETENTION &&
+        parsed <= MAX_BACKUP_RETENTION
+      ) {
+        return parsed
+      }
+    } catch {
+      // Fall through to the default for malformed stored values.
+    }
+    return DEFAULT_BACKUP_RETENTION
+  }
+
+  /** Validates and persists the number of backups kept per project. */
+  setBackupRetention(retention: number): number {
+    if (
+      !Number.isInteger(retention) ||
+      retention < MIN_BACKUP_RETENTION ||
+      retention > MAX_BACKUP_RETENTION
+    ) {
+      throw new AppError('INVALID_INPUT', BACKUP_RETENTION_INVALID_MESSAGE)
+    }
+    this.library
+      .prepare<[string, string, string]>(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(BACKUP_RETENTION_SETTING_KEY, JSON.stringify(retention), this.now())
+    return retention
+  }
+
+  /** Deletes backups older than the retention limit for one project. */
+  pruneBackups(projectId: string): number {
+    const project = this.findProject(projectId)
+    const retention = this.getBackupRetention()
+    const rows = this.library
+      .prepare<[string], BackupDbRow>(
+        'SELECT * FROM backups WHERE project_id = ? ORDER BY created_at DESC, rowid DESC'
+      )
+      .all(projectId)
+    if (rows.length <= retention) {
+      return 0
+    }
+    const staleRows = rows.slice(retention)
+    for (const row of staleRows) {
+      if (project !== null) {
+        this.removeBackupFileIfOwned(project.folder_path, row.path)
+      }
+      this.library.prepare<[string]>('DELETE FROM backups WHERE id = ?').run(row.id)
+    }
+    return staleRows.length
+  }
+
+  /** Deletes one backup row and its file when the file lives in the project's backups dir. */
+  deleteBackup(backupId: string): void {
+    const row = this.library
+      .prepare<[string], BackupDbRow>('SELECT * FROM backups WHERE id = ?')
+      .get(backupId)
+    if (row === undefined) {
+      throw new AppError('NOT_FOUND', '备份不存在')
+    }
+    const project = this.findProject(row.project_id)
+    if (project !== null) {
+      this.removeBackupFileIfOwned(project.folder_path, row.path)
+    }
+    this.library.prepare<[string]>('DELETE FROM backups WHERE id = ?').run(backupId)
+  }
+
+  /**
+   * Restores `project.db` from a backup. The copy is validated and migrated on
+   * a temp file first, then atomically swapped in with stale WAL/SHM/journal
+   * sidecars moved aside. The project stays active when it was active.
+   */
+  restoreBackup(backupId: string): ProjectSummary {
+    const backupRow = this.library
+      .prepare<[string], BackupDbRow>('SELECT * FROM backups WHERE id = ?')
+      .get(backupId)
+    if (backupRow === undefined) {
+      throw new AppError('NOT_FOUND', '备份不存在')
+    }
+    const projectRow = this.findProject(backupRow.project_id)
+    if (projectRow === null || projectRow.status === 'trash') {
+      throw new AppError('NOT_FOUND', '项目不存在')
+    }
+    let backupIsFile = false
+    try {
+      backupIsFile = statSync(backupRow.path).isFile()
+    } catch {
+      backupIsFile = false
+    }
+    if (!backupIsFile) {
+      throw new AppError('NOT_FOUND', '备份文件不存在')
+    }
+
+    const projectId = projectRow.id
+    const folderPath = projectRow.folder_path
+    const tempPath = join(folderPath, `.restore-${newId()}.db`)
+    let tempExists = true
+    const cleanupTemp = (): void => {
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        try {
+          rmSync(`${tempPath}${suffix}`, { force: true, maxRetries: 5, retryDelay: 50 })
+        } catch {
+          // Best-effort temp cleanup.
+        }
+      }
+    }
+
+    try {
+      try {
+        cpSync(backupRow.path, tempPath)
+      } catch (error) {
+        throw new AppError('INTERNAL', RESTORE_FAILURE_MESSAGE, error)
+      }
+      if (!hasSqliteHeader(tempPath)) {
+        throw new AppError('INVALID_INPUT', '备份数据库无效')
+      }
+
+      let database: SqliteDatabase | null = null
+      try {
+        database = openSqlite(tempPath)
+        database.pragma('journal_mode = DELETE')
+        applyProjectMigrations(database)
+        const project = database
+          .prepare<[], { id: string }>('SELECT id FROM project LIMIT 1')
+          .get()
+        if (project === undefined) {
+          throw new AppError('INVALID_INPUT', '备份数据库无效')
+        }
+        if (project.id !== projectId) {
+          throw new AppError('INVALID_INPUT', '备份与项目不匹配')
+        }
+      } catch (error) {
+        if (error instanceof AppError) {
+          throw error
+        }
+        if (isSqliteError(error)) {
+          throw new AppError('INVALID_INPUT', '备份数据库无效', error)
+        }
+        throw new AppError('INTERNAL', RESTORE_FAILURE_MESSAGE, error)
+      } finally {
+        try {
+          database?.close()
+        } catch {
+          // Preserve the original failure.
+        }
+      }
+
+      const wasActive = this.active?.projectId === projectId
+      if (wasActive) {
+        this.closeActive(false)
+      }
+      let swapLockAcquired = false
+      if (!wasActive) {
+        acquireProjectLock(folderPath, process.pid, hostname())
+        swapLockAcquired = true
+      }
+      try {
+        const databasePath = join(folderPath, PROJECT_DB_FILE)
+        const oldPath = join(folderPath, `.restore-old-${newId()}.db`)
+        const suffixes = ['', '-wal', '-shm', '-journal'] as const
+        const moved: string[] = []
+        try {
+          for (const suffix of suffixes) {
+            const source = `${databasePath}${suffix}`
+            if (existsSync(source)) {
+              renameSync(source, `${oldPath}${suffix}`)
+              moved.push(suffix)
+            }
+          }
+          try {
+            renameSync(tempPath, databasePath)
+            tempExists = false
+          } catch (error) {
+            // Put the previous database back so a failed swap is harmless.
+            for (const suffix of moved) {
+              try {
+                renameSync(`${oldPath}${suffix}`, `${databasePath}${suffix}`)
+              } catch {
+                // Preserve the original failure.
+              }
+            }
+            throw new AppError('INTERNAL', RESTORE_FAILURE_MESSAGE, error)
+          }
+          for (const suffix of moved) {
+            try {
+              rmSync(`${oldPath}${suffix}`, { force: true, maxRetries: 5, retryDelay: 50 })
+            } catch {
+              // Best-effort old copy cleanup.
+            }
+          }
+        } catch (error) {
+          if (error instanceof AppError) {
+            throw error
+          }
+          throw new AppError('INTERNAL', RESTORE_FAILURE_MESSAGE, error)
+        }
+
+        this.library
+          .prepare<[number, string]>('UPDATE projects SET schema_version = ? WHERE id = ?')
+          .run(LATEST_PROJECT_SCHEMA_VERSION, projectId)
+        const summary = this.syncProjectSummary(projectId)
+        if (wasActive) {
+          return this.openProject(projectId, false)
+        }
+        return summary
+      } finally {
+        if (swapLockAcquired) {
+          releaseProjectLock(folderPath)
+        }
+      }
+    } finally {
+      if (tempExists) {
+        cleanupTemp()
+      }
+    }
+  }
+
+  private toBackupView(row: BackupDbRow): BackupView {
+    let exists = false
+    try {
+      exists = statSync(row.path).isFile()
+    } catch {
+      exists = false
+    }
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      path: row.path,
+      fileName: basename(row.path),
+      reason: row.reason,
+      schemaVersion: row.schema_version,
+      sizeBytes: row.size_bytes,
+      createdAt: row.created_at,
+      exists
+    }
+  }
+
+  private removeBackupFileIfOwned(projectFolder: string, filePath: string): void {
+    const backupsDir = join(projectFolder, 'backups')
+    try {
+      const resolvedFile = resolve(filePath)
+      if (isSameOrInsideDirectory(resolvedFile, backupsDir)) {
+        rmSync(resolvedFile, { force: true, maxRetries: 5, retryDelay: 50 })
+      }
+    } catch {
+      // Best-effort file cleanup; the row is still removed by the caller.
+    }
   }
 
   private markTrashed(projectId: string, destination: string, updatedAt: string): void {

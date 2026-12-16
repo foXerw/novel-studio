@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -341,6 +342,74 @@ function findLibraryRow(library: SqliteDatabase, id: string): LibraryProjectRow 
 }
 
 
+
+
+function buildLegacyDatabase(
+  databasePath: string,
+  projectId: string,
+  title: string,
+  version: number
+): void {
+  const database = openSqlite(databasePath)
+  try {
+    applyMigrationList(
+      database,
+      PROJECT_MIGRATIONS.filter((migration) => migration.version <= version).map((migration) => ({
+        version: migration.version,
+        description: migration.description,
+        sql: migration.sql,
+        name: migration.name
+      })),
+      'project'
+    )
+    database
+      .prepare<[string, string, string, string]>(
+        `INSERT INTO project (
+           id, title, genre, premise, language, permission_mode, review_preset, created_at, updated_at
+         ) VALUES (?, ?, NULL, '', 'zh-CN', 'director', 'standard', ?, ?)`
+      )
+      .run(projectId, title, START, START)
+  } finally {
+    database.close()
+  }
+}
+
+function createLegacyProject(
+  fixture: Fixture,
+  options: { id: string; title: string; version: number }
+): string {
+  const folderPath = join(fixture.workspaceDir, makeProjectFolderName(options.title, options.id))
+  mkdirSync(join(folderPath, 'assets'), { recursive: true })
+  mkdirSync(join(folderPath, 'exports'), { recursive: true })
+  mkdirSync(join(folderPath, 'backups'), { recursive: true })
+  writeProjectManifest(folderPath, {
+    schemaVersion: 1,
+    projectId: options.id,
+    title: options.title,
+    genre: null,
+    premise: '',
+    createdAt: START
+  })
+  buildLegacyDatabase(join(folderPath, PROJECT_DB_FILE), options.id, options.title, options.version)
+  fixture.library
+    .prepare<[string, string, string, string, string, number]>(
+      `INSERT INTO projects (
+         id, name, folder_path, status, word_count, chapter_count,
+         created_at, updated_at, schema_version, pinned, sort_order
+       ) VALUES (?, ?, ?, 'active', 0, 0, ?, ?, ?, 0, 0)`
+    )
+    .run(options.id, options.title, folderPath, START, START, options.version)
+  return folderPath
+}
+
+function expectRegistryError(run: () => unknown, code: string, message?: string): void {
+  const error = captureError(run)
+  expect(error).toBeInstanceOf(AppError)
+  expect((error as AppError).code).toBe(code)
+  if (message !== undefined) {
+    expect((error as AppError).message).toBe(message)
+  }
+}
 
 function replaceBytes(zip: Buffer, placeholder: string, replacement: Buffer): Buffer {
   const from = Buffer.from(placeholder, 'utf8')
@@ -1782,19 +1851,21 @@ describe('backupProjectDatabase', () => {
       }
 
       const rows = fixture.library.prepare<[], BackupRow>('SELECT * FROM backups').all()
-      expect(rows).toHaveLength(1)
-      expect(rows[0]).toMatchObject({
+      // Opening the project already took an automatic daily snapshot.
+      expect(rows.map((row) => row.reason).sort()).toEqual(['daily', 'manual'])
+      const manualRow = rows.find((row) => row.reason === 'manual')
+      expect(manualRow).toMatchObject({
         project_id: created.id,
         path: backupPath,
         reason: 'manual',
         schema_version: 8,
         size_bytes: statSync(backupPath).size
       })
-      expect(Number.isFinite(Date.parse(rows[0].created_at))).toBe(true)
+      expect(Number.isFinite(Date.parse(manualRow?.created_at ?? ''))).toBe(true)
 
       const second = fixture.registry.backup(created.id, 'pre_migration')
       expect(second).not.toBe(backupPath)
-      expect(fixture.library.prepare<[], BackupRow>('SELECT * FROM backups').all()).toHaveLength(2)
+      expect(fixture.library.prepare<[], BackupRow>('SELECT * FROM backups').all()).toHaveLength(3)
     } finally {
       dispose(fixture)
     }
@@ -2271,6 +2342,550 @@ describe('ProjectRegistry.importArchive', () => {
       )
 
       expectArchiveImportFailure(fixture, archivePath, 'INVALID_INPUT', '项目压缩包无效')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ProjectRegistry backup lifecycle', () => {
+  it('creates daily, auto_close, and auto_open backups with deterministic clocks and prunes by retention', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '备份书' }))
+      expect(fixture.registry.listBackups(created.id)).toEqual([])
+
+      fixture.registry.open(created.id)
+      let backups = fixture.registry.listBackups(created.id)
+      expect(backups.map((backup) => backup.reason)).toEqual(['daily'])
+      expect(backups[0]).toMatchObject({
+        projectId: created.id,
+        reason: 'daily',
+        schemaVersion: 8,
+        createdAt: START,
+        exists: true
+      })
+      expect(backups[0]?.path.startsWith(join(created.folderPath, 'backups'))).toBe(true)
+      expect(statSync(backups[0]?.path ?? '').size).toBe(backups[0]?.sizeBytes)
+
+      fixture.registry.close()
+      backups = fixture.registry.listBackups(created.id)
+      expect(backups.map((backup) => backup.reason)).toEqual(['auto_close', 'daily'])
+
+      fixture.nowRef.value = '2026-12-13T05:00:00.000Z'
+      fixture.registry.open(created.id)
+      backups = fixture.registry.listBackups(created.id)
+      expect(backups.map((backup) => backup.reason)).toEqual(['auto_open', 'auto_close', 'daily'])
+
+      fixture.registry.close()
+      fixture.nowRef.value = '2026-12-14T00:00:00.000Z'
+      fixture.registry.open(created.id)
+      backups = fixture.registry.listBackups(created.id)
+      expect(backups.map((backup) => backup.reason)).toEqual([
+        'daily',
+        'auto_close',
+        'auto_open',
+        'auto_close',
+        'daily'
+      ])
+
+      fixture.registry.setBackupRetention(3)
+      fixture.registry.close()
+      backups = fixture.registry.listBackups(created.id)
+      expect(backups.map((backup) => backup.reason)).toEqual(['auto_close', 'daily', 'auto_close'])
+      expect(backups.every((backup) => backup.exists)).toBe(true)
+      const files = readdirSync(join(created.folderPath, 'backups')).filter((name) =>
+        name.endsWith('.db')
+      )
+      expect(files).toHaveLength(3)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('validates and persists retention, prunes oldest backups, and isolates projects', () => {
+    const fixture = createFixture()
+    try {
+      const first = fixture.registry.create(input({ title: '甲书' }))
+      const second = fixture.registry.create(input({ title: '乙书' }))
+      expect(fixture.registry.getBackupRetention()).toBe(5)
+
+      for (const invalid of [0, 51, 2.5, Number.NaN]) {
+        expectRegistryError(
+          () => fixture.registry.setBackupRetention(invalid),
+          'INVALID_INPUT',
+          '备份保留数量必须是 1 到 50 之间的整数'
+        )
+      }
+
+      expect(fixture.registry.setBackupRetention(2)).toBe(2)
+      expect(newRegistry(fixture).getBackupRetention()).toBe(2)
+      const stored = fixture.library
+        .prepare<[string], { value_json: string }>(
+          'SELECT value_json FROM app_settings WHERE key = ?'
+        )
+        .get('backup_retention')
+      expect(stored?.value_json).toBe('2')
+
+      for (const invalidStored of ['"oops"', '0', '51', '2.5', 'null']) {
+        fixture.library
+          .prepare<[string]>(
+            "UPDATE app_settings SET value_json = ? WHERE key = 'backup_retention'"
+          )
+          .run(invalidStored)
+        expect(fixture.registry.getBackupRetention()).toBe(5)
+      }
+      fixture.registry.setBackupRetention(2)
+
+      const paths: string[] = []
+      for (let index = 0; index < 5; index += 1) {
+        fixture.nowRef.value = `2026-12-15T00:00:0${index}.000Z`
+        paths.push(fixture.registry.backup(first.id, 'manual'))
+      }
+      fixture.registry.backup(second.id, 'manual')
+
+      const backups = fixture.registry.listBackups(first.id)
+      expect(backups).toHaveLength(2)
+      expect(backups.map((backup) => backup.createdAt)).toEqual([
+        '2026-12-15T00:00:04.000Z',
+        '2026-12-15T00:00:03.000Z'
+      ])
+      expect(paths.slice(0, 3).map((backupPath) => existsSync(backupPath))).toEqual([
+        false,
+        false,
+        false
+      ])
+      expect(paths.slice(3).map((backupPath) => existsSync(backupPath))).toEqual([true, true])
+      expect(
+        fixture.library
+          .prepare<[string], { count: number }>(
+            'SELECT COUNT(*) AS count FROM backups WHERE project_id = ?'
+          )
+          .get(first.id)?.count
+      ).toBe(2)
+      expect(fixture.registry.listBackups(second.id)).toHaveLength(1)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('creates a pre_migration backup before migrating older projects', () => {
+    const fixture = createFixture()
+    try {
+      const legacyId = 'legacy-project-1'
+      createLegacyProject(fixture, { id: legacyId, title: '旧书', version: 6 })
+
+      expect(fixture.registry.open(legacyId).id).toBe(legacyId)
+      const active = fixture.registry.getActive()
+      if (active === null) throw new Error('expected active project')
+      expect(
+        active.db
+          .prepare<[], { version: number }>('SELECT version FROM schema_migrations ORDER BY version')
+          .all()
+          .map((row) => row.version)
+      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+
+      const backups = fixture.registry.listBackups(legacyId)
+      expect(backups).toHaveLength(1)
+      expect(backups[0]).toMatchObject({
+        reason: 'pre_migration',
+        schemaVersion: 6,
+        exists: true,
+        createdAt: START
+      })
+      const backupDb = openSqlite(backups[0]?.path ?? '')
+      try {
+        expect(
+          backupDb
+            .prepare<[], { version: number }>(
+              'SELECT version FROM schema_migrations ORDER BY version'
+            )
+            .all()
+            .map((row) => row.version)
+        ).toEqual([1, 2, 3, 4, 5, 6])
+        expect(backupDb.prepare<[], { title: string }>('SELECT title FROM project').get()).toEqual({
+          title: '旧书'
+        })
+      } finally {
+        backupDb.close()
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('aborts open and leaves the database untouched when the pre-migration backup fails', () => {
+    const fixture = createFixture()
+    try {
+      const legacyId = 'legacy-project-2'
+      const folderPath = createLegacyProject(fixture, {
+        id: legacyId,
+        title: '旧书二',
+        version: 6
+      })
+      rmSync(join(folderPath, 'backups'), { recursive: true, force: true })
+      writeFileSync(join(folderPath, 'backups'), 'not a directory')
+
+      const error = captureError(() => fixture.registry.open(legacyId))
+      expect(error).toBeInstanceOf(Error)
+      expect(fixture.registry.getActive()).toBeNull()
+      expect(existsSync(join(folderPath, PROJECT_LOCK_FILE))).toBe(false)
+      expect(libraryRow(fixture.library, legacyId).last_error).not.toBeNull()
+      expect(
+        fixture.library
+          .prepare<[string], { count: number }>(
+            'SELECT COUNT(*) AS count FROM backups WHERE project_id = ?'
+          )
+          .get(legacyId)?.count
+      ).toBe(0)
+
+      const database = openSqlite(join(folderPath, PROJECT_DB_FILE))
+      try {
+        expect(
+          database
+            .prepare<[], { version: number }>(
+              'SELECT MAX(version) AS version FROM schema_migrations'
+            )
+            .get()
+        ).toEqual({ version: 6 })
+        expect(database.prepare<[], { title: string }>('SELECT title FROM project').get()).toEqual({
+          title: '旧书二'
+        })
+      } finally {
+        database.close()
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('treats automatic backup failures on open and close as best-effort', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '容错书' }))
+      const backupsDir = join(created.folderPath, 'backups')
+      rmSync(backupsDir, { recursive: true, force: true })
+      writeFileSync(backupsDir, 'not a directory')
+
+      expect(() => fixture.registry.open(created.id)).not.toThrow()
+      expect(fixture.registry.getActive()?.summary.id).toBe(created.id)
+      expect(() => fixture.registry.close()).not.toThrow()
+      expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+      expect(fixture.registry.listBackups(created.id)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('does not create auto_close backups when deleting a project', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '删除书' }))
+      fixture.registry.open(created.id)
+      expect(fixture.registry.listBackups(created.id).map((backup) => backup.reason)).toEqual([
+        'daily'
+      ])
+
+      fixture.registry.delete(created.id)
+
+      const rows = fixture.library
+        .prepare<[string], BackupRow>('SELECT * FROM backups WHERE project_id = ?')
+        .all(created.id)
+      expect(rows.map((row) => row.reason)).toEqual(['daily'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('restores a backup into active and closed projects, dropping newer WAL changes and syncing counts', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '恢复书' }))
+      fixture.registry.open(created.id)
+      const active = fixture.registry.getActive()
+      if (active === null) throw new Error('expected active project')
+      insertChapter(active.db, {
+        id: 'ch-1',
+        title: '第一章',
+        wordCount: 12,
+        order: 1,
+        status: 'canon',
+        content: '恢复正文一'
+      })
+      fixture.nowRef.value = '2026-12-13T01:00:00.000Z'
+      const backupPath = fixture.registry.backup(created.id, 'manual')
+      const manual = fixture.registry
+        .listBackups(created.id)
+        .find((backup) => backup.reason === 'manual')
+      if (manual === undefined) throw new Error('expected manual backup')
+      expect(manual.path).toBe(backupPath)
+
+      insertChapter(active.db, {
+        id: 'ch-2',
+        title: '第二章',
+        wordCount: 8,
+        order: 2,
+        status: 'canon',
+        content: '恢复正文二'
+      })
+      active.db
+        .prepare<[string, string]>(
+          `INSERT INTO entities (id, type, name, created_at, updated_at)
+           VALUES ('entity-after', 'character', '后来者', ?, ?)`
+        )
+        .run(START, START)
+      const backupsBefore = fixture.registry.listBackups(created.id).length
+
+      const restored = fixture.registry.restoreBackup(manual.id)
+      expect(restored.id).toBe(created.id)
+      expect(restored.chapterCount).toBe(1)
+      expect(restored.wordCount).toBe(12)
+      expect(fixture.registry.getActive()?.summary.id).toBe(created.id)
+      const reopened = fixture.registry.getActive()
+      if (reopened === null) throw new Error('expected active project after restore')
+      expect(
+        reopened.db
+          .prepare<[], { id: string }>('SELECT id FROM chapters ORDER BY "order"')
+          .all()
+      ).toEqual([{ id: 'ch-1' }])
+      expect(reopened.db.prepare<[], { id: string }>('SELECT id FROM entities').all()).toEqual([])
+      expect(fixture.registry.listBackups(created.id)).toHaveLength(backupsBefore)
+      expect(libraryRow(fixture.library, created.id)).toMatchObject({
+        chapter_count: 1,
+        word_count: 12,
+        schema_version: 8
+      })
+      expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(true)
+
+      fixture.registry.close()
+      const manualDb = openSqlite(join(created.folderPath, PROJECT_DB_FILE))
+      try {
+        insertChapter(manualDb, {
+          id: 'ch-9',
+          title: '第九章',
+          wordCount: 3,
+          order: 9,
+          status: 'canon',
+          content: '九'
+        })
+      } finally {
+        manualDb.close()
+      }
+
+      const secondRestore = fixture.registry.restoreBackup(manual.id)
+      expect(secondRestore.chapterCount).toBe(1)
+      expect(secondRestore.wordCount).toBe(12)
+      expect(fixture.registry.getActive()).toBeNull()
+      expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+      const database = openSqlite(join(created.folderPath, PROJECT_DB_FILE))
+      try {
+        expect(
+          database.prepare<[], { id: string }>('SELECT id FROM chapters ORDER BY "order"').all()
+        ).toEqual([{ id: 'ch-1' }])
+      } finally {
+        database.close()
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('migrates older backups on restore and rejects corrupt, newer, mismatched, missing, and trashed targets', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '恢复校验' }))
+      const backupsDir = join(created.folderPath, 'backups')
+      const insertBackupRow = (
+        id: string,
+        backupPath: string,
+        schemaVersion: number
+      ): void => {
+        let sizeBytes = 0
+        try {
+          sizeBytes = statSync(backupPath).size
+        } catch {
+          sizeBytes = 0
+        }
+        fixture.library
+          .prepare<[string, string, string, number, number, string]>(
+            `INSERT INTO backups (id, project_id, path, reason, schema_version, size_bytes, created_at)
+             VALUES (?, ?, ?, 'manual', ?, ?, ?)`
+          )
+          .run(id, created.id, backupPath, schemaVersion, sizeBytes, START)
+      }
+
+      const legacyPath = join(backupsDir, 'manual-legacy.db')
+      buildLegacyDatabase(legacyPath, created.id, '恢复校验', 6)
+      insertBackupRow('backup-legacy', legacyPath, 6)
+
+      const restored = fixture.registry.restoreBackup('backup-legacy')
+      expect(restored.id).toBe(created.id)
+      expect(libraryRow(fixture.library, created.id).schema_version).toBe(8)
+      const migrated = openSqlite(join(created.folderPath, PROJECT_DB_FILE))
+      try {
+        expect(
+          migrated
+            .prepare<[], { version: number }>(
+              'SELECT version FROM schema_migrations ORDER BY version'
+            )
+            .all()
+            .map((row) => row.version)
+        ).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+        expect(migrated.prepare<[], { id: string; title: string }>('SELECT id, title FROM project').get()).toEqual({
+          id: created.id,
+          title: '恢复校验'
+        })
+      } finally {
+        migrated.close()
+      }
+
+      fixture.registry.open(created.id)
+      const corruptPath = join(backupsDir, 'manual-corrupt.db')
+      writeFileSync(corruptPath, 'garbage')
+      insertBackupRow('backup-corrupt', corruptPath, 8)
+      expectRegistryError(
+        () => fixture.registry.restoreBackup('backup-corrupt'),
+        'INVALID_INPUT',
+        '备份数据库无效'
+      )
+
+      const newerPath = join(backupsDir, 'manual-newer.db')
+      cpSync(join(created.folderPath, PROJECT_DB_FILE), newerPath)
+      const newerDb = openSqlite(newerPath)
+      try {
+        newerDb
+          .prepare<[number, string, string]>(
+            'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
+          )
+          .run(999, 'future', START)
+      } finally {
+        newerDb.close()
+      }
+      insertBackupRow('backup-newer', newerPath, 999)
+      const newerError = captureError(() => fixture.registry.restoreBackup('backup-newer'))
+      expect(newerError).toBeInstanceOf(AppError)
+      expect((newerError as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect((newerError as AppError).message).toContain('999')
+
+      const mismatchPath = join(backupsDir, 'manual-mismatch.db')
+      buildLegacyDatabase(mismatchPath, 'another-project-id', '别的书', 8)
+      insertBackupRow('backup-mismatch', mismatchPath, 8)
+      expectRegistryError(
+        () => fixture.registry.restoreBackup('backup-mismatch'),
+        'INVALID_INPUT',
+        '备份与项目不匹配'
+      )
+
+      expectRegistryError(
+        () => fixture.registry.restoreBackup('missing-backup'),
+        'NOT_FOUND',
+        '备份不存在'
+      )
+      insertBackupRow('backup-missing', join(backupsDir, 'missing-file.db'), 8)
+      expectRegistryError(
+        () => fixture.registry.restoreBackup('backup-missing'),
+        'NOT_FOUND',
+        '备份文件不存在'
+      )
+
+      const active = fixture.registry.getActive()
+      if (active === null) throw new Error('expected active project untouched by failed restores')
+      expect(
+        active.db
+          .prepare<[], { version: number }>(
+            'SELECT MAX(version) AS version FROM schema_migrations'
+          )
+          .get()
+      ).toEqual({ version: 8 })
+      expect(readdirSync(created.folderPath).some((name) => name.startsWith('.restore-'))).toBe(
+        false
+      )
+
+      fixture.registry.delete(created.id)
+      expectRegistryError(
+        () => fixture.registry.restoreBackup('backup-legacy'),
+        'NOT_FOUND',
+        '项目不存在'
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('deletes backup files and rows safely, tolerating missing files and outside paths', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '删除备份书' }))
+      const firstPath = fixture.registry.backup(created.id, 'manual')
+      fixture.nowRef.value = '2026-12-13T01:00:00.000Z'
+      const secondPath = fixture.registry.backup(created.id, 'manual')
+      const backups = fixture.registry.listBackups(created.id)
+      expect(backups).toHaveLength(2)
+      const first = backups.find((backup) => backup.path === firstPath)
+      if (first === undefined) throw new Error('expected first backup')
+
+      fixture.registry.deleteBackup(first.id)
+      expect(existsSync(firstPath)).toBe(false)
+      expect(fixture.registry.listBackups(created.id)).toHaveLength(1)
+      expectRegistryError(
+        () => fixture.registry.deleteBackup(first.id),
+        'NOT_FOUND',
+        '备份不存在'
+      )
+
+      rmSync(secondPath, { force: true })
+      const remaining = fixture.registry.listBackups(created.id)[0]
+      if (remaining === undefined) throw new Error('expected remaining backup')
+      expect(remaining.exists).toBe(false)
+      fixture.registry.deleteBackup(remaining.id)
+      expect(fixture.registry.listBackups(created.id)).toEqual([])
+
+      const outsidePath = join(fixture.root, 'outside.db')
+      writeFileSync(outsidePath, 'keep me')
+      fixture.library
+        .prepare<[string, string, string, string]>(
+          `INSERT INTO backups (id, project_id, path, reason, schema_version, size_bytes, created_at)
+           VALUES (?, ?, ?, 'manual', 8, 7, ?)`
+        )
+        .run('backup-outside', created.id, outsidePath, START)
+      fixture.registry.deleteBackup('backup-outside')
+      expect(existsSync(outsidePath)).toBe(true)
+      expect(fixture.registry.listBackups(created.id)).toEqual([])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('lists backups with retention and requires a non-trash project', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '列表书' }))
+      expect(fixture.registry.getBackupListView(created.id)).toEqual({
+        backups: [],
+        retention: 5
+      })
+      fixture.registry.setBackupRetention(3)
+      fixture.registry.backup(created.id, 'manual')
+      const view = fixture.registry.getBackupListView(created.id)
+      expect(view.retention).toBe(3)
+      expect(view.backups).toHaveLength(1)
+      expect(view.backups[0]).toMatchObject({
+        projectId: created.id,
+        reason: 'manual',
+        exists: true
+      })
+
+      expectRegistryError(
+        () => fixture.registry.listBackups('missing-project'),
+        'NOT_FOUND',
+        '项目不存在'
+      )
+      fixture.registry.delete(created.id)
+      expectRegistryError(
+        () => fixture.registry.listBackups(created.id),
+        'NOT_FOUND',
+        '项目不存在'
+      )
     } finally {
       dispose(fixture)
     }
