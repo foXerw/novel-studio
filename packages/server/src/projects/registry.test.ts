@@ -20,6 +20,8 @@ import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { applyMigrationList } from '../db/migrate'
 import { PROJECT_MIGRATIONS, applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { readZip } from '../services/zipReader'
+import { buildZip } from '../services/zipWriter'
 import { backupProjectDatabase } from './backup'
 import { PROJECT_LOCK_FILE, releaseProjectLock } from './lock'
 import { ProjectRegistry } from './registry'
@@ -336,6 +338,41 @@ function libraryProjectCount(library: SqliteDatabase): number {
 
 function findLibraryRow(library: SqliteDatabase, id: string): LibraryProjectRow | undefined {
   return library.prepare<[string], LibraryProjectRow>('SELECT * FROM projects WHERE id = ?').get(id)
+}
+
+
+
+function replaceBytes(zip: Buffer, placeholder: string, replacement: Buffer): Buffer {
+  const from = Buffer.from(placeholder, 'utf8')
+  expect(replacement.length).toBe(from.length)
+  const copy = Buffer.from(zip)
+  let cursor = 0
+  let count = 0
+  while (true) {
+    const at = copy.indexOf(from, cursor)
+    if (at === -1) break
+    replacement.copy(copy, at)
+    cursor = at + replacement.length
+    count += 1
+  }
+  expect(count).toBeGreaterThan(0)
+  return copy
+}
+
+function expectArchiveImportFailure(
+  fixture: Fixture,
+  archivePath: string,
+  code: string,
+  message: string
+): void {
+  const listingBefore = workspaceListing(fixture.workspaceDir)
+  const countBefore = libraryProjectCount(fixture.library)
+  const error = captureError(() => fixture.registry.importArchive(archivePath))
+  expect(error).toBeInstanceOf(AppError)
+  expect((error as AppError).code).toBe(code)
+  expect((error as AppError).message).toBe(message)
+  expect(workspaceListing(fixture.workspaceDir)).toEqual(listingBefore)
+  expect(libraryProjectCount(fixture.library)).toBe(countBefore)
 }
 
 function expectImportFailure(
@@ -1789,6 +1826,451 @@ describe('backupProjectDatabase', () => {
 
       expect(projectRow(created.folderPath)).toMatchObject({ id: created.id, title: '星海拾荒者' })
       expect(fixture.registry.open(created.id).id).toBe(created.id)
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ProjectRegistry.exportArchive', () => {
+  it('exports a consistent snapshot with manifest, assets, and custom files while excluding runtime artifacts', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '星海', genre: '奇幻' }))
+      fixture.registry.open(created.id)
+      const active = fixture.registry.getActive()
+      if (active === null) throw new Error('expected active project')
+      active.db
+        .prepare<[string, string]>(
+          `INSERT INTO entities (id, type, name, created_at, updated_at)
+           VALUES ('entity-wal', 'character', '林澈', ?, ?)`
+        )
+        .run(START, START)
+
+      mkdirSync(join(created.folderPath, 'assets', 'sub'), { recursive: true })
+      writeFileSync(join(created.folderPath, 'assets', 'cover.txt'), '封面说明')
+      writeFileSync(join(created.folderPath, 'assets', 'sub', 'map.txt'), '地图')
+      writeFileSync(join(created.folderPath, 'notes.txt'), '作者笔记')
+      writeFileSync(join(created.folderPath, 'backups', 'old.db'), 'stale backup')
+      mkdirSync(join(created.folderPath, 'exports', 'snap'), { recursive: true })
+      writeFileSync(join(created.folderPath, 'exports', 'snap', 'x.md'), 'export')
+      writeFileSync(join(created.folderPath, '.project.json.123.tmp'), 'temp')
+      writeFileSync(join(created.folderPath, '.restore-abc.db'), 'temp')
+      writeFileSync(join(created.folderPath, PROJECT_LOCK_FILE), '{"pid":1,"host":"h","startedAt":"x"}')
+
+      const destinationDir = join(fixture.root, 'dest')
+      mkdirSync(destinationDir)
+      const contentSnapshot = (dir: string): Record<string, string> => {
+        const files = snapshotFiles(dir)
+        delete files['project.db-shm']
+        delete files['project.db-wal']
+        return files
+      }
+      const before = contentSnapshot(created.folderPath)
+
+      const result = fixture.registry.exportArchive(created.id, `  ${destinationDir}  `)
+      const expectedName = `${makeProjectFolderName(created.name, created.id)}.zip`
+      expect(result.path).toBe(join(destinationDir, expectedName))
+      expect(existsSync(result.path)).toBe(true)
+      expect(result.sizeBytes).toBe(statSync(result.path).size)
+      expect(contentSnapshot(created.folderPath)).toEqual(before)
+
+      const entries = readZip(readFileSync(result.path))
+      expect(entries.map((entry) => entry.path)).toEqual([
+        'project.json',
+        'project.db',
+        'assets/cover.txt',
+        'assets/sub/map.txt',
+        'notes.txt'
+      ])
+      expect(entries[0]?.content.toString('utf8')).toBe(
+        readFileSync(join(created.folderPath, PROJECT_MANIFEST_FILE), 'utf8')
+      )
+      expect(entries[4]?.content.toString('utf8')).toBe('作者笔记')
+
+      const snapshotPath = join(fixture.root, 'snapshot.db')
+      writeFileSync(snapshotPath, entries[1]?.content ?? Buffer.alloc(0))
+      const snapshot = openSqlite(snapshotPath)
+      try {
+        expect(snapshot.prepare<[], { name: string }>('SELECT name FROM entities').all()).toEqual([
+          { name: '林澈' }
+        ])
+        expect(snapshot.prepare<[], { id: string }>('SELECT id FROM project').get()).toEqual({
+          id: created.id
+        })
+      } finally {
+        snapshot.close()
+      }
+
+      const second = fixture.registry.exportArchive(created.id, destinationDir)
+      expect(second.path).toBe(join(destinationDir, expectedName.replace(/\.zip$/, '-1.zip')))
+      expect(existsSync(second.path)).toBe(true)
+      expect(readdirSync(destinationDir).sort()).toEqual(
+        [expectedName, expectedName.replace(/\.zip$/, '-1.zip')].sort()
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('exports a closed project snapshot too', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '闭书' }))
+      fixture.registry.open(created.id)
+      fixture.registry.close()
+      const destinationDir = join(fixture.root, 'dest')
+      mkdirSync(destinationDir)
+
+      const result = fixture.registry.exportArchive(created.id, destinationDir)
+      const entries = readZip(readFileSync(result.path))
+      expect(entries.map((entry) => entry.path)).toEqual(['project.json', 'project.db'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects invalid projects, destinations, manifests, and database failures without partial archives', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '星海' }))
+      const destinationDir = join(fixture.root, 'dest')
+      mkdirSync(destinationDir)
+
+      const missingError = captureError(() =>
+        fixture.registry.exportArchive('missing-project', destinationDir)
+      )
+      expect((missingError as AppError).code).toBe('NOT_FOUND')
+      expect((missingError as AppError).message).toBe('项目不存在')
+
+      const blankError = captureError(() => fixture.registry.exportArchive(created.id, '   '))
+      expect((blankError as AppError).code).toBe('INVALID_INPUT')
+      expect((blankError as AppError).message).toBe('请选择导出目录')
+
+      const missingDest = captureError(() =>
+        fixture.registry.exportArchive(created.id, join(fixture.root, 'nope'))
+      )
+      expect((missingDest as AppError).code).toBe('NOT_FOUND')
+      expect((missingDest as AppError).message).toBe('导出目录不存在')
+
+      const fileDest = join(fixture.root, 'dest-file')
+      writeFileSync(fileDest, 'x')
+      const fileDestError = captureError(() => fixture.registry.exportArchive(created.id, fileDest))
+      expect((fileDestError as AppError).code).toBe('INVALID_INPUT')
+      expect((fileDestError as AppError).message).toBe('导出目录无效')
+
+      const manifestPath = join(created.folderPath, PROJECT_MANIFEST_FILE)
+      const originalManifest = readFileSync(manifestPath)
+      rmSync(manifestPath)
+      const missingManifest = captureError(() =>
+        fixture.registry.exportArchive(created.id, destinationDir)
+      )
+      expect((missingManifest as AppError).code).toBe('NOT_FOUND')
+      expect((missingManifest as AppError).message).toBe('项目文件夹缺少 project.json')
+
+      writeFileSync(manifestPath, '{not json')
+      const invalidManifest = captureError(() =>
+        fixture.registry.exportArchive(created.id, destinationDir)
+      )
+      expect((invalidManifest as AppError).code).toBe('INVALID_INPUT')
+      expect((invalidManifest as AppError).message).toBe('项目清单无效')
+      writeFileSync(manifestPath, originalManifest)
+
+      writeFileSync(join(created.folderPath, PROJECT_DB_FILE), 'not a database')
+      const badDb = captureError(() => fixture.registry.exportArchive(created.id, destinationDir))
+      expect((badDb as AppError).code).toBe('INTERNAL')
+      expect((badDb as AppError).message).toBe('导出项目压缩包失败，请稍后重试')
+      expect(readdirSync(destinationDir)).toEqual([])
+
+      rmSync(join(created.folderPath, PROJECT_DB_FILE))
+      const missingDb = captureError(() =>
+        fixture.registry.exportArchive(created.id, destinationDir)
+      )
+      expect((missingDb as AppError).code).toBe('NOT_FOUND')
+      expect((missingDb as AppError).message).toBe('项目文件已丢失')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ProjectRegistry.importArchive', () => {
+  it('imports an archive as a fresh project, preserves content/assets, skips lock, and keeps the source untouched', () => {
+    const fixture = createFixture()
+    try {
+      const sourceDir = join(fixture.root, 'source-project')
+      const source = createSourceFolder({
+        dir: sourceDir,
+        id: 'source-id-1234',
+        title: '星海',
+        genre: '奇幻',
+        chapters: [
+          { id: 'ch1', title: '第一章 雨夜', wordCount: 8, content: '雨落在城墙。' },
+          { id: 'ch2', title: '第二章 归途', wordCount: 6, content: '少年归来了。' }
+        ],
+        assets: { 'cover.txt': '封面说明' },
+        lock: true
+      })
+      const archiveBuffer = buildZip([
+        {
+          path: PROJECT_MANIFEST_FILE,
+          content: readFileSync(join(sourceDir, PROJECT_MANIFEST_FILE))
+        },
+        { path: PROJECT_DB_FILE, content: readFileSync(join(sourceDir, PROJECT_DB_FILE)) },
+        { path: 'assets/cover.txt', content: '封面说明' },
+        { path: 'notes.txt', content: '分享附带的作者笔记' },
+        { path: PROJECT_LOCK_FILE, content: '{"pid":1,"host":"other","startedAt":"x"}' }
+      ])
+      const archivePath = join(fixture.root, '星海.zip')
+      writeFileSync(archivePath, archiveBuffer)
+      const sourceBefore = snapshotFiles(sourceDir)
+      const archiveBefore = createHash('sha256').update(archiveBuffer).digest('hex')
+
+      const imported = fixture.registry.importArchive(`  ${archivePath}  `)
+
+      expect(imported.id).not.toBe(source.id)
+      expect(imported.name).toBe('星海')
+      expect(imported.genre).toBe('奇幻')
+      expect(imported.folderPath).toBe(
+        join(fixture.workspaceDir, makeProjectFolderName('星海', imported.id))
+      )
+      expect(imported.chapterCount).toBe(2)
+      expect(imported.wordCount).toBe(14)
+      expect(imported.createdAt).toBe(START)
+      expect(fixture.registry.list()).toHaveLength(1)
+      expect(libraryProjectCount(fixture.library)).toBe(1)
+      expect(libraryRow(fixture.library, imported.id)).toMatchObject({
+        name: '星海',
+        folder_path: imported.folderPath,
+        genre: '奇幻',
+        word_count: 14,
+        chapter_count: 2
+      })
+
+      expect(existsSync(join(imported.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+      expect(readFileSync(join(imported.folderPath, 'assets', 'cover.txt'), 'utf8')).toBe(
+        '封面说明'
+      )
+      expect(readFileSync(join(imported.folderPath, 'notes.txt'), 'utf8')).toBe(
+        '分享附带的作者笔记'
+      )
+      expect(readProjectManifest(imported.folderPath)).toMatchObject({
+        projectId: imported.id,
+        title: '星海'
+      })
+      expect(workspaceListing(fixture.workspaceDir)).toEqual([
+        makeProjectFolderName('星海', imported.id)
+      ])
+
+      const database = openSqlite(join(imported.folderPath, PROJECT_DB_FILE))
+      try {
+        expect(database.prepare<[], { id: string; title: string }>('SELECT id, title FROM project').get()).toEqual({
+          id: imported.id,
+          title: '星海'
+        })
+        const chapters = database
+          .prepare<[], { title: string; content_text: string }>(
+            `SELECT c.title, r.content_text FROM chapters c
+             JOIN chapter_revisions r ON r.id = c.canon_revision_id
+             ORDER BY c."order"`
+          )
+          .all()
+        expect(chapters).toEqual([
+          { title: '第一章 雨夜', content_text: '雨落在城墙。' },
+          { title: '第二章 归途', content_text: '少年归来了。' }
+        ])
+        expect(database.prepare<[], { name: string }>('SELECT name FROM entities').all()).toEqual([
+          { name: '林澈' }
+        ])
+      } finally {
+        database.close()
+      }
+
+      expect(snapshotFiles(sourceDir)).toEqual(sourceBefore)
+      expect(createHash('sha256').update(readFileSync(archivePath)).digest('hex')).toBe(
+        archiveBefore
+      )
+
+      const second = fixture.registry.importArchive(archivePath)
+      expect(second.id).not.toBe(imported.id)
+      expect(second.folderPath).not.toBe(imported.folderPath)
+      expect(fixture.registry.list()).toHaveLength(2)
+      expect(libraryProjectCount(fixture.library)).toBe(2)
+      expect(workspaceListing(fixture.workspaceDir).some((name) => name.startsWith('.archive-import-'))).toBe(
+        false
+      )
+
+      expect(fixture.registry.open(second.id).id).toBe(second.id)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects blank, missing, wrong-extension, and invalid archives with typed errors and no residue', () => {
+    const fixture = createFixture()
+    try {
+      const validManifest = {
+        schemaVersion: 1,
+        projectId: 'x',
+        title: '书',
+        genre: null,
+        premise: '',
+        createdAt: SOURCE_CREATED_AT
+      }
+      const manifestBuffer = Buffer.from(JSON.stringify(validManifest), 'utf8')
+
+      const blank = captureError(() => fixture.registry.importArchive('   '))
+      expect((blank as AppError).code).toBe('INVALID_INPUT')
+      expect((blank as AppError).message).toBe('请选择项目压缩包')
+
+      const missing = captureError(() =>
+        fixture.registry.importArchive(join(fixture.root, 'missing.zip'))
+      )
+      expect((missing as AppError).code).toBe('NOT_FOUND')
+      expect((missing as AppError).message).toBe('项目压缩包不存在')
+
+      const directoryPath = join(fixture.root, 'folder.zip')
+      mkdirSync(directoryPath)
+      const directory = captureError(() => fixture.registry.importArchive(directoryPath))
+      expect((directory as AppError).code).toBe('NOT_FOUND')
+      expect((directory as AppError).message).toBe('项目压缩包不存在')
+
+      const wrongExt = join(fixture.root, 'archive.tar')
+      writeFileSync(wrongExt, buildZip([{ path: PROJECT_MANIFEST_FILE, content: manifestBuffer }]))
+      const wrongExtError = captureError(() => fixture.registry.importArchive(wrongExt))
+      expect((wrongExtError as AppError).code).toBe('INVALID_INPUT')
+      expect((wrongExtError as AppError).message).toBe('只支持导入 .zip 项目压缩包')
+
+      const invalidZip = join(fixture.root, 'invalid.zip')
+      writeFileSync(invalidZip, 'not a zip')
+      expectArchiveImportFailure(fixture, invalidZip, 'INVALID_INPUT', '项目压缩包无效')
+
+      const encryptedZip = Buffer.from(
+        buildZip([{ path: PROJECT_MANIFEST_FILE, content: manifestBuffer }])
+      )
+      const eocd = encryptedZip.length - 22
+      const central = encryptedZip.readUInt32LE(eocd + 16)
+      encryptedZip.writeUInt16LE(0x0001, central + 8)
+      const encryptedPath = join(fixture.root, 'encrypted.zip')
+      writeFileSync(encryptedPath, encryptedZip)
+      expectArchiveImportFailure(fixture, encryptedPath, 'INVALID_INPUT', '项目压缩包无效')
+
+      const unsafeZip = replaceBytes(
+        buildZip([{ path: 'aaaaaaa', content: 'x' }]),
+        'aaaaaaa',
+        Buffer.from('../evil')
+      )
+      const unsafePath = join(fixture.root, 'unsafe.zip')
+      writeFileSync(unsafePath, unsafeZip)
+      expectArchiveImportFailure(fixture, unsafePath, 'INVALID_INPUT', '项目压缩包无效')
+
+      const missingManifestPath = join(fixture.root, 'missing-manifest.zip')
+      writeFileSync(
+        missingManifestPath,
+        buildZip([{ path: 'assets/a.txt', content: 'x' }])
+      )
+      expectArchiveImportFailure(
+        fixture,
+        missingManifestPath,
+        'NOT_FOUND',
+        '项目压缩包缺少 project.json'
+      )
+
+      const missingDbPath = join(fixture.root, 'missing-db.zip')
+      writeFileSync(
+        missingDbPath,
+        buildZip([{ path: PROJECT_MANIFEST_FILE, content: manifestBuffer }])
+      )
+      expectArchiveImportFailure(
+        fixture,
+        missingDbPath,
+        'NOT_FOUND',
+        '项目压缩包缺少 project.db'
+      )
+
+      const badManifestPath = join(fixture.root, 'bad-manifest.zip')
+      writeFileSync(
+        badManifestPath,
+        buildZip([
+          { path: PROJECT_MANIFEST_FILE, content: '{not json' },
+          { path: PROJECT_DB_FILE, content: 'x' }
+        ])
+      )
+      expectArchiveImportFailure(fixture, badManifestPath, 'INVALID_INPUT', '项目清单无效')
+
+      const badSchemaPath = join(fixture.root, 'bad-schema.zip')
+      writeFileSync(
+        badSchemaPath,
+        buildZip([
+          { path: PROJECT_MANIFEST_FILE, content: '{ "title": "" }' },
+          { path: PROJECT_DB_FILE, content: 'x' }
+        ])
+      )
+      expectArchiveImportFailure(fixture, badSchemaPath, 'INVALID_INPUT', '项目清单无效')
+
+      const corruptDbPath = join(fixture.root, 'corrupt-db.zip')
+      writeFileSync(
+        corruptDbPath,
+        buildZip([
+          { path: PROJECT_MANIFEST_FILE, content: manifestBuffer },
+          { path: PROJECT_DB_FILE, content: 'garbage bytes' }
+        ])
+      )
+      expectArchiveImportFailure(fixture, corruptDbPath, 'INVALID_INPUT', '项目数据库无效')
+
+      const newerDir = join(fixture.root, 'newer-source')
+      const newer = createSourceFolder({ dir: newerDir })
+      const newerDb = openSqlite(join(newerDir, PROJECT_DB_FILE))
+      try {
+        newerDb
+          .prepare<[number, string, string]>(
+            'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
+          )
+          .run(999, 'future', START)
+      } finally {
+        newerDb.close()
+      }
+      const newerPath = join(fixture.root, 'newer.zip')
+      writeFileSync(
+        newerPath,
+        buildZip([
+          {
+            path: PROJECT_MANIFEST_FILE,
+            content: readFileSync(join(newerDir, PROJECT_MANIFEST_FILE))
+          },
+          { path: PROJECT_DB_FILE, content: readFileSync(join(newerDir, PROJECT_DB_FILE)) }
+        ])
+      )
+      const newerError = captureError(() => fixture.registry.importArchive(newerPath))
+      expect((newerError as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect((newerError as AppError).message).toContain('999')
+      expect(workspaceListing(fixture.workspaceDir)).toEqual([])
+      expect(libraryProjectCount(fixture.library)).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects a staging destination failure without leaving workspace residue', () => {
+    const fixture = createFixture()
+    try {
+      const sourceDir = join(fixture.root, 'source-zip')
+      createSourceFolder({ dir: sourceDir, title: '压缩书' })
+      const archivePath = join(fixture.root, 'book.zip')
+      writeFileSync(
+        archivePath,
+        buildZip([
+          {
+            path: PROJECT_MANIFEST_FILE,
+            content: readFileSync(join(sourceDir, PROJECT_MANIFEST_FILE))
+          },
+          { path: PROJECT_DB_FILE, content: readFileSync(join(sourceDir, PROJECT_DB_FILE)) },
+          { path: 'conflict', content: 'file' },
+          { path: 'conflict/child.txt', content: 'cannot exist under a file' }
+        ])
+      )
+
+      expectArchiveImportFailure(fixture, archivePath, 'INVALID_INPUT', '项目压缩包无效')
     } finally {
       dispose(fixture)
     }

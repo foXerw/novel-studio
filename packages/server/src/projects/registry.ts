@@ -4,19 +4,23 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync
+  statSync,
+  writeFileSync
 } from 'node:fs'
-import { hostname } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { hostname, tmpdir } from 'node:os'
+import { extname, join, resolve, sep } from 'node:path'
 import {
   AppError,
   newId,
   nowIso,
+  type ProjectArchiveView,
   type ProjectCreateInput,
   type ProjectStatus,
   type ProjectSummary
@@ -25,7 +29,18 @@ import type { BackupReason } from '../db/librarySchema'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
+import { readZip } from '../services/zipReader'
+import { buildZip } from '../services/zipWriter'
 import { backupProjectDatabase } from './backup'
+import {
+  ARCHIVE_IMPORT_STAGING_PREFIX,
+  PROJECT_ARCHIVE_ERROR_MESSAGE,
+  PROJECT_ARCHIVE_EXPORT_ERROR_MESSAGE,
+  PROJECT_ARCHIVE_EXTENSION,
+  PROJECT_ARCHIVE_MAX_BYTES,
+  collectProjectArchiveFiles,
+  extractProjectArchive
+} from './projectArchive'
 import { PROJECT_LOCK_FILE, acquireProjectLock, releaseProjectLock } from './lock'
 import {
   PROJECT_DB_FILE,
@@ -407,6 +422,176 @@ export class ProjectRegistry {
       throw new AppError('NOT_FOUND', '项目文件夹缺少 project.db')
     }
 
+    return this.cloneProjectFolder(sourceDir, manifest)
+  }
+
+  /**
+   * Exports a project folder as a deterministic `.zip` archive: `project.json`,
+   * a WAL-consistent `VACUUM INTO` snapshot of `project.db`, and every other
+   * project file except root lock/backups/exports/runtime temp files. The
+   * source project is only read, never modified or locked.
+   */
+  exportArchive(projectId: string, destinationDir: string): ProjectArchiveView {
+    const row = this.requireProject(projectId)
+    const trimmedDestination = destinationDir.trim()
+    if (trimmedDestination.length === 0) {
+      throw new AppError('INVALID_INPUT', '请选择导出目录')
+    }
+    const resolvedDestination = resolve(trimmedDestination)
+    let destinationStat: ReturnType<typeof statSync> | null = null
+    try {
+      destinationStat = statSync(resolvedDestination)
+    } catch {
+      destinationStat = null
+    }
+    if (destinationStat === null) {
+      throw new AppError('NOT_FOUND', '导出目录不存在')
+    }
+    if (!destinationStat.isDirectory()) {
+      throw new AppError('INVALID_INPUT', '导出目录无效')
+    }
+
+    const databasePath = join(row.folder_path, PROJECT_DB_FILE)
+    if (!existsSync(row.folder_path) || !existsSync(databasePath)) {
+      throw new AppError('NOT_FOUND', '项目文件已丢失')
+    }
+
+    const exportedAt = this.now()
+    const tempRoot = mkdtempSync(join(tmpdir(), 'novel-studio-archive-'))
+    try {
+      const snapshotPath = join(tempRoot, PROJECT_DB_FILE)
+      try {
+        const active = this.active?.projectId === projectId ? this.active.db : null
+        const database = active ?? openSqlite(databasePath)
+        try {
+          const escapedSnapshot = snapshotPath.replace(/'/g, "''")
+          database.exec(`VACUUM INTO '${escapedSnapshot}'`)
+        } finally {
+          if (active === null) {
+            database.close()
+          }
+        }
+        const snapshot = readFileSync(snapshotPath)
+        const files = collectProjectArchiveFiles(row.folder_path, snapshot)
+        const buffer = buildZip(files, { modifiedAt: new Date(exportedAt) })
+
+        const baseName = makeProjectFolderName(row.name, projectId)
+        let fileName = `${baseName}${PROJECT_ARCHIVE_EXTENSION}`
+        let attempt = 1
+        while (existsSync(join(resolvedDestination, fileName))) {
+          fileName = `${baseName}-${attempt}${PROJECT_ARCHIVE_EXTENSION}`
+          attempt += 1
+        }
+        const targetPath = join(resolvedDestination, fileName)
+        const tempPath = join(resolvedDestination, `.${fileName}.${newId()}.tmp`)
+        try {
+          writeFileSync(tempPath, buffer)
+          renameSync(tempPath, targetPath)
+        } catch (error) {
+          try {
+            rmSync(tempPath, { force: true })
+          } catch {
+            // Preserve the original write failure.
+          }
+          throw error
+        }
+        return { path: targetPath, sizeBytes: buffer.length }
+      } catch (error) {
+        if (error instanceof AppError) {
+          throw error
+        }
+        throw new AppError('INTERNAL', PROJECT_ARCHIVE_EXPORT_ERROR_MESSAGE, error)
+      }
+    } finally {
+      try {
+        rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // Best-effort temp cleanup.
+      }
+    }
+  }
+
+  /**
+   * Imports a `.zip` project archive by extracting it into a hidden staging
+   * directory under the workspace and cloning it with a new project id. The
+   * archive is validated strictly, the source is untouched, and any failure
+   * removes the staging directory, destination folder, and library row.
+   */
+  importArchive(archivePath: string): ProjectSummary {
+    const trimmedPath = archivePath.trim()
+    if (trimmedPath.length === 0) {
+      throw new AppError('INVALID_INPUT', '请选择项目压缩包')
+    }
+    const resolvedArchive = resolve(trimmedPath)
+    let archiveStat: ReturnType<typeof statSync> | null = null
+    try {
+      archiveStat = statSync(resolvedArchive)
+    } catch {
+      archiveStat = null
+    }
+    if (archiveStat === null || !archiveStat.isFile()) {
+      throw new AppError('NOT_FOUND', '项目压缩包不存在')
+    }
+    if (extname(resolvedArchive).toLowerCase() !== PROJECT_ARCHIVE_EXTENSION) {
+      throw new AppError('INVALID_INPUT', '只支持导入 .zip 项目压缩包')
+    }
+    if (archiveStat.size > PROJECT_ARCHIVE_MAX_BYTES) {
+      throw new AppError('INVALID_INPUT', PROJECT_ARCHIVE_ERROR_MESSAGE)
+    }
+
+    let entries: ReturnType<typeof readZip>
+    try {
+      const buffer = readFileSync(resolvedArchive)
+      entries = readZip(buffer, {
+        maxEntries: 10_000,
+        maxEntryUncompressedBytes: PROJECT_ARCHIVE_MAX_BYTES,
+        maxTotalUncompressedBytes: PROJECT_ARCHIVE_MAX_BYTES
+      })
+    } catch {
+      throw new AppError('INVALID_INPUT', PROJECT_ARCHIVE_ERROR_MESSAGE)
+    }
+
+    mkdirSync(this.workspaceDir, { recursive: true })
+    const stagingDir = join(
+      this.workspaceDir,
+      `${ARCHIVE_IMPORT_STAGING_PREFIX}${newId()}`
+    )
+    try {
+      extractProjectArchive(entries, stagingDir)
+
+      if (!existsSync(join(stagingDir, PROJECT_MANIFEST_FILE))) {
+        throw new AppError('NOT_FOUND', '项目压缩包缺少 project.json')
+      }
+      if (!existsSync(join(stagingDir, PROJECT_DB_FILE))) {
+        throw new AppError('NOT_FOUND', '项目压缩包缺少 project.db')
+      }
+      let manifest: ReturnType<typeof readProjectManifest>
+      try {
+        manifest = readProjectManifest(stagingDir)
+      } catch {
+        throw new AppError('INVALID_INPUT', '项目清单无效')
+      }
+      if (manifest.title.trim().length === 0) {
+        throw new AppError('INVALID_INPUT', '项目清单无效')
+      }
+      return this.cloneProjectFolder(stagingDir, manifest)
+    } finally {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // Best-effort staging cleanup.
+      }
+    }
+  }
+
+  /**
+   * Copies a validated source project folder into the workspace under a new id
+   * and registers it in the library. Shared by folder import and archive import.
+   */
+  private cloneProjectFolder(
+    sourceDir: string,
+    manifest: ReturnType<typeof readProjectManifest>
+  ): ProjectSummary {
     const id = newId()
     const createdAt = this.now()
     const folderPath = join(this.workspaceDir, makeProjectFolderName(manifest.title, id))
