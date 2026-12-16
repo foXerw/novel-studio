@@ -4,6 +4,7 @@ import { errorMessage } from './lib/errors'
 import { BlueprintPage } from './pages/BlueprintPage'
 import { ChapterPage } from './pages/ChapterPage'
 import { ConsistencyPage } from './pages/ConsistencyPage'
+import { ImportPage } from './pages/ImportPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { NewProjectPage } from './pages/NewProjectPage'
 import { ReviewInboxPage } from './pages/ReviewInboxPage'
@@ -15,6 +16,7 @@ import { StyleProfilePage } from './pages/StyleProfilePage'
 export type AppView =
   | 'library'
   | 'new'
+  | 'import'
   | 'settings'
   | 'blueprint'
   | 'studio'
@@ -86,6 +88,7 @@ export function App({ api }: { api: UiApi }) {
         <LibraryPage
           api={api}
           onNew={() => navigate('new')}
+          onImport={() => navigate('import')}
           onOpen={(projectId) => {
             void openProject(projectId)
           }}
@@ -107,6 +110,21 @@ export function App({ api }: { api: UiApi }) {
             navigate('blueprint')
           }}
           onOpenSettings={() => navigate('settings')}
+        />
+      </>
+    )
+  }
+
+  if (view === 'import') {
+    return (
+      <>
+        {bannerNode}
+        <ImportPage
+          api={api}
+          onBack={() => navigate('library')}
+          onImported={(projectId) => {
+            void openProject(projectId)
+          }}
         />
       </>
     )

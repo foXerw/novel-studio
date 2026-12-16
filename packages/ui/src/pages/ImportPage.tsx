@@ -1,0 +1,487 @@
+import type { ManuscriptPreviewView } from '@novel-studio/core'
+import { useEffect, useId, useRef, useState } from 'react'
+import { AppShell } from '../components/AppShell'
+import { Button } from '../components/Button'
+import { Statusbar } from '../components/Statusbar'
+import { Topbar } from '../components/Topbar'
+import type { UiApi } from '../lib/api'
+import { errorMessage } from '../lib/errors'
+
+export interface ImportPageProps {
+  api: UiApi
+  onBack: () => void
+  onImported: (projectId: string) => void
+}
+
+type ImportMode = 'manuscript' | 'folder'
+
+/**
+ * M8 import entry: imports a manuscript file/folder as a new project, or clones
+ * an existing project folder into the local library. Parsing a manuscript is
+ * always previewed before anything is created; folder imports are confirmed on
+ * one explicit action. The two modes keep independent form state.
+ */
+export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
+  const baseId = useId()
+  const manuscriptTabId = `${baseId}-manuscript-tab`
+  const manuscriptPanelId = `${baseId}-manuscript-panel`
+  const folderTabId = `${baseId}-folder-tab`
+  const folderPanelId = `${baseId}-folder-panel`
+  const manuscriptPathId = `${baseId}-manuscript-path`
+  const titleId = `${baseId}-title`
+  const genreId = `${baseId}-genre`
+  const folderPathId = `${baseId}-folder-path`
+
+  const [mode, setMode] = useState<ImportMode>('manuscript')
+
+  const [manuscriptPath, setManuscriptPath] = useState('')
+  const [preview, setPreview] = useState<ManuscriptPreviewView | null>(null)
+  const [parsing, setParsing] = useState(false)
+  const [pathHint, setPathHint] = useState<string | null>(null)
+  const [pickerError, setPickerError] = useState<string | null>(null)
+  const [parseError, setParseError] = useState<string | null>(null)
+  const [title, setTitle] = useState('')
+  const titleEditedRef = useRef(false)
+  const [genre, setGenre] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [importError, setImportError] = useState<string | null>(null)
+  const parseTokenRef = useRef(0)
+
+  const [folderPath, setFolderPath] = useState('')
+  const [folderHint, setFolderHint] = useState<string | null>(null)
+  const [folderPickerError, setFolderPickerError] = useState<string | null>(null)
+  const [folderImporting, setFolderImporting] = useState(false)
+  const [folderError, setFolderError] = useState<string | null>(null)
+
+  // Invalidate any in-flight preview continuation once the page unmounts.
+  useEffect(() => {
+    return () => {
+      parseTokenRef.current += 1
+    }
+  }, [])
+
+  /** Any source change invalidates prior preview, errors, and in-flight parsing. */
+  function updateManuscriptPath(nextPath: string) {
+    parseTokenRef.current += 1
+    setParsing(false)
+    setManuscriptPath(nextPath)
+    setPreview(null)
+    setPathHint(null)
+    setPickerError(null)
+    setParseError(null)
+    setImportError(null)
+  }
+
+  async function pickManuscriptPath(kind: 'file' | 'folder') {
+    setPickerError(null)
+    try {
+      const picked = await api.app.pickPath({ kind })
+      if (picked !== null) {
+        updateManuscriptPath(picked)
+      }
+    } catch (error) {
+      setPickerError(errorMessage(error))
+    }
+  }
+
+  async function handleParse() {
+    if (parsing || importing) return
+    const trimmedPath = manuscriptPath.trim()
+    if (trimmedPath === '') {
+      setPathHint('请选择手稿文件或文件夹')
+      setParseError(null)
+      setImportError(null)
+      return
+    }
+
+    const token = parseTokenRef.current + 1
+    parseTokenRef.current = token
+    setParsing(true)
+    setPreview(null)
+    setPathHint(null)
+    setPickerError(null)
+    setParseError(null)
+    setImportError(null)
+
+    try {
+      const result = await api.projects.previewManuscript({ path: trimmedPath })
+      if (parseTokenRef.current !== token) return
+      setPreview(result)
+      if (!titleEditedRef.current) {
+        setTitle(result.suggestedTitle)
+      }
+    } catch (error) {
+      if (parseTokenRef.current !== token) return
+      setParseError(errorMessage(error))
+    } finally {
+      if (parseTokenRef.current === token) {
+        setParsing(false)
+      }
+    }
+  }
+
+  async function handleImportManuscript() {
+    if (preview === null || parsing || importing) return
+    const trimmedPath = manuscriptPath.trim()
+    if (trimmedPath === '') {
+      setPathHint('请选择手稿文件或文件夹')
+      setImportError(null)
+      return
+    }
+
+    const trimmedTitle = title.trim()
+    const trimmedGenre = genre.trim()
+    setImporting(true)
+    setImportError(null)
+    setPathHint(null)
+
+    try {
+      const summary = await api.projects.importManuscript({
+        path: trimmedPath,
+        ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
+        ...(trimmedGenre !== '' ? { genre: trimmedGenre } : {})
+      })
+      onImported(summary.id)
+    } catch (error) {
+      setImportError(errorMessage(error))
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  function updateFolderPath(nextPath: string) {
+    setFolderPath(nextPath)
+    setFolderHint(null)
+    setFolderPickerError(null)
+    setFolderError(null)
+  }
+
+  async function pickFolderPath() {
+    setFolderPickerError(null)
+    try {
+      const picked = await api.app.pickPath({ kind: 'folder' })
+      if (picked !== null) {
+        updateFolderPath(picked)
+      }
+    } catch (error) {
+      setFolderPickerError(errorMessage(error))
+    }
+  }
+
+  async function handleImportFolder() {
+    if (folderImporting) return
+    const trimmedPath = folderPath.trim()
+    if (trimmedPath === '') {
+      setFolderHint('请选择项目文件夹')
+      setFolderError(null)
+      return
+    }
+
+    setFolderImporting(true)
+    setFolderHint(null)
+    setFolderPickerError(null)
+    setFolderError(null)
+
+    try {
+      const summary = await api.projects.importFolder({ sourcePath: trimmedPath })
+      onImported(summary.id)
+    } catch (error) {
+      setFolderError(errorMessage(error))
+    } finally {
+      setFolderImporting(false)
+    }
+  }
+
+  return (
+    <AppShell
+      topbar={
+        <Topbar
+          subtitle="导入"
+          actions={
+            <Button variant="ghost" onClick={onBack}>
+              返回书库
+            </Button>
+          }
+        />
+      }
+      statusbar={<Statusbar>导入 · 数据保存在本机</Statusbar>}
+    >
+      <div className="import-page">
+        <header className="import-head">
+          <p className="eyebrow">导入</p>
+          <h1 className="import-title">导入手稿或项目</h1>
+          <p className="import-subtitle">
+            把手稿文件、手稿文件夹或已有的 Novel Studio 项目文件夹复制进本地书库，原文件不会被修改。
+          </p>
+        </header>
+
+        <div className="import-tabs" role="tablist" aria-label="导入方式">
+          <button
+            type="button"
+            role="tab"
+            id={manuscriptTabId}
+            aria-selected={mode === 'manuscript'}
+            aria-controls={manuscriptPanelId}
+            className="import-tab"
+            onClick={() => setMode('manuscript')}
+          >
+            导入手稿
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id={folderTabId}
+            aria-selected={mode === 'folder'}
+            aria-controls={folderPanelId}
+            className="import-tab"
+            onClick={() => setMode('folder')}
+          >
+            导入项目文件夹
+          </button>
+        </div>
+
+        {mode === 'manuscript' ? (
+          <section
+            className="import-panel"
+            role="tabpanel"
+            id={manuscriptPanelId}
+            aria-labelledby={manuscriptTabId}
+          >
+            <div className="import-card">
+              <div className="import-field">
+                <label className="import-label" htmlFor={manuscriptPathId}>
+                  手稿文件或文件夹路径
+                </label>
+                <div className="import-path-row">
+                  <input
+                    id={manuscriptPathId}
+                    className="import-input"
+                    value={manuscriptPath}
+                    placeholder="例如：D:/手稿/第一卷.md 或 D:/手稿/第一卷"
+                    autoComplete="off"
+                    aria-invalid={pathHint !== null}
+                    onChange={(event) => updateManuscriptPath(event.target.value)}
+                  />
+                  <Button
+                    onClick={() => {
+                      void pickManuscriptPath('file')
+                    }}
+                    disabled={parsing || importing}
+                  >
+                    选择文件
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      void pickManuscriptPath('folder')
+                    }}
+                    disabled={parsing || importing}
+                  >
+                    选择文件夹
+                  </Button>
+                </div>
+                <p className="import-hint-text">
+                  支持 Markdown 或纯文本手稿；选择文件夹时会按文件名顺序解析其中的章节文件。
+                </p>
+                {pathHint !== null ? (
+                  <p className="import-hint-error" role="alert">
+                    {pathHint}
+                  </p>
+                ) : null}
+              </div>
+
+              {pickerError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>无法选择路径</strong>
+                    <p>{pickerError}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="import-actions">
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    void handleParse()
+                  }}
+                  disabled={parsing || importing}
+                >
+                  解析手稿
+                </Button>
+                {parsing ? (
+                  <p className="import-busy" role="status">
+                    正在解析手稿…
+                  </p>
+                ) : null}
+              </div>
+
+              {parseError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>解析失败</strong>
+                    <p>{parseError}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {preview !== null ? (
+                <section className="import-preview" aria-label="手稿预览">
+                  <div className="import-preview-head">
+                    <h2 className="import-section-title">手稿预览</h2>
+                    <p className="import-preview-summary">
+                      {`共 ${preview.chapters.length} 章 · 约 ${preview.totalWords} 字`}
+                    </p>
+                  </div>
+                  <ul className="import-chapter-list" aria-label="章节列表">
+                    {preview.chapters.map((chapter, index) => (
+                      <li className="import-chapter-item" key={`${index}-${chapter.title}`}>
+                        <span className="import-chapter-title">{chapter.title}</span>
+                        <span className="import-chapter-words">{`${chapter.wordCount} 字`}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+
+              <div className="import-fields">
+                <div className="import-field">
+                  <label className="import-label" htmlFor={titleId}>
+                    项目标题
+                  </label>
+                  <input
+                    id={titleId}
+                    className="import-input"
+                    value={title}
+                    placeholder="留空则使用手稿标题"
+                    autoComplete="off"
+                    onChange={(event) => {
+                      titleEditedRef.current = true
+                      setTitle(event.target.value)
+                    }}
+                  />
+                </div>
+                <div className="import-field">
+                  <label className="import-label" htmlFor={genreId}>
+                    类型（可选）
+                  </label>
+                  <input
+                    id={genreId}
+                    className="import-input"
+                    value={genre}
+                    placeholder="例如：仙侠、悬疑"
+                    autoComplete="off"
+                    onChange={(event) => setGenre(event.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="import-actions">
+                <Button
+                  variant="primary"
+                  disabled={preview === null || parsing || importing}
+                  onClick={() => {
+                    void handleImportManuscript()
+                  }}
+                >
+                  导入手稿
+                </Button>
+                {importing ? (
+                  <p className="import-busy" role="status">
+                    正在导入手稿…
+                  </p>
+                ) : null}
+              </div>
+
+              {importError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>导入失败</strong>
+                    <p>{importError}</p>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        ) : (
+          <section
+            className="import-panel"
+            role="tabpanel"
+            id={folderPanelId}
+            aria-labelledby={folderTabId}
+          >
+            <div className="import-card">
+              <div className="import-field">
+                <label className="import-label" htmlFor={folderPathId}>
+                  项目文件夹路径
+                </label>
+                <div className="import-path-row">
+                  <input
+                    id={folderPathId}
+                    className="import-input"
+                    value={folderPath}
+                    placeholder="例如：D:/NovelStudio/旧项目"
+                    autoComplete="off"
+                    aria-invalid={folderHint !== null}
+                    onChange={(event) => updateFolderPath(event.target.value)}
+                  />
+                  <Button
+                    onClick={() => {
+                      void pickFolderPath()
+                    }}
+                    disabled={folderImporting}
+                  >
+                    选择文件夹
+                  </Button>
+                </div>
+                <p className="import-hint-text">
+                  选择一个包含 project.json 与 project.db 的 Novel Studio
+                  项目文件夹，复制到书库后继续创作。
+                </p>
+                {folderHint !== null ? (
+                  <p className="import-hint-error" role="alert">
+                    {folderHint}
+                  </p>
+                ) : null}
+              </div>
+
+              {folderPickerError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>无法选择路径</strong>
+                    <p>{folderPickerError}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="import-actions">
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    void handleImportFolder()
+                  }}
+                  disabled={folderImporting}
+                >
+                  导入项目文件夹
+                </Button>
+                {folderImporting ? (
+                  <p className="import-busy" role="status">
+                    正在导入项目文件夹…
+                  </p>
+                ) : null}
+              </div>
+
+              {folderError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>导入失败</strong>
+                    <p>{folderError}</p>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        )}
+      </div>
+    </AppShell>
+  )
+}

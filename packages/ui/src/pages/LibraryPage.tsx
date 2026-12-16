@@ -14,6 +14,7 @@ export interface LibraryPageProps {
   onNew: () => void
   onOpen: (projectId: string) => void
   onSettings: () => void
+  onImport?: () => void
 }
 
 type LibraryState =
@@ -41,7 +42,7 @@ function LibrarySkeleton() {
   )
 }
 
-export function LibraryPage({ api, onNew, onOpen, onSettings }: LibraryPageProps) {
+export function LibraryPage({ api, onNew, onOpen, onSettings, onImport }: LibraryPageProps) {
   const [state, setState] = useState<LibraryState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
 
@@ -75,6 +76,7 @@ export function LibraryPage({ api, onNew, onOpen, onSettings }: LibraryPageProps
               <Button variant="primary" onClick={onNew}>
                 新建故事
               </Button>
+              {onImport !== undefined ? <Button onClick={onImport}>导入</Button> : null}
               <Button variant="ghost" onClick={onSettings}>
                 设置
               </Button>

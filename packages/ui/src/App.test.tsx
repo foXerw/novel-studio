@@ -10,6 +10,7 @@ import {
   makeChapterView,
   makeConsistencyOverview,
   makeImpactItemView,
+  makeManuscriptPreviewView,
   makePlanItem,
   makeProject,
   makeProjectReviewIssueView,
@@ -98,6 +99,62 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '返回书库' }))
     expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument()
+  })
+
+  it('navigates from the library to the import page and back', async () => {
+    render(<App api={mockApi()} />)
+
+    expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '导入' }))
+    expect(await screen.findByRole('heading', { name: '导入手稿或项目' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '返回书库' }))
+    expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument()
+  })
+
+  it('imports a manuscript and opens the new project in the studio', async () => {
+    const open = vi.fn(async () => makeProject())
+    const previewManuscript = vi.fn(async () =>
+      makeManuscriptPreviewView({ suggestedTitle: '长夜行' })
+    )
+    const importManuscript = vi.fn(async () => makeProject({ id: 'p1', name: '长夜行' }))
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [],
+          open,
+          previewManuscript,
+          importManuscript,
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          }
+        })}
+      />
+    )
+
+    expect(await screen.findByText(EMPTY_COPY)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '导入' }))
+    expect(await screen.findByRole('heading', { name: '导入手稿或项目' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('手稿文件或文件夹路径'), {
+      target: { value: 'D:/手稿/长夜行.md' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '解析手稿' }))
+    expect(await screen.findByText('共 1 章 · 约 1200 字')).toBeInTheDocument()
+    expect(screen.getByLabelText('项目标题')).toHaveValue('长夜行')
+
+    fireEvent.click(screen.getByRole('button', { name: '导入手稿' }))
+
+    await waitFor(() => expect(open).toHaveBeenCalledWith({ projectId: 'p1' }))
+    expect(importManuscript).toHaveBeenCalledWith({
+      path: 'D:/手稿/长夜行.md',
+      title: '长夜行'
+    })
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
   })
 
   it('opens a project through the API and shows the blueprint review', async () => {

@@ -29,6 +29,7 @@ interface RenderOptions {
   onNew?: () => void
   onOpen?: (projectId: string) => void
   onSettings?: () => void
+  onImport?: () => void
 }
 
 function renderLibrary(options: RenderOptions = {}) {
@@ -42,10 +43,11 @@ function renderLibrary(options: RenderOptions = {}) {
       onNew={onNew}
       onOpen={onOpen}
       onSettings={onSettings}
+      onImport={options.onImport}
     />
   )
 
-  return { onNew, onOpen, onSettings }
+  return { onNew, onOpen, onSettings, onImport: options.onImport }
 }
 
 describe('LibraryPage', () => {
@@ -92,6 +94,30 @@ describe('LibraryPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
 
     expect(onSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides the import button when onImport is not provided', async () => {
+    renderLibrary({ api: mockApi({ list: async () => [] }) })
+
+    await screen.findByText(EMPTY_COPY)
+    expect(screen.queryByRole('button', { name: '导入' })).not.toBeInTheDocument()
+  })
+
+  it('shows the import button between new story and settings and calls onImport', async () => {
+    const onImport = vi.fn()
+    const { onImport: returned } = renderLibrary({
+      api: mockApi({ list: async () => [twoProjects[0]!] }),
+      onImport
+    })
+    expect(returned).toBe(onImport)
+
+    await screen.findByText('长夜行')
+    const buttons = screen.getAllByRole('button').map((button) => button.textContent)
+    expect(buttons.indexOf('新建故事')).toBeLessThan(buttons.indexOf('导入'))
+    expect(buttons.indexOf('导入')).toBeLessThan(buttons.indexOf('设置'))
+
+    fireEvent.click(screen.getByRole('button', { name: '导入' }))
+    expect(onImport).toHaveBeenCalledTimes(1)
   })
 
   it('shows a loading skeleton while the project list is pending', () => {
