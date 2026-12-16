@@ -9,15 +9,18 @@
 | 命令                | 结果                                                                                                              |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `npm run typecheck` | 4 个 workspace（core / server / ui / desktop）全部 0 错误（退出码 0）                                            |
-| `npm test`          | 82 个测试文件、1499 个测试全部通过（core 5 files / 150 tests；server 60 / 992；ui 17 / 357；desktop 无测试）      |
+| `npm test`          | 82 个测试文件、1517 个测试全部通过（core 5 files / 150 tests；server 60 / 1006；ui 17 / 361；desktop 无测试）      |
 | `npm run lint`      | 0 错误（退出码 0）                                                                                                |
 | `npm run build`     | electron-vite 构建 main / preload / renderer 成功（退出码 0）                                                    |
 
 最终测试数比 M8 计划基线（76 files / 1356 tests：core 139 / server 890 / ui 327）多 6 个文件、
-143 个测试：core +11（导入/路径选择契约与 schema，150）；server +5 files / +102（`zipWriter` 8、
-`publishingExport` 15、`manuscriptParser` 31、`manuscriptImportService` 11、`exportService` 扩展、
-`chapterRepository`/`registry`/`handlers` 增补与新增 `integration/m8Flow.test.ts` 3，992）；ui
-+1 file / +30（`ImportPage` 16、`LibraryPage`/`App`/`api`/`ConsistencyPage` 增补，357）。
+161 个测试：core +11（导入/路径选择契约与 schema，150）；server +5 files / +116（`zipWriter` 8、
+`publishingExport` 18、`manuscriptParser` 37、`manuscriptImportService` 15、`exportService` 扩展、
+`chapterRepository`/`registry`/`handlers` 增补与新增 `integration/m8Flow.test.ts` 3，1006）；ui
++1 file / +34（`ImportPage` 20、`LibraryPage`/`App`/`api`/`ConsistencyPage` 增补，361）。
+上述计数包含最终全分支评审修复波次新增的服务端 14 个与 UI 4 个测试（BOM 切章、XML 1.0 非法码点、
+标题/类型/路径长度限制、工作区祖先源拒绝、Windows 保留书名、UTF-8 严格解码）；Task 10 原始
+`m8Flow` 场景未改动。
 
 ## 提交要点（Tasks 1–9，基线 `554edcf` → `1eea40c`）
 
@@ -156,11 +159,12 @@
   标题/类型）、一致性页 DOCX/ePub 导出按钮，IPC 59→63。
 - **Schema 与依赖**：无 schema 迁移、无新依赖；`project.db` 保持 v8、`library.db` 保持 v3；
   更高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开/导入；既有 M1–M7 表/索引/约束不变。
-- **限制**：手稿导入不调用 AI，不抽取实体/事实/摘要候选、不生成 Bible、不解析 DOCX，文件夹
-  仅单层非递归；文件夹导入始终复制（源不变、不覆盖已有项目），仅排除源根 `project.lock`，
-  拒绝工作区内源、无效清单/损坏库/schema 过新并清理目标文件夹与书库行；DOCX/ePub 为最小出版
-  包（无封面/插图/排版/字体嵌入/PDF），仅含 canon 章节，沿用 blocker 门禁与 `running`→
-  `done`/`error` 账本，无导出取消或下载 UI；PDF 仍以新文案拒绝并推迟。
+- **限制**：手稿导入仅支持 UTF-8 编码（严格解码、BOM 先去除）且不调用 AI，不抽取实体/事实/
+  摘要候选、不生成 Bible、不解析 DOCX，文件夹仅单层非递归；文件夹导入始终复制（源不变、不覆盖
+  已有项目），仅排除源根 `project.lock`，拒绝工作区内部源与包含工作区的祖先源、无效清单/损坏库/
+  schema 过新并清理目标文件夹与书库行；DOCX/ePub 为最小出版包（无封面/插图/排版/字体嵌入/PDF），
+  仅含 canon 章节，沿用 blocker 门禁与 `running`→`done`/`error` 账本，无导出取消或下载 UI；PDF
+  仍以新文案拒绝并推迟。
 - **M9+ 推迟**：PDF 导出与字体嵌入；导入时可选 AI 抽取（实体/事实/摘要候选与人工确认）、
   Bible 生成、DOCX 手稿转换；项目文件夹导出/压缩分享/备份分享；系列/多窗口；Bible/规划/锚点
   影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出
@@ -176,8 +180,8 @@
   `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` 拒绝；所有格式保持
   `running`→`done`/`error` 账本生命周期，前置拒绝写 `error` 行且不建目录。代价：PDF 在字体
   嵌入里程碑之前不可用。
-- **R3**：文件夹导入始终克隆为新项目 id 到工作区（源不变、绝不覆盖）；工作区内源拒绝；根
-  `project.lock` 排除；失败清理目标文件夹与书库行。
+- **R3**：文件夹导入始终克隆为新项目 id 到工作区（源不变、绝不覆盖）；工作区内部源与包含工作区
+  的祖先源拒绝；根 `project.lock` 排除；失败清理目标文件夹与书库行。
 - **R4**：手稿导入创建项目 + 已批准最小蓝图（一卷、章节规划、一条已批准 `must` 锚点）+ canon
   章节/版本/active 摘要（`source='human'`、确定性摘要），导入阶段无 AI、无事实；项目创建后
   失败则丢弃新项目。
@@ -201,11 +205,11 @@
 
 Task 10 未执行 Electron 手动冒烟：按计划不启动 Electron，且当前环境没有真实 provider/key，
 无法在桌面窗口中逐项点击导入/导出界面；此外 M8 的导入与出版导出本身不依赖 AI provider。
-M8 行为由自动化测试与构建覆盖：`npm test` 共 82 files / 1499 tests（core 5/150；server
-60/992，含新增 `m8Flow.test.ts` 3 个端到端场景、`manuscriptParser` 31、
-`manuscriptImportService` 11、`chapterRepository` 90、`registry` 35、`zipWriter` 8、
-`publishingExport` 15、`exportService` 19、`handlers` 78；ui 17/357，含 `ImportPage.test.tsx`
-16、`ConsistencyPage.test.tsx` 28、`LibraryPage.test.tsx` 9、`App.test.tsx` 13、`api.test.ts`
+M8 行为由自动化测试与构建覆盖：`npm test` 共 82 files / 1517 tests（core 5/150；server
+60/1006，含新增 `m8Flow.test.ts` 3 个端到端场景、`manuscriptParser` 37、
+`manuscriptImportService` 15、`chapterRepository` 90、`registry` 36、`zipWriter` 8、
+`publishingExport` 18、`exportService` 19、`handlers` 78；ui 17/361，含 `ImportPage.test.tsx`
+20、`ConsistencyPage.test.tsx` 28、`LibraryPage.test.tsx` 9、`App.test.tsx` 13、`api.test.ts`
 66），`npm run typecheck`、`npm run lint` 与 `npm run build`（main / preload / renderer）均通过。
 
 需要真实桌面验证时可按 README“手动冒烟（Electron）”步骤 22–24 执行：库首页点“导入” →

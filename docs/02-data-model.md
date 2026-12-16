@@ -1754,7 +1754,9 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
   - 校验顺序与文案：`sourcePath` trim 后为空 → `INVALID_INPUT('请选择项目文件夹')`；路径不存在
     或不是目录 → `NOT_FOUND('项目文件夹不存在')`；源目录（解析 `resolve` 与 `realpathSync.native`
     规范化后的路径，Windows 大小写不敏感）等于或位于 `workspaceDir` 内（含符号链接/junction
-    指向工作区）→ `INVALID_INPUT('不能导入工作区内的项目文件夹')`；缺少 `project.json` →
+    指向工作区）→ `INVALID_INPUT('不能导入工作区内的项目文件夹')`；源目录是 `workspaceDir` 的祖先
+    （工作区位于源目录内，按词法或规范化后判断）→ `INVALID_INPUT('不能导入包含工作区的项目文件夹')`；
+    以上两种拒绝均发生在复制之前。缺少 `project.json` →
     `NOT_FOUND('项目文件夹缺少 project.json')`；清单 JSON/schema 无效或标题 trim 后为空 →
     `INVALID_INPUT('项目清单无效')`；缺少 `project.db` → `NOT_FOUND('项目文件夹缺少 project.db')`。
   - 克隆：生成新 `id = newId()`，目标文件夹为
@@ -1788,7 +1790,8 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
     原始失败。
 - **手稿解析器（`manuscriptParser.ts`）**：
   - 输入文件 `{ fileName, content, kind: 'markdown' | 'text' }`：先把 `\r\n?` 规范为 `\n` 再按行
-    切分。Markdown 标题行匹配 `/^#{1,3}\s+(.+?)\s*#*\s*$/`，标题取捕获组 trim；纯文本标题行匹配
+    切分；内容开头的 UTF-8 BOM（`U+FEFF`）会在切分前去除，不计入正文与字数。
+    Markdown 标题行匹配 `/^#{1,3}\s+(.+?)\s*#*\s*$/`，标题取捕获组 trim；纯文本标题行匹配
     `/^\s*第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章节回卷](?:[\s:：、.-]+(.*))?$/`，
     标题取整行 trim。每个标题开始一个新章节，标题之间内容按 `\n` 连接后 trim；首个标题之前的
     非空文本成为标题为“文件名去掉受支持扩展名并 trim”的章节；没有任何标题时整份内容（trim）
@@ -1796,23 +1799,31 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
   - 丢弃 trim 后内容为空的章节；空标题回退为按保留章节 1-based 位置生成的 `第 N 章`；每章
     `wordCount = countCharacters(content)`。`combineManuscriptFiles(sourceName, files)` 按给定
     文件顺序拼接各文件的解析章节并累加 `totalWords`；`suggestedTitle` 为 `sourceName` 去掉末尾
-    一个受支持扩展名（`.markdown`/`.md`/`.txt`，大小写不敏感）后的 basename trim 值，空时回退
-    `导入手稿`。解析完全确定，不读取任何外部状态。
+    一个受支持扩展名（`.markdown`/`.md`/`.txt`，大小写不敏感）后的 basename trim 值；若超过 100 个
+    UTF-16 码元则截断到 100 且不拆开代理对、去除截断后尾空白，空时回退 `导入手稿`。解析完全确定，
+    不读取任何外部状态。
 - **手稿导入服务（`ManuscriptImportService`）**：
   - 来源读取与预览：`previewManuscript(sourcePath)` 与 `importManuscript` 都先调用同一解析路径：
-    trim 后路径为空 → `INVALID_INPUT('请选择手稿文件或文件夹')`；不存在 → `NOT_FOUND('手稿路径不存在')`；
+    trim 后路径为空 → `INVALID_INPUT('请选择手稿文件或文件夹')`；trim 后路径超过 4096 字符 →
+    `INVALID_INPUT('路径不能超过 4096 个字符')`；不存在 → `NOT_FOUND('手稿路径不存在')`；
     普通文件按小写扩展名仅接受 `.md`/`.markdown`/`.txt`（`kind` 为 `markdown` 或 `text`），否则
     `INVALID_INPUT('只支持 Markdown 或纯文本手稿')`；目录只读取**顶层文件**（不递归），保留受支持
     扩展名文件并按文件名 `localeCompare(..., 'zh-CN')` 排序（相等时按代码单元 `<`/`>` 决胜），
-    忽略子目录与其它扩展名，无受支持文件同样以 `只支持 Markdown 或纯文本手稿` 拒绝。合并解析后
-    无章节 → `INVALID_INPUT('手稿内容为空')`。预览返回
-    `{ suggestedTitle, chapters: [{ title, wordCount }], totalWords, sourceKind: 'file' | 'folder' }`，
-    其中文件夹的 `sourceKind='folder'` 且 `sourceName` 为文件夹 basename。
-  - 导入流程：先解析（以上错误均在创建项目前抛出，不产生文件夹/书库行）；`title = input.title?.trim()
-    || 建议标题`（空/全空白标题回退 `suggestedTitle`；仅当最终标题仍为空时才防御性抛出
-    `INVALID_INPUT('项目标题不能为空')`，正常解析下 `suggestedTitle` 总会回退 `导入手稿`，不会
-    触发）；`genre = input.genre?.trim() || null`；调用 `registry.create({ title, genre,
-    permissionMode: 'director', reviewPreset: 'standard' })`。随后直接打开项目库，保存并批准
+    忽略子目录与其它扩展名，无受支持文件同样以 `只支持 Markdown 或纯文本手稿` 拒绝。文件内容以
+    Buffer 读取并用 `new TextDecoder('utf-8', { fatal: true }).decode(buffer)` 严格解码（文件与
+    文件夹内每个受支持文件均如此），非法 UTF-8 字节（如 GBK/UTF-16）→
+    `INVALID_INPUT('手稿文件不是有效的 UTF-8 编码')`；合法 UTF-8 开头 BOM 由解码/解析器去除，
+    不计入正文与字数。合并解析后无章节 → `INVALID_INPUT('手稿内容为空')`。预览返回
+    `{ suggestedTitle, chapters: [{ title, wordCount }], totalWords, sourceKind: 'file' | 'folder' }`
+    （`suggestedTitle` 满足 schema `.max(100)`），其中文件夹的 `sourceKind='folder'` 且
+    `sourceName` 为文件夹 basename。
+  - 导入流程：先校验输入 `title`/`genre` 的 trim 后长度（`title` 超过 100 →
+    `INVALID_INPUT('项目标题不能超过 100 字')`；`genre` 超过 50 → `INVALID_INPUT('类型不能超过 50 字')`），
+    再解析来源（以上错误均在创建项目前抛出，不产生文件夹/书库行）；`title = input.title?.trim() || 建议标题`
+    （空/全空白标题回退 `suggestedTitle`；最终标题超过 100 时同样以 `项目标题不能超过 100 字` 拒绝，
+    仅当最终标题仍为空时才防御性抛出 `INVALID_INPUT('项目标题不能为空')`，正常解析下 `suggestedTitle`
+    总会回退 `导入手稿`，不会触发）；`genre = input.genre?.trim() || null`；调用 `registry.create({
+    title, genre, permissionMode: 'director', reviewPreset: 'standard' })`。随后直接打开项目库，保存并批准
     最小蓝图：
     - 前提 `导入的手稿《${title}》`；`storyContract = { genre: genre ?? '', tone: '', themes: [],
       audience: '', endingDirection: '' }`；`entities = []`、`bibleEntries = []`；
@@ -1854,8 +1865,8 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
     创建项目后任一步失败：尽力关闭数据库、调用 `registry.discardNewProject(summary.id)`（删除
     文件夹与书库行，不覆盖原始错误）并原样抛出原异常。导入后的项目可由 `ProjectRegistry.open`
     打开，蓝图/章节/版本/摘要/上下文预览按普通项目使用。
-  - 限制：仅 `.md`/`.markdown`/`.txt` 文件或单层文件夹；不转换 DOCX，不做 AI 抽取/实体/事实/
-    摘要候选/Bible 生成，不递归目录；标题与类型仅来自输入或建议标题/空类型。
+  - 限制：仅 UTF-8 编码的 `.md`/`.markdown`/`.txt` 文件或单层文件夹；不转换 DOCX，不做 AI 抽取/
+    实体/事实/摘要候选/Bible 生成，不递归目录；标题与类型仅来自输入或建议标题/空类型。
 - **出版导出（ZIP/DOCX/ePub，`zipWriter.ts` / `publishingExport.ts` / `exportService.ts`）**：
   - ZIP 写入器 `buildZip(entries, { modifiedAt })`：条目严格按输入顺序写入；文件名以 UTF-8
     编码并设置通用标志位 11；计算 CRC32；`compress !== false` 用 `deflateRawSync`（method 8），
@@ -1865,16 +1876,20 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
     与 `modifiedAt` 输出确定。
   - 安全书名 `safeBookFileName(title, 'docx' | 'epub')`：把 `\ / : * ? " < > |` 与 C0 控制
     字符替换为 `_`，trim，去除末尾 `.` 与空格；超过 60 个 UTF-16 码元时截断且不拆开代理对，
-    再次去尾点/空格；为空回退 `book`；追加 `.docx` 或 `.epub`。结果不含路径分隔符，不能穿越
-    目录。
+    再次去尾点/空格；为空回退 `book`；Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1`–`COM9`/
+    `LPT1`–`LPT9`，按完整词干或首个 `.` 前段大小写不敏感匹配）前加 `_`（加前缀后词干最长 61，如
+    `CON` → `_CON.docx`、`nul.txt` → `_nul.txt.docx`）；追加 `.docx` 或 `.epub`。结果不含路径
+    分隔符，不能穿越目录。
   - DOCX（最小 OOXML）：ZIP 条目顺序固定为 `[Content_Types].xml`、`_rels/.rels`、
     `word/document.xml`。`[Content_Types].xml` 声明 `rels`/`xml` 默认类型与
     `/word/document.xml` 的 `application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml`
     override；`_rels/.rels` 以 `Target="word/document.xml"` 建立主文档关系。`word/document.xml`
     使用 `w:document`/`w:body` 命名空间：首段为书名（加粗居中），每个 canon 章节一段标题
     `第 N 章 <标题>`（标题 trim 为空时为 `第 N 章`，加粗），正文按 `\r?\n` 拆行、跳过空白行逐段
-    输出；所有文本按 `& < > " '` 做 XML 转义（`&amp;` 等），需要保留首尾/连续空格时加
-    `xml:space="preserve"`；末尾为 `<w:sectPr/>`。
+    输出；所有文本与属性先替换 XML 1.0 非法码点（`U+0000`、除 `U+0009`/`U+000A`/`U+000D` 外的
+    C0 控制字符、代理项 `U+D800`–`U+DFFF`、`U+FFFE`/`U+FFFF`，均替换为 `U+FFFD`），再按
+    `& < > " '` 做 XML 转义（`&amp;` 等），需要保留首尾/连续空格时加 `xml:space="preserve"`；
+    末尾为 `<w:sectPr/>`。
   - ePub 3：ZIP 条目顺序固定为 `mimetype`（method 0 不压缩，内容精确
     `application/epub+zip`，必须第一条）、`META-INF/container.xml`（rootfile
     `full-path="OEBPS/content.opf"`）、`OEBPS/content.opf`、`OEBPS/nav.xhtml`、
@@ -1886,8 +1901,9 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
     `styles.css` 与按章序的 `chapter-<三位序号>.xhtml`；`spine` 以相同顺序 `itemref`。`nav.xhtml`
     为 XHTML 目录 `nav epub:type="toc"`，每章 `<a href="chapter-NNN.xhtml">标题</a>`
     （空标题回退 `第 N 章`）。章节 XHTML 含 `html xmlns`/`xml:lang`/`lang`、标题
-    `第 N 章 · <标题>` 与转义后的正文段落 `<p>`，并链接 `styles.css`。标题与正文均按 XML 规则
-    转义。
+    `第 N 章 · <标题>` 与转义后的正文段落 `<p>`，并链接 `styles.css`。标题、目录链接、OPF 元数据
+    （含 `projectId` 标识符与书名）与正文均先替换 XML 1.0 非法码点为 `U+FFFD` 再按 XML 实体转义；
+    合法制表符/换行/回车保留。
   - `ExportService` 集成：`format` 支持 `markdown`/`json`/`docx`/`epub`；DOCX/ePub 分别写出
     `safeBookFileName(project.title, format)` 与 `manifest.json`，`manifest.json` 以 2 空格缩进 +
     尾换行记录 `{ schemaVersion:1, projectId, title, format, exportedAt, files }`，其中 `files`
@@ -1907,10 +1923,13 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
   `projects:previewManuscript`（`{ path }` → `ManuscriptPreviewView`）、
   `projects:importManuscript`（`ImportManuscriptInput` → `ProjectSummary`），均为严格 schema。
   路径选择由主进程注入的 `pickPath` 回调完成（Electron `dialog.showOpenDialog`，取消返回 `null`），
-  渲染进程不直接访问文件系统。库首页“导入”进入导入页（“导入手稿”/“导入项目文件夹”两模式，
-  手稿预览与路径选择器、标题/类型输入、`返回书库`），导入后自动打开新项目；一致性页导出区
-  提供 Markdown/JSON/DOCX/ePub 四个按钮，存在待处理 blocker 时全部禁用并显示
-  `存在未处理的高严重度影响项，暂不能导出。`。
+  渲染进程不直接访问文件系统。`ManuscriptPreviewViewSchema` 要求 `suggestedTitle` 长度为 1–100；
+  库首页“导入”进入导入页（“导入手稿”/“导入项目文件夹”两模式，手稿预览与路径选择器、标题/类型
+  输入、`返回书库`）；项目标题/类型/两个路径输入设置 `maxLength` 100/50/4096，提交时本地校验
+  trim 后超长输入并与服务端同文案（`项目标题不能超过 100 字`、`类型不能超过 50 字`、`路径不能
+  超过 4096 个字符`）在字段下方 `role="alert"` 提示且不调用 API，预览返回的超长 `suggestedTitle`
+  预填时截断到 ≤100；导入成功后自动打开新项目；一致性页导出区提供 Markdown/JSON/DOCX/ePub 四个
+  按钮，存在待处理 blocker 时全部禁用并显示 `存在未处理的高严重度影响项，暂不能导出。`。
 - **M8 明确未实现 / M9+ 推迟**：PDF 导出与字体嵌入（M8 唯一未支持的导出格式）；导入时的 AI
   抽取（实体/事实/摘要候选与人工确认）、Bible 生成与 DOCX 手稿转换；项目文件夹导出/压缩分享/
   备份分享；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/

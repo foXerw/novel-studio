@@ -117,6 +117,26 @@ function expectValidAmpersands(xml: string): void {
   expect(xml).not.toMatch(/&(?!amp;|lt;|gt;|quot;|apos;)/)
 }
 
+function expectNoIllegalXmlChars(xml: string): void {
+  const illegal: string[] = []
+  for (const char of xml) {
+    const codePoint = char.codePointAt(0) ?? 0
+    if (
+      codePoint === 0x0 ||
+      (codePoint < 0x20 &&
+        codePoint !== 0x09 &&
+        codePoint !== 0x0a &&
+        codePoint !== 0x0d) ||
+      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+      codePoint === 0xfffe ||
+      codePoint === 0xffff
+    ) {
+      illegal.push(`U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`)
+    }
+  }
+  expect(illegal).toEqual([])
+}
+
 function docxTexts(xml: string): string[] {
   return [...xml.matchAll(/<w:t(?: xml:space="preserve")?>([\s\S]*?)<\/w:t>/g)].map(
     (match) => decodeXml(match[1] ?? '')
@@ -200,6 +220,35 @@ describe('safeBookFileName', () => {
     expect(safeBookFileName(`${'a'.repeat(59)}.b`, 'docx')).toBe(
       `${'a'.repeat(59)}.docx`
     )
+  })
+
+  it('prefixes Windows reserved device stems with an underscore', () => {
+    const cases: [string, 'docx' | 'epub', string][] = [
+      ['CON', 'docx', '_CON.docx'],
+      ['prn', 'epub', '_prn.epub'],
+      ['Aux', 'docx', '_Aux.docx'],
+      ['NUL', 'epub', '_NUL.epub'],
+      ['COM1', 'docx', '_COM1.docx'],
+      ['lpt9', 'epub', '_lpt9.epub'],
+      ['nul.txt', 'docx', '_nul.txt.docx'],
+      ['com3.稿', 'epub', '_com3.稿.epub'],
+      ['CON ', 'docx', '_CON.docx'],
+      ['_CON', 'docx', '_CON.docx']
+    ]
+    for (const [title, format, expected] of cases) {
+      expect(safeBookFileName(title, format)).toBe(expected)
+    }
+
+    const nonReserved: [string, 'docx' | 'epub'][] = [
+      ['COM0', 'docx'],
+      ['COM10', 'epub'],
+      ['CONSOLE', 'docx'],
+      ['my-CON', 'epub'],
+      ['', 'docx']
+    ]
+    for (const [title, format] of nonReserved) {
+      expect(safeBookFileName(title, format).startsWith('_')).toBe(false)
+    }
   })
 
   it('never leaves path separators or traversal segments in the file name', () => {
@@ -357,6 +406,40 @@ describe('buildDocxBuffer', () => {
       '&amp; literal'
     ])
     expectValidAmpersands(document)
+  })
+
+  it('replaces XML 1.0-illegal control characters while preserving legal whitespace', () => {
+    const docx = buildDocxBuffer({
+      title: '书\u0000名\u000B\t标\uFFFE\uFFFF',
+      chapters: [
+        {
+          order: 1,
+          title: '章\u000C题\u000B尾\u0000',
+          content: '第一\u000B段\u0000落\t保留\n第二\u000C段\uD800尾\n😀保留'
+        }
+      ]
+    })
+    const entries = readZipEntries(docx)
+    const contentTypes = entryText(entries, '[Content_Types].xml')
+    const document = entryText(entries, 'word/document.xml')
+
+    expectNoIllegalXmlChars(document)
+    expectNoIllegalXmlChars(contentTypes)
+    expect(contentTypes).not.toContain('\uFFFD')
+    expect(contentTypes).toContain('<Override PartName="/word/document.xml"')
+    expect(document).toContain('\uFFFD')
+    expect(document).not.toContain('\uFFFE')
+    expect(document).not.toContain('\uFFFF')
+    expect(docxTexts(document)).toEqual([
+      '书\uFFFD名\uFFFD\t标\uFFFD\uFFFD',
+      '第 1 章 章\uFFFD题\uFFFD尾\uFFFD',
+      '第一\uFFFD段\uFFFD落\t保留',
+      '第二\uFFFD段\uFFFD尾',
+      '😀保留'
+    ])
+    expect(document).toContain('\t')
+    expect(document).toContain('\n')
+    expect(document).toContain('😀保留')
   })
 
   it('produces a valid document for empty books and chapters without content', () => {
@@ -703,6 +786,55 @@ describe('buildEpubBuffer', () => {
       expect(entry.dosTime).toBe(0)
       expect(entry.dosDate).toBe(0x21)
     }
+  })
+
+  it('replaces XML 1.0-illegal control characters in OPF, nav, and chapter XHTML', () => {
+    const epub = buildEpubBuffer({
+      projectId: 'proj\u0000id\u000B',
+      title: '书\u0000名\u000B\t标\uFFFE\uFFFF',
+      chapters: [
+        {
+          order: 1,
+          title: '章\u000C题\u000B尾\u0000',
+          content: '第一\u000B段\u0000落\t保留\n第二\u000C段\uD800尾\n😀保留'
+        }
+      ]
+    })
+    const entries = readZipEntries(epub)
+    const container = entryText(entries, 'META-INF/container.xml')
+    const opf = entryText(entries, 'OEBPS/content.opf')
+    const nav = entryText(entries, 'OEBPS/nav.xhtml')
+    const chapter = entryText(entries, 'OEBPS/chapter-001.xhtml')
+
+    for (const xml of [container, opf, nav, chapter]) {
+      expectNoIllegalXmlChars(xml)
+      expectValidAmpersands(xml)
+    }
+    expect(container).not.toContain('\uFFFD')
+    expect(opf).toContain('urn:novel-studio:proj\uFFFDid\uFFFD')
+    expect(opf).toContain(
+      '<dc:title>书\uFFFD名\uFFFD\t标\uFFFD\uFFFD</dc:title>'
+    )
+    expect(opf).toContain('\uFFFD')
+    expect(nav).toContain(
+      '<li><a href="chapter-001.xhtml">章\uFFFD题\uFFFD尾\uFFFD</a></li>'
+    )
+    expect(nav).toContain('\uFFFD')
+    expect(epubNavLinks(nav)).toEqual([
+      { href: 'chapter-001.xhtml', label: '章\uFFFD题\uFFFD尾\uFFFD' }
+    ])
+    expect(chapter).toContain(
+      '<title>第 1 章 · 章\uFFFD题\uFFFD尾\uFFFD</title>'
+    )
+    expect(chapter).toContain('<h1>第 1 章 · 章\uFFFD题\uFFFD尾\uFFFD</h1>')
+    expect(chapter).toContain('\uFFFD')
+    expect(chapter).toContain('\t')
+    expect(chapter).toContain('\n')
+    expect(epubParagraphs(chapter)).toEqual([
+      '第一\uFFFD段\uFFFD落\t保留',
+      '第二\uFFFD段\uFFFD尾',
+      '😀保留'
+    ])
   })
 
   it('builds a valid ePub with no chapters', () => {

@@ -17,6 +17,7 @@ export interface PublishingChapter {
 const DEFAULT_LANGUAGE = 'zh-CN'
 const BOOK_FILE_FALLBACK = 'book'
 const MAX_BOOK_FILE_STEM_LENGTH = 60
+const WINDOWS_RESERVED_STEM = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const UNSAFE_FILENAME_CHARS = new Set([
   '\\',
   '/',
@@ -44,7 +45,9 @@ function replaceUnsafeFilenameChars(title: string): string {
  * extension. Unsafe Windows characters and C0 control characters become `_`,
  * the stem is trimmed and stripped of trailing dots/spaces, falls back to
  * `book` when empty, and is truncated to 60 UTF-16 code units without
- * splitting a surrogate pair.
+ * splitting a surrogate pair. Windows reserved device stems (`CON`, `PRN`,
+ * `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, matched case-insensitively as
+ * the whole stem or before the first dot) are prefixed with `_`.
  */
 export function safeBookFileName(title: string, format: 'docx' | 'epub'): string {
   const replaced = replaceUnsafeFilenameChars(title)
@@ -61,12 +64,41 @@ export function safeBookFileName(title: string, format: 'docx' | 'epub'): string
   if (stem === '') {
     stem = BOOK_FILE_FALLBACK
   }
+  const firstSegment = stem.split('.')[0] ?? ''
+  if (
+    WINDOWS_RESERVED_STEM.test(stem) ||
+    WINDOWS_RESERVED_STEM.test(firstSegment)
+  ) {
+    stem = `_${stem}`
+  }
   return `${stem}.${format}`
 }
 
-/** Escapes the five XML predefined entities for element text and attributes. */
+/** Returns true for XML 1.0-illegal code points, excluding tab/LF/CR. */
+function isXmlIllegalCodePoint(codePoint: number): boolean {
+  return (
+    codePoint === 0x0 ||
+    (codePoint < 0x20 &&
+      codePoint !== 0x09 &&
+      codePoint !== 0x0a &&
+      codePoint !== 0x0d) ||
+    (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+    codePoint === 0xfffe ||
+    codePoint === 0xffff
+  )
+}
+
+/**
+ * Replaces XML 1.0-illegal code points with `U+FFFD`, then escapes the five
+ * XML predefined entities for element text and attributes.
+ */
 function escapeXml(value: string): string {
-  return value
+  let sanitized = ''
+  for (const char of value) {
+    const codePoint = char.codePointAt(0) ?? 0
+    sanitized += isXmlIllegalCodePoint(codePoint) ? '\uFFFD' : char
+  }
+  return sanitized
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

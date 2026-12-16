@@ -2406,6 +2406,13 @@ describe('ManuscriptPreviewViewSchema', () => {
       sourceKind: 'file'
     }
     expect(ManuscriptPreviewViewSchema.parse(emptyPreview)).toEqual(emptyPreview)
+    const maxTitlePreview: ManuscriptPreviewView = {
+      ...validManuscriptPreview,
+      suggestedTitle: '题'.repeat(100)
+    }
+    expect(ManuscriptPreviewViewSchema.parse(maxTitlePreview)).toEqual(
+      maxTitlePreview
+    )
   })
 
   it('rejects an invalid sourceKind, bad counts, missing fields, and unknown keys', () => {
@@ -2414,6 +2421,7 @@ describe('ManuscriptPreviewViewSchema', () => {
       { ...validManuscriptPreview, totalWords: -1 },
       { ...validManuscriptPreview, totalWords: 1.5 },
       { ...validManuscriptPreview, suggestedTitle: '' },
+      { ...validManuscriptPreview, suggestedTitle: '题'.repeat(101) },
       { ...validManuscriptPreview, extra: true },
       { ...validManuscriptPreview, chapters: [{ ...validChapterPreview, extra: true }] },
       { ...validManuscriptPreview, chapters: [{ title: '', wordCount: 1 }] },

@@ -244,6 +244,18 @@ describe('ManuscriptImportService.previewManuscript', () => {
     })
   })
 
+  it('previews a BOM-prefixed Markdown file as a heading chapter', () => {
+    const fixture = useFixture()
+    const path = writeSource(fixture, '星海.md', '\uFEFF# 第一章 起点\n正文')
+
+    expect(fixture.service.previewManuscript(path)).toEqual({
+      suggestedTitle: '星海',
+      chapters: [{ title: '第一章 起点', wordCount: countCharacters('正文') }],
+      totalWords: countCharacters('正文'),
+      sourceKind: 'file'
+    })
+  })
+
   it('rejects blank, missing, unsupported, and empty sources with exact messages', () => {
     const fixture = useFixture()
 
@@ -683,6 +695,102 @@ describe('ManuscriptImportService.importManuscript', () => {
     const emptyGenre = fixture.service.importManuscript({ path, title: '', genre: '' })
     expect(emptyGenre).toMatchObject({ name: '星海', genre: null })
     expect(fixture.registry.list()).toHaveLength(3)
+  })
+
+  it('clamps long source names in preview and default import', () => {
+    const fixture = useFixture()
+    const path = writeSource(
+      fixture,
+      `${'长'.repeat(105)}.md`,
+      '# 第一章 起点\n正文'
+    )
+
+    const preview = fixture.service.previewManuscript(path)
+    expect(preview.suggestedTitle).toBe('长'.repeat(100))
+    expect(preview.suggestedTitle.length).toBe(100)
+
+    const summary = fixture.service.importManuscript({ path })
+    expect(summary.name).toBe('长'.repeat(100))
+    expect(fixture.registry.list()).toHaveLength(1)
+  })
+
+  it('validates path, title, and genre limits with exact copy and creates nothing', () => {
+    const fixture = useFixture()
+    const longPath = 'a'.repeat(4097)
+    expectAppError(
+      () => fixture.service.previewManuscript(longPath),
+      'INVALID_INPUT',
+      '路径不能超过 4096 个字符'
+    )
+    expectAppError(
+      () => fixture.service.importManuscript({ path: longPath }),
+      'INVALID_INPUT',
+      '路径不能超过 4096 个字符'
+    )
+
+    const path = writeSource(fixture, '星海.md', '# 第一章\n\n正文。')
+    expectAppError(
+      () => fixture.service.importManuscript({ path, title: '题'.repeat(101) }),
+      'INVALID_INPUT',
+      '项目标题不能超过 100 字'
+    )
+    expectAppError(
+      () => fixture.service.importManuscript({ path, genre: '类'.repeat(51) }),
+      'INVALID_INPUT',
+      '类型不能超过 50 字'
+    )
+
+    expect(fixture.registry.list()).toEqual([])
+    expect(libraryProjectCount(fixture.library)).toBe(0)
+    expect(workspaceEntries(fixture.workspaceDir)).toEqual([])
+
+    const atLimit = fixture.service.importManuscript({
+      path,
+      title: `  ${'题'.repeat(100)}  `,
+      genre: `  ${'类'.repeat(50)}  `
+    })
+    expect(atLimit).toMatchObject({
+      name: '题'.repeat(100),
+      genre: '类'.repeat(50)
+    })
+  })
+
+  it('rejects invalid UTF-8 manuscript files and folders without creating a project', () => {
+    const fixture = useFixture()
+    const invalidFile = join(fixture.sourcesDir, 'gbk.md')
+    writeFileSync(invalidFile, Buffer.from([0xff, 0xfe, 0x61]))
+    expectAppError(
+      () => fixture.service.previewManuscript(invalidFile),
+      'INVALID_INPUT',
+      '手稿文件不是有效的 UTF-8 编码'
+    )
+    expectAppError(
+      () => fixture.service.importManuscript({ path: invalidFile }),
+      'INVALID_INPUT',
+      '手稿文件不是有效的 UTF-8 编码'
+    )
+
+    const invalidFolder = join(fixture.sourcesDir, '混合编码')
+    mkdirSync(invalidFolder, { recursive: true })
+    writeFileSync(join(invalidFolder, '01-正常.md'), '# 第一章\n\n正文。', 'utf8')
+    writeFileSync(
+      join(invalidFolder, '02-GBK.txt'),
+      Buffer.from([0xd6, 0xd0, 0xce, 0xc4])
+    )
+    expectAppError(
+      () => fixture.service.previewManuscript(invalidFolder),
+      'INVALID_INPUT',
+      '手稿文件不是有效的 UTF-8 编码'
+    )
+    expectAppError(
+      () => fixture.service.importManuscript({ path: invalidFolder }),
+      'INVALID_INPUT',
+      '手稿文件不是有效的 UTF-8 编码'
+    )
+
+    expect(fixture.registry.list()).toEqual([])
+    expect(libraryProjectCount(fixture.library)).toBe(0)
+    expect(workspaceEntries(fixture.workspaceDir)).toEqual([])
   })
 
   it('discards the created project when canon import fails', () => {

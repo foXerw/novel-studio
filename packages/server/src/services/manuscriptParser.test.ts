@@ -211,6 +211,64 @@ describe('splitManuscriptChapterFile — markdown', () => {
   })
 })
 
+describe('splitManuscriptChapterFile — UTF-8 BOM', () => {
+  it('strips a leading BOM before a single Markdown heading', () => {
+    const chapters = splitManuscriptChapterFile(
+      markdownFile('novel.md', '\uFEFF# 第一章 起点\n正文')
+    )
+
+    expect(chapters).toEqual([chapter('第一章 起点', '正文')])
+    expect(chapters[0]?.wordCount).toBe(2)
+    expect(chapters[0]?.wordCount).toBe(countCharacters('正文'))
+  })
+
+  it('strips a leading BOM before multiple Markdown headings without a preamble', () => {
+    const chapters = splitManuscriptChapterFile(
+      markdownFile(
+        'novel.md',
+        '\uFEFF# 第一章 起点\r\n正文一。\r\n\r\n# 第二章 归途\r\n正文二。'
+      )
+    )
+
+    expect(chapters).toHaveLength(2)
+    expect(chapters).toEqual([
+      chapter('第一章 起点', '正文一。'),
+      chapter('第二章 归途', '正文二。')
+    ])
+    for (const item of chapters) {
+      expect(item.title).not.toContain('\uFEFF')
+      expect(item.content).not.toContain('\uFEFF')
+      expect(item.wordCount).toBe(countCharacters(item.content))
+    }
+  })
+
+  it('strips a leading BOM from text manuscripts without inflating word counts', () => {
+    const chapters = splitManuscriptChapterFile(
+      textFile(
+        'book.txt',
+        '\uFEFF第一章 起点\r\n正文一。\r\n第二章 归途\r\n正文二。'
+      )
+    )
+
+    expect(chapters).toEqual([
+      chapter('第一章 起点', '正文一。'),
+      chapter('第二章 归途', '正文二。')
+    ])
+    expect(chapters[0]?.wordCount).toBe(countCharacters('正文一。'))
+  })
+
+  it('keeps BOM-prefixed text preamble content without the BOM', () => {
+    const chapters = splitManuscriptChapterFile(
+      textFile('book.txt', '\uFEFF前言\n\n第一章 起点\n正文')
+    )
+
+    expect(chapters).toEqual([
+      chapter('book', '前言'),
+      chapter('第一章 起点', '正文')
+    ])
+  })
+})
+
 describe('splitManuscriptChapterFile — text', () => {
   it('splits 章 and 卷 headings and titles chapters with the full heading line', () => {
     const chapters = splitManuscriptChapterFile(
@@ -444,6 +502,43 @@ describe('combineManuscriptFiles', () => {
         '导入手稿'
       )
     }
+  })
+
+  it('clamps long suggested titles to 100 UTF-16 code units without splitting surrogates', () => {
+    const clampedLong = combineManuscriptFiles(
+      `${'书'.repeat(120)}.md`,
+      []
+    ).suggestedTitle
+    expect(clampedLong).toBe('书'.repeat(100))
+    expect(clampedLong.length).toBe(100)
+
+    const beforeEmoji = combineManuscriptFiles(
+      `${'a'.repeat(99)}😀.md`,
+      []
+    ).suggestedTitle
+    expect(beforeEmoji).toBe('a'.repeat(99))
+    expect(beforeEmoji.length).toBeLessThanOrEqual(100)
+    expect(beforeEmoji).not.toContain('\uFFFD')
+
+    const withEmoji = combineManuscriptFiles(
+      `${'a'.repeat(98)}😀b.md`,
+      []
+    ).suggestedTitle
+    expect(withEmoji).toBe(`${'a'.repeat(98)}😀`)
+    expect(withEmoji.length).toBe(100)
+
+    const trailingSpace = combineManuscriptFiles(
+      `${'b'.repeat(99)} ${'c'.repeat(10)}.md`,
+      []
+    ).suggestedTitle
+    expect(trailingSpace).toBe('b'.repeat(99))
+  })
+
+  it('keeps short source names unchanged', () => {
+    expect(combineManuscriptFiles('短书名.md', []).suggestedTitle).toBe('短书名')
+    expect(
+      combineManuscriptFiles(`${'a'.repeat(100)}.md`, []).suggestedTitle
+    ).toBe('a'.repeat(100))
   })
 
   it('returns empty chapters and zero words for empty input', () => {

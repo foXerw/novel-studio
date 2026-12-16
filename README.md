@@ -236,16 +236,18 @@ npm run typecheck && npm test && npm run lint && npm run build
     “导入项目文件夹”，确认自动打开导入后的新项目——书库新增一条项目行（新项目 id 与原项目
     不同，源文件夹与其 `project.json`/`project.db` 不被修改，源文件夹内的 `project.lock`
     不复制），章数与字数和导入项目一致；对同一源文件夹再次导入应得到第二个独立项目。空白
-    路径提示 `请选择项目文件夹`；工作区内项目文件夹、缺少 `project.json`/`project.db`、无效
-    清单、损坏数据库或 schema 过新（`SCHEMA_TOO_NEW`）以“导入失败”与 typed 文案拒绝且不留下
-    目标文件夹或书库行。
+    路径提示 `请选择项目文件夹`；工作区内项目文件夹、包含工作区的源文件夹、缺少
+    `project.json`/`project.db`、无效清单、损坏数据库或 schema 过新（`SCHEMA_TOO_NEW`）以
+    “导入失败”与 typed 文案拒绝且不留下目标文件夹或书库行。
 23. M8 导入手稿：在导入页“导入手稿”标签页点“选择文件”或“选择文件夹”（或手动填写路径），
     点“解析手稿”，确认出现“手稿预览”（`共 N 章 · 约 M 字` 与章节标题/字数）并自动预填
     “项目标题”；按需修改“项目标题”与“类型（可选）”（留空时使用建议标题、类型为空），点
     “导入手稿”，确认自动打开新项目，蓝图已批准（前提 `导入的手稿《书名》`、单卷“正文”+每章
     计划项、必选锚点“导入手稿”），章节全部为已定稿且正文与解析结果逐字节一致、摘要为确定性
-    规范化文本，事实与一致性债为空（导入不调用 AI）。空白路径提示 `请选择手稿文件或文件夹`；
-    缺失、不支持、空手稿以“解析失败”/“导入失败”与 typed 文案拒绝且不创建项目。
+    规范化文本，事实与一致性债为空（导入不调用 AI）。仅支持 UTF-8 编码手稿（含 BOM 的
+    Markdown 会先去除 BOM 再切章）；空白路径提示 `请选择手稿文件或文件夹`，超长标题/类型/路径在
+    本地提示对应文案且不调用 API，缺失、不支持、非 UTF-8、空手稿以“解析失败”/“导入失败”与
+    typed 文案拒绝且不创建项目。
 24. M8 DOCX/ePub 导出：在一致性页有未处理 `blocker` 影响项时，确认四个导出按钮禁用并显示
     `存在未处理的高严重度影响项，暂不能导出。`；驳回或标为例外后分别点击“导出 DOCX”和
     “导出 ePub”，确认出现 `已导出：<项目文件夹>/exports/<id>` 与 `DOCX`/`ePub` 标记，并在
@@ -630,7 +632,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   内的新项目（新 id、文件夹名为净化标题 + 新 id 前 8 位），源文件夹、`project.json` 与
   `project.db` 绝不被修改、移动或加锁。校验顺序与文案：空白 `请选择项目文件夹`；不存在/非目录
   `项目文件夹不存在`；源路径等于或位于工作区内（含解析符号链接/junction 后）`不能导入工作区内的
-  项目文件夹`；缺少 `project.json` `项目文件夹缺少 project.json`；清单 JSON/schema/空标题无效
+  项目文件夹`，或源路径是工作区的祖先（包含工作区）`不能导入包含工作区的项目文件夹`（均在复制前
+  拒绝）；缺少 `project.json` `项目文件夹缺少 project.json`；清单 JSON/schema/空标题无效
   `项目清单无效`；缺少 `project.db` `项目文件夹缺少 project.db`。复制时使用递归复制并排除源根目录
   的 `project.lock`（嵌套同名文件照常复制）；校验 SQLite 头/页大小/文件长度（无效为
   `项目数据库无效`），在副本上应用 forward-only 迁移（更高 schema 版本以 `SCHEMA_TOO_NEW` 拒绝
@@ -640,21 +643,27 @@ npm run typecheck && npm test && npm run lint && npm run build
   （`status='active'`、`last_opened_at=NULL`）。任何失败关闭数据库、删除已创建的目标文件夹并
   不写书库行，原错误原样抛出；同一源文件夹可重复导入为多个互不冲突的项目。
   `syncProjectSummary(projectId)` 依据项目库重算并更新书库计数；`discardNewProject` 用于撤销刚
-  创建的项目（必要时先关闭 active、删除文件夹与书库行，尽力清理）。工作区内部源、损坏/无效库、
-  schema 过新与缺失文件均不留下目标文件夹或书库行。
+  创建的项目（必要时先关闭 active、删除文件夹与书库行，尽力清理）。工作区内部源、包含工作区的
+  祖先源、损坏/无效库、schema 过新与缺失文件均不留下目标文件夹或书库行。
 - **手稿导入**：`ManuscriptImportService.previewManuscript(sourcePath)` 与
-  `importManuscript(input)` 支持 `.md`/`.markdown`/`.txt` 文件，或包含这些文件的**单层**文件夹
-  （不递归；只读取顶层文件；按文件名 `zh-CN` 排序并以代码单元序决胜；忽略其它扩展名与子目录）。
-  大小写不敏感；文件或文件夹基名去掉支持的扩展名、trim 后作为 `suggestedTitle`（空时回退
-  `导入手稿`）。解析是确定性的：Markdown 按 ATX 标题行 `/^#{1,3}\s+(.+?)\s*#*\s*$/` 切章；
+  `importManuscript(input)` 支持 UTF-8 编码的 `.md`/`.markdown`/`.txt` 文件，或包含这些文件的
+  **单层**文件夹（不递归；只读取顶层文件；按文件名 `zh-CN` 排序并以代码单元序决胜；忽略其它
+  扩展名与子目录）。文件以 Buffer 读取并用 `new TextDecoder('utf-8', { fatal: true })` 严格解码，
+  非法 UTF-8 字节（如 GBK/UTF-16；文件或文件夹内任一受支持文件）以
+  `手稿文件不是有效的 UTF-8 编码` 拒绝；开头 UTF-8 BOM（`U+FEFF`）在切章前去除且不计入正文/字数。
+  大小写不敏感；文件或文件夹基名去掉支持的扩展名、trim 后作为 `suggestedTitle`（截断到最长 100 个
+  UTF-16 码元且不拆代理对，去除截断后尾空白，空时回退 `导入手稿`）。解析是确定性的：Markdown 按
+  ATX 标题行 `/^#{1,3}\s+(.+?)\s*#*\s*$/` 切章；
   纯文本按中文章节标题行 `/^\s*第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章节回卷](?:[\s:：、.-]+(.*))?$/`
   切章；首个标题之前的非空文本成为以文件名/来源名为标题的章节；没有任何标题时整份内容成为
   一个该名称的单章；每个章节内容去掉首尾空白，空内容章节被丢弃，空标题回退 `第 N 章`，字数用
   `countCharacters` 计算；文件按给定顺序合并、`totalWords` 求和。预览返回 `suggestedTitle`、
   各章 `{title, wordCount}`、`totalWords` 与 `sourceKind`（`file`/`folder`）。输入校验文案：
-  空白 `请选择手稿文件或文件夹`；路径不存在 `手稿路径不存在`；文件扩展名不支持、或文件夹中没有
-  受支持文件 `只支持 Markdown 或纯文本手稿`；解析后无章节 `手稿内容为空`；`importManuscript`
-  在输入标题为空/全空白时回退 `suggestedTitle`（仅当最终标题仍为空时才防御性拒绝
+  空白 `请选择手稿文件或文件夹`；路径 trim 后超过 4096 字符 `路径不能超过 4096 个字符`；路径不存在
+  `手稿路径不存在`；文件扩展名不支持、或文件夹中没有受支持文件 `只支持 Markdown 或纯文本手稿`；
+  非法 UTF-8 `手稿文件不是有效的 UTF-8 编码`；解析后无章节 `手稿内容为空`；`importManuscript`
+  输入标题 trim 后超过 100 字 `项目标题不能超过 100 字`；类型 trim 后超过 50 字
+  `类型不能超过 50 字`；标题为空/全空白时回退 `suggestedTitle`（仅当最终标题仍为空时才防御性拒绝
   `项目标题不能为空`，正常解析下 `suggestedTitle` 总会回退 `导入手稿`，不会触发）。所有解析/
   校验失败都发生在创建项目之前。
   `importManuscript` 创建项目（`title` 取输入 trim 值或建议标题；`genre` 取输入 trim 值或
@@ -679,15 +688,21 @@ npm run typecheck && npm test && npm run lint && npm run build
   终态写账本失败清理目录、尽力写 `error` 行并抛 `INTERNAL('导出失败，请稍后重试')`）。DOCX/ePub
   只含 `status='canon'` 章节的 canon 版本正文，草稿/未定稿/drafting 章节与 superseded 内容绝不
   进入；`plan.json` 等既有行为不变。DOCX 输出 `<安全书名>.docx`（ZIP 内 `[Content_Types].xml`、
-  `_rels/.rels`、`word/document.xml`，含标题、各章 `第 N 章 <标题>` 与小节正文段落，XML 文本按
-  `& < > " '` 转义）；ePub 输出 `<安全书名>.epub`（条目顺序固定：`mimetype` 第一且不压缩、内容
-  精确为 `application/epub+zip`；`META-INF/container.xml`；EPUB 3.0 `OEBPS/content.opf`（标识符
-  `urn:novel-studio:<projectId>`、`dc:title`、`dc:language`、`dcterms:modified`、manifest
-  nav/styles/chapter-NNN、spine 按章序）；`OEBPS/nav.xhtml` 目录链接；`OEBPS/styles.css`；
+  `_rels/.rels`、`word/document.xml`，含标题、各章 `第 N 章 <标题>` 与小节正文段落，XML 文本清理
+  XML 1.0 非法码点后按 `& < > " '` 转义）；ePub 输出 `<安全书名>.epub`（条目顺序固定：
+  `mimetype` 第一且不压缩、内容精确为 `application/epub+zip`；`META-INF/container.xml`；EPUB 3.0
+  `OEBPS/content.opf`（标识符 `urn:novel-studio:<projectId>`、`dc:title`、`dc:language`、
+  `dcterms:modified`、manifest nav/styles/chapter-NNN、spine 按章序）；`OEBPS/nav.xhtml` 目录链接；
+  `OEBPS/styles.css`；
   `OEBPS/chapter-NNN.xhtml` 标题 `第 N 章 · <标题>` 与转义正文段落）。安全书名把
-  `\ / : * ? " < > |` 与控制字符替换为 `_`、去尾点/空格、空时回退 `book`、最长 60、不加路径
-  分隔符。每次 DOCX/ePub 导出写出 `manifest.json`：`{schemaVersion:1, projectId, title, format,
-  exportedAt, files}`，`files` 为 `[<书名文件>, 'manifest.json']` 排序后的相对路径；成功行在
+  `\ / : * ? " < > |` 与控制字符替换为 `_`、去尾点/空格、空时回退 `book`、词干最长 60、不加
+  路径分隔符；Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1`–`COM9`/`LPT1`–`LPT9`，按整段或
+  首个 `.` 前段大小写不敏感匹配）前加 `_`（如 `CON` → `_CON.docx`，加前缀后词干最长 61）。
+  DOCX/ePub 的所有文本与属性先替换 XML 1.0 非法码点（C0 控制字符除 `U+0009`/`U+000A`/`U+000D`、
+  代理项 `U+D800`–`U+DFFF`、`U+FFFE`/`U+FFFF`，替换为 `U+FFFD`）再转义 `& < > " '`；合法制表符/
+  换行/回车保留。每次 DOCX/ePub 导出写出 `manifest.json`：
+  `{schemaVersion:1, projectId, title, format, exportedAt, files}`，`files` 为
+  `[<书名文件>, 'manifest.json']` 排序后的相对路径；成功行在
   `library.db.exports` 为 `done` 且 `path` 存在。PDF 仍以 `INVALID_INPUT('只支持导出 Markdown、
   JSON、DOCX 或 ePub 快照')` 拒绝（写 `error` 行、不建目录），不进行 PDF 生成或字体嵌入。
 - **IPC 与界面**：新增 4 通道（共 63）：`app:pickPath`（主进程注入 `pickPath`，Electron 用
@@ -697,14 +712,18 @@ npm run typecheck && npm test && npm run lint && npm run build
   导入页（`ImportPage`）有“导入手稿”/“导入项目文件夹”两个标签页：手稿页提供路径输入、
   “选择文件”/“选择文件夹”、“解析手稿”、预览（`共 N 章 · 约 M 字` 与章节列表）、“项目标题”、
   “类型（可选）”、“导入手稿”与“返回书库”；文件夹页提供路径输入、“选择文件夹”、“导入项目
-  文件夹”；导入成功后自动打开新项目。一致性页导出区提供“导出 Markdown”“导出 JSON”
-  “导出 DOCX”“导出 ePub”，存在未处理 blocker 时四个按钮全部禁用并显示
+  文件夹”；导入成功后自动打开新项目。项目标题/类型/两个路径输入设 `maxLength` 100/50/4096；
+  提交时本地校验 trim 后超长输入（`项目标题不能超过 100 字`、`类型不能超过 50 字`、`路径不能
+  超过 4096 个字符`）并在字段下方提示、不发起 API 调用；预览返回的超长建议标题预填时截断到
+  ≤100。一致性页导出区提供“导出 Markdown”“导出 JSON”“导出 DOCX”“导出 ePub”，存在未处理
+  blocker 时四个按钮全部禁用并显示
   `存在未处理的高严重度影响项，暂不能导出。`，成功显示 `已导出：<path>` 与格式标记。
 - **Schema 与依赖**：M8 不新增 schema 迁移、不新增依赖；`project.db` 保持 v8、`library.db` 保持
   v3，`SCHEMA_TOO_NEW` 保护不变，M1–M7 所有约束继续生效。
-- **限制与边界**：手稿导入不调用 AI，不抽取实体/事实/摘要候选、不生成或推断 Bible 条目，也不
-  转换 DOCX；仅支持单层文件夹（不递归）。文件夹导入始终复制而非移动，不覆盖已有项目，只排除
-  源根目录 `project.lock`（嵌套同名文件保留）；源为工作区内部路径会被拒绝。DOCX/ePub 导出是
+- **限制与边界**：手稿导入仅支持 UTF-8 编码的 `.md`/`.markdown`/`.txt` 文件或单层文件夹
+  （不递归），不调用 AI，不抽取实体/事实/摘要候选、不生成或推断 Bible 条目，也不转换 DOCX。
+  文件夹导入始终复制而非移动，不覆盖已有项目，只排除源根目录 `project.lock`（嵌套同名文件
+  保留）；源为工作区内部路径或包含工作区的祖先路径会被拒绝。DOCX/ePub 导出是
   最小可用出版包，不包含封面/插图/目录页排版/字体嵌入/PDF；无导出取消、无下载 UI，文件写到
   项目文件夹 `exports/<id>/`；也不提供项目文件夹导出/压缩分享/备份分享。
 - **M9+ 推迟**：PDF 导出与字体嵌入；导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible

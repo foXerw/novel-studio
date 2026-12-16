@@ -15,6 +15,29 @@ export interface ImportPageProps {
 
 type ImportMode = 'manuscript' | 'folder'
 
+const MAX_TITLE_LENGTH = 100
+const MAX_GENRE_LENGTH = 50
+const MAX_PATH_LENGTH = 4096
+const OVER_LIMIT_MESSAGES = {
+  title: '项目标题不能超过 100 字',
+  genre: '类型不能超过 50 字',
+  path: '路径不能超过 4096 个字符'
+} as const
+
+/** Clamps a suggested title to 100 UTF-16 units without splitting a surrogate. */
+function clampSuggestedTitle(title: string): string {
+  if (title.length <= MAX_TITLE_LENGTH) {
+    return title
+  }
+  let clamped = title.slice(0, MAX_TITLE_LENGTH)
+  const lastCodeUnit = clamped.charCodeAt(clamped.length - 1)
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    clamped = clamped.slice(0, -1)
+  }
+  const trimmed = clamped.trimEnd()
+  return trimmed === '' ? '导入手稿' : trimmed
+}
+
 /**
  * M8 import entry: imports a manuscript file/folder as a new project, or clones
  * an existing project folder into the local library. Parsing a manuscript is
@@ -42,7 +65,9 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
   const [parseError, setParseError] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const titleEditedRef = useRef(false)
+  const [titleHint, setTitleHint] = useState<string | null>(null)
   const [genre, setGenre] = useState('')
+  const [genreHint, setGenreHint] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const parseTokenRef = useRef(0)
@@ -67,6 +92,8 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
     setManuscriptPath(nextPath)
     setPreview(null)
     setPathHint(null)
+    setTitleHint(null)
+    setGenreHint(null)
     setPickerError(null)
     setParseError(null)
     setImportError(null)
@@ -87,8 +114,16 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
   async function handleParse() {
     if (parsing || importing) return
     const trimmedPath = manuscriptPath.trim()
+    setTitleHint(null)
+    setGenreHint(null)
     if (trimmedPath === '') {
       setPathHint('请选择手稿文件或文件夹')
+      setParseError(null)
+      setImportError(null)
+      return
+    }
+    if (trimmedPath.length > MAX_PATH_LENGTH) {
+      setPathHint(OVER_LIMIT_MESSAGES.path)
       setParseError(null)
       setImportError(null)
       return
@@ -108,7 +143,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
       if (parseTokenRef.current !== token) return
       setPreview(result)
       if (!titleEditedRef.current) {
-        setTitle(result.suggestedTitle)
+        setTitle(clampSuggestedTitle(result.suggestedTitle))
       }
     } catch (error) {
       if (parseTokenRef.current !== token) return
@@ -123,17 +158,31 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
   async function handleImportManuscript() {
     if (preview === null || parsing || importing) return
     const trimmedPath = manuscriptPath.trim()
+    setImportError(null)
+    setPathHint(null)
+    setTitleHint(null)
+    setGenreHint(null)
     if (trimmedPath === '') {
       setPathHint('请选择手稿文件或文件夹')
-      setImportError(null)
+      return
+    }
+    if (trimmedPath.length > MAX_PATH_LENGTH) {
+      setPathHint(OVER_LIMIT_MESSAGES.path)
       return
     }
 
     const trimmedTitle = title.trim()
+    if (trimmedTitle.length > MAX_TITLE_LENGTH) {
+      setTitleHint(OVER_LIMIT_MESSAGES.title)
+      return
+    }
     const trimmedGenre = genre.trim()
+    if (trimmedGenre.length > MAX_GENRE_LENGTH) {
+      setGenreHint(OVER_LIMIT_MESSAGES.genre)
+      return
+    }
+
     setImporting(true)
-    setImportError(null)
-    setPathHint(null)
 
     try {
       const summary = await api.projects.importManuscript({
@@ -173,6 +222,11 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
     const trimmedPath = folderPath.trim()
     if (trimmedPath === '') {
       setFolderHint('请选择项目文件夹')
+      setFolderError(null)
+      return
+    }
+    if (trimmedPath.length > MAX_PATH_LENGTH) {
+      setFolderHint(OVER_LIMIT_MESSAGES.path)
       setFolderError(null)
       return
     }
@@ -257,6 +311,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                     id={manuscriptPathId}
                     className="import-input"
                     value={manuscriptPath}
+                    maxLength={MAX_PATH_LENGTH}
                     placeholder="例如：D:/手稿/第一卷.md 或 D:/手稿/第一卷"
                     autoComplete="off"
                     aria-invalid={pathHint !== null}
@@ -352,13 +407,21 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                     id={titleId}
                     className="import-input"
                     value={title}
+                    maxLength={MAX_TITLE_LENGTH}
                     placeholder="留空则使用手稿标题"
                     autoComplete="off"
+                    aria-invalid={titleHint !== null}
                     onChange={(event) => {
                       titleEditedRef.current = true
                       setTitle(event.target.value)
+                      setTitleHint(null)
                     }}
                   />
+                  {titleHint !== null ? (
+                    <p className="import-hint-error" role="alert">
+                      {titleHint}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="import-field">
                   <label className="import-label" htmlFor={genreId}>
@@ -368,10 +431,20 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                     id={genreId}
                     className="import-input"
                     value={genre}
+                    maxLength={MAX_GENRE_LENGTH}
                     placeholder="例如：仙侠、悬疑"
                     autoComplete="off"
-                    onChange={(event) => setGenre(event.target.value)}
+                    aria-invalid={genreHint !== null}
+                    onChange={(event) => {
+                      setGenre(event.target.value)
+                      setGenreHint(null)
+                    }}
                   />
+                  {genreHint !== null ? (
+                    <p className="import-hint-error" role="alert">
+                      {genreHint}
+                    </p>
+                  ) : null}
                 </div>
               </div>
 
@@ -419,6 +492,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                     id={folderPathId}
                     className="import-input"
                     value={folderPath}
+                    maxLength={MAX_PATH_LENGTH}
                     placeholder="例如：D:/NovelStudio/旧项目"
                     autoComplete="off"
                     aria-invalid={folderHint !== null}

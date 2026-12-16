@@ -368,11 +368,18 @@ export class ProjectRegistry {
     }
 
     const sourceDir = canonicalPath(resolvedSourceDir)
+    const canonicalWorkspaceDir = canonicalPath(this.workspaceDir)
     if (
       isSameOrInsideDirectory(resolvedSourceDir, this.workspaceDir) ||
-      isSameOrInsideDirectory(sourceDir, canonicalPath(this.workspaceDir))
+      isSameOrInsideDirectory(sourceDir, canonicalWorkspaceDir)
     ) {
       throw new AppError('INVALID_INPUT', '不能导入工作区内的项目文件夹')
+    }
+    if (
+      isSameOrInsideDirectory(this.workspaceDir, resolvedSourceDir) ||
+      isSameOrInsideDirectory(canonicalWorkspaceDir, sourceDir)
+    ) {
+      throw new AppError('INVALID_INPUT', '不能导入包含工作区的项目文件夹')
     }
 
     if (!existsSync(join(sourceDir, PROJECT_MANIFEST_FILE))) {

@@ -1433,7 +1433,7 @@ export const ManuscriptChapterPreviewSchema: z.ZodType<ManuscriptChapterPreview>
 
 export const ManuscriptPreviewViewSchema: z.ZodType<ManuscriptPreviewView> = z
   .object({
-    suggestedTitle: z.string().min(1),
+    suggestedTitle: z.string().min(1).max(100),
     chapters: z.array(ManuscriptChapterPreviewSchema),
     totalWords: z.number().int().nonnegative(),
     sourceKind: z.enum(['file', 'folder'])

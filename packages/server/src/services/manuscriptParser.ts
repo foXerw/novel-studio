@@ -15,6 +15,7 @@ export interface ParseManuscriptFile {
 }
 
 const DEFAULT_TITLE = '导入手稿'
+const MAX_SUGGESTED_TITLE_LENGTH = 100
 const SUPPORTED_EXTENSIONS = ['.markdown', '.md', '.txt'] as const
 const MARKDOWN_HEADING = /^#{1,3}\s+(.+?)\s*#*\s*$/
 const TEXT_HEADING =
@@ -30,8 +31,25 @@ interface HeadingSection {
   lines: string[]
 }
 
+const UTF8_BOM = String.fromCharCode(0xfeff)
+
 function normalizeLineBreaks(content: string): string {
-  return content.replace(/\r\n?/g, '\n')
+  const withoutBom = content.startsWith(UTF8_BOM) ? content.slice(1) : content
+  return withoutBom.replace(/\r\n?/g, '\n')
+}
+
+/** Clamps a suggested title to 100 UTF-16 code units without splitting surrogates. */
+function clampSuggestedTitle(title: string): string {
+  if (title.length <= MAX_SUGGESTED_TITLE_LENGTH) {
+    return title
+  }
+  let clamped = title.slice(0, MAX_SUGGESTED_TITLE_LENGTH)
+  const lastCodeUnit = clamped.charCodeAt(clamped.length - 1)
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    clamped = clamped.slice(0, -1)
+  }
+  const trimmed = clamped.trimEnd()
+  return trimmed === '' ? DEFAULT_TITLE : trimmed
 }
 
 /** Returns the trailing path segment of a file or source name, trimmed. */
@@ -94,12 +112,13 @@ function splitIntoSections(
 /**
  * Splits a single manuscript file into chapters.
  *
- * Markdown files split on ATX heading lines (`#`–`###`); text files split on
- * Chinese chapter headings (`第一章 ...`, `第12章 ...`, `第一卷 ...`). Content
- * before the first heading becomes a chapter titled after the file basename,
- * and a file with no headings becomes one chapter with the whole content.
- * Chapters with empty trimmed content are dropped; empty titles fall back to
- * `第 N 章` using the chapter's 1-based position among the kept chapters.
+ * A leading UTF-8 BOM is stripped before line-break normalization. Markdown
+ * files split on ATX heading lines (`#`–`###`); text files split on Chinese
+ * chapter headings (`第一章 ...`, `第12章 ...`, `第一卷 ...`). Content before
+ * the first heading becomes a chapter titled after the file basename, and a
+ * file with no headings becomes one chapter with the whole content. Chapters
+ * with empty trimmed content are dropped; empty titles fall back to `第 N 章`
+ * using the chapter's 1-based position among the kept chapters.
  */
 export function splitManuscriptChapterFile(
   file: ParseManuscriptFile
@@ -143,7 +162,8 @@ export function splitManuscriptChapterFile(
  * Combines parsed files in order into a single import candidate.
  *
  * `suggestedTitle` is the source name's basename without a supported
- * extension, falling back to `导入手稿`.
+ * extension, clamped to 100 UTF-16 code units without splitting a surrogate
+ * pair and falling back to `导入手稿`.
  */
 export function combineManuscriptFiles(
   sourceName: string,
@@ -153,7 +173,9 @@ export function combineManuscriptFiles(
   chapters: ParsedManuscriptChapter[]
   totalWords: number
 } {
-  const suggestedTitle = baseNameWithoutExtension(sourceName) || DEFAULT_TITLE
+  const suggestedTitle = clampSuggestedTitle(
+    baseNameWithoutExtension(sourceName) || DEFAULT_TITLE
+  )
   const chapters: ParsedManuscriptChapter[] = []
   let totalWords = 0
 

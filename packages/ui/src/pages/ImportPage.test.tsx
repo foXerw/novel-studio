@@ -41,9 +41,12 @@ describe('ImportPage', () => {
       'false'
     )
     expect(screen.getByLabelText('手稿文件或文件夹路径')).toBeInTheDocument()
+    expect(screen.getByLabelText('手稿文件或文件夹路径')).toHaveAttribute('maxLength', '4096')
     expect(screen.queryByLabelText('项目文件夹路径')).not.toBeInTheDocument()
     expect(screen.getByLabelText('项目标题')).toHaveValue('')
+    expect(screen.getByLabelText('项目标题')).toHaveAttribute('maxLength', '100')
     expect(screen.getByLabelText('类型（可选）')).toHaveValue('')
+    expect(screen.getByLabelText('类型（可选）')).toHaveAttribute('maxLength', '50')
     expect(screen.getByRole('button', { name: '导入手稿' })).toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: '返回书库' }))
@@ -65,6 +68,7 @@ describe('ImportPage', () => {
     expect(screen.getByRole('tab', { name: '导入手稿' })).toHaveAttribute('aria-selected', 'false')
     expect(screen.queryByLabelText('手稿文件或文件夹路径')).not.toBeInTheDocument()
     expect(screen.getByLabelText('项目文件夹路径')).toHaveValue('')
+    expect(screen.getByLabelText('项目文件夹路径')).toHaveAttribute('maxLength', '4096')
 
     fireEvent.change(screen.getByLabelText('项目文件夹路径'), {
       target: { value: 'D:/旧项目' }
@@ -357,6 +361,113 @@ describe('ImportPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '导入手稿' }))
     await waitFor(() => expect(onImported).toHaveBeenCalledWith('p-retry'))
     expect(importManuscript).toHaveBeenCalledTimes(2)
+  })
+
+  it('clamps a long suggested title on prefill and imports with the clamped title', async () => {
+    const previewManuscript = vi.fn<UiApi['projects']['previewManuscript']>(async () =>
+      makeManuscriptPreviewView({ suggestedTitle: '长'.repeat(150) })
+    )
+    const importManuscript = vi
+      .fn<UiApi['projects']['importManuscript']>()
+      .mockResolvedValue(makeProject({ id: 'p-long-title' }))
+    const { onImported } = renderImport({
+      api: mockApi({ previewManuscript, importManuscript })
+    })
+
+    fireEvent.change(screen.getByLabelText('手稿文件或文件夹路径'), {
+      target: { value: 'D:/手稿.md' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '解析手稿' }))
+    expect(await screen.findByText('手稿预览')).toBeInTheDocument()
+    expect(screen.getByLabelText('项目标题')).toHaveValue('长'.repeat(100))
+
+    fireEvent.click(screen.getByRole('button', { name: '导入手稿' }))
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith('p-long-title'))
+    expect(importManuscript).toHaveBeenCalledWith({
+      path: 'D:/手稿.md',
+      title: '长'.repeat(100)
+    })
+  })
+
+  it('blocks an over-limit title locally with an inline hint and no import call', async () => {
+    const previewManuscript = vi.fn<UiApi['projects']['previewManuscript']>(async () =>
+      makeManuscriptPreviewView({ suggestedTitle: '正常标题' })
+    )
+    const importManuscript = vi.fn<UiApi['projects']['importManuscript']>()
+    renderImport({ api: mockApi({ previewManuscript, importManuscript }) })
+
+    fireEvent.change(screen.getByLabelText('手稿文件或文件夹路径'), {
+      target: { value: 'D:/手稿.md' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '解析手稿' }))
+    expect(await screen.findByText('手稿预览')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('项目标题'), {
+      target: { value: '题'.repeat(101) }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导入手稿' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('项目标题不能超过 100 字')
+    expect(screen.getByLabelText('项目标题')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText('手稿预览')).toBeInTheDocument()
+    expect(importManuscript).not.toHaveBeenCalled()
+    expect(screen.queryByText('正在导入手稿…')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '导入手稿' })).toBeEnabled()
+  })
+
+  it('blocks an over-limit genre locally with an inline hint and no import call', async () => {
+    const previewManuscript = vi.fn<UiApi['projects']['previewManuscript']>(async () =>
+      makeManuscriptPreviewView({ suggestedTitle: '正常标题' })
+    )
+    const importManuscript = vi.fn<UiApi['projects']['importManuscript']>()
+    renderImport({ api: mockApi({ previewManuscript, importManuscript }) })
+
+    fireEvent.change(screen.getByLabelText('手稿文件或文件夹路径'), {
+      target: { value: 'D:/手稿.md' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '解析手稿' }))
+    expect(await screen.findByText('手稿预览')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('类型（可选）'), {
+      target: { value: '类'.repeat(51) }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导入手稿' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('类型不能超过 50 字')
+    expect(screen.getByLabelText('类型（可选）')).toHaveAttribute('aria-invalid', 'true')
+    expect(importManuscript).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '导入手稿' })).toBeEnabled()
+  })
+
+  it('blocks over-limit manuscript and folder paths locally without API calls', () => {
+    const previewManuscript = vi.fn<UiApi['projects']['previewManuscript']>()
+    const importFolder = vi.fn<UiApi['projects']['importFolder']>()
+    renderImport({ api: mockApi({ previewManuscript, importFolder }) })
+    const longPath = 'a'.repeat(4097)
+
+    fireEvent.change(screen.getByLabelText('手稿文件或文件夹路径'), {
+      target: { value: longPath }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '解析手稿' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('路径不能超过 4096 个字符')
+    expect(screen.getByLabelText('手稿文件或文件夹路径')).toHaveAttribute(
+      'aria-invalid',
+      'true'
+    )
+    expect(previewManuscript).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '导入手稿' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('tab', { name: '导入项目文件夹' }))
+    fireEvent.change(screen.getByLabelText('项目文件夹路径'), {
+      target: { value: longPath }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导入项目文件夹' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('路径不能超过 4096 个字符')
+    expect(screen.getByLabelText('项目文件夹路径')).toHaveAttribute('aria-invalid', 'true')
+    expect(importFolder).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '导入项目文件夹' })).toBeEnabled()
   })
 
   it('validates a blank folder path without calling the folder import API', () => {

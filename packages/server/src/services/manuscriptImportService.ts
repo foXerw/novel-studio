@@ -20,6 +20,10 @@ import {
 
 const SUPPORTED_EXTENSIONS: readonly string[] = ['.md', '.markdown', '.txt']
 const SUMMARY_MAX_CHARACTERS = 200
+const MAX_TITLE_LENGTH = 100
+const MAX_GENRE_LENGTH = 50
+const MAX_SOURCE_PATH_LENGTH = 4096
+const INVALID_UTF8_MESSAGE = '手稿文件不是有效的 UTF-8 编码'
 
 /** Structural registry face used by manuscript import so tests can fake it. */
 export interface ManuscriptImportRegistry {
@@ -35,6 +39,15 @@ export interface ManuscriptImportServiceDeps {
 interface ParsedManuscriptSource {
   preview: ManuscriptPreviewView
   chapters: ParsedManuscriptChapter[]
+}
+
+/** Decodes a manuscript buffer strictly as UTF-8; invalid bytes are rejected. */
+function decodeUtf8Manuscript(buffer: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    throw new AppError('INVALID_INPUT', INVALID_UTF8_MESSAGE)
+  }
 }
 
 /** Maps a file name's lowercase extension to the parser kind, or null if unsupported. */
@@ -168,12 +181,27 @@ export class ManuscriptImportService {
    * discards the new project before rethrowing the original error.
    */
   importManuscript(input: ImportManuscriptInput): ProjectSummary {
+    const trimmedTitle = input.title?.trim()
+    if (
+      trimmedTitle !== undefined &&
+      trimmedTitle.length > MAX_TITLE_LENGTH
+    ) {
+      throw new AppError('INVALID_INPUT', '项目标题不能超过 100 字')
+    }
+    const trimmedGenre = input.genre?.trim() ?? ''
+    if (trimmedGenre.length > MAX_GENRE_LENGTH) {
+      throw new AppError('INVALID_INPUT', '类型不能超过 50 字')
+    }
+
     const parsed = this.readParsedManuscript(input.path)
-    const title = input.title?.trim() || parsed.preview.suggestedTitle
+    const title = trimmedTitle || parsed.preview.suggestedTitle
     if (title.trim().length === 0) {
       throw new AppError('INVALID_INPUT', '项目标题不能为空')
     }
-    const genre = input.genre?.trim() || null
+    if (title.length > MAX_TITLE_LENGTH) {
+      throw new AppError('INVALID_INPUT', '项目标题不能超过 100 字')
+    }
+    const genre = trimmedGenre.length > 0 ? trimmedGenre : null
 
     const summary = this.registry.create({
       title,
@@ -248,6 +276,9 @@ export class ManuscriptImportService {
     if (trimmedPath.length === 0) {
       throw new AppError('INVALID_INPUT', '请选择手稿文件或文件夹')
     }
+    if (trimmedPath.length > MAX_SOURCE_PATH_LENGTH) {
+      throw new AppError('INVALID_INPUT', '路径不能超过 4096 个字符')
+    }
     if (!existsSync(trimmedPath)) {
       throw new AppError('NOT_FOUND', '手稿路径不存在')
     }
@@ -268,7 +299,7 @@ export class ManuscriptImportService {
       throw new AppError('INVALID_INPUT', '只支持 Markdown 或纯文本手稿')
     }
     const fileName = basename(filePath)
-    const content = readFileSync(filePath, 'utf8')
+    const content = decodeUtf8Manuscript(readFileSync(filePath))
     return parseSourcePreview(fileName, [{ fileName, content, kind }], 'file')
   }
 
@@ -283,7 +314,7 @@ export class ManuscriptImportService {
       .sort((left, right) => compareFileNames(left.fileName, right.fileName))
       .map(({ fileName, kind }) => ({
         fileName,
-        content: readFileSync(join(directoryPath, fileName), 'utf8'),
+        content: decodeUtf8Manuscript(readFileSync(join(directoryPath, fileName))),
         kind
       }))
 

@@ -1161,6 +1161,31 @@ describe('ProjectRegistry.importFolder', () => {
     }
   })
 
+  it('rejects a source folder that contains the workspace without leaving residue', () => {
+    const fixture = createFixture()
+    try {
+      fixture.registry.create(input({ title: '已有项目' }))
+      const listingBefore = workspaceListing(fixture.workspaceDir)
+      const countBefore = libraryProjectCount(fixture.library)
+      const sourcePaths = [fixture.root, `${fixture.root}${sep}`]
+      if (process.platform === 'win32') {
+        sourcePaths.push(fixture.root.toUpperCase())
+      }
+
+      for (const sourcePath of sourcePaths) {
+        const error = captureError(() => fixture.registry.importFolder(sourcePath))
+        expect(error).toBeInstanceOf(AppError)
+        expect((error as AppError).code).toBe('INVALID_INPUT')
+        expect((error as AppError).message).toBe('不能导入包含工作区的项目文件夹')
+      }
+
+      expect(workspaceListing(fixture.workspaceDir)).toEqual(listingBefore)
+      expect(libraryProjectCount(fixture.library)).toBe(countBefore)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('rejects corrupt or uninitialized project databases and removes the copied folder', () => {
     const fixture = createFixture()
     try {
