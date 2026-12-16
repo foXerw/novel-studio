@@ -165,6 +165,7 @@ interface RenderStudioOptions {
   onReviews?: () => void
   onStyle?: () => void
   onStoryDoctor?: () => void
+  onBackups?: () => void
   overview?: UiApi['consistency']['overview']
 }
 
@@ -220,6 +221,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
       onReviews={options.onReviews}
       onStyle={options.onStyle}
       onStoryDoctor={options.onStoryDoctor}
+      onBackups={options.onBackups}
     />
   )
 
@@ -623,6 +625,22 @@ describe('StudioPage', () => {
 
     expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '故事医生' })).not.toBeInTheDocument()
+  })
+
+  it('shows the backup rail entry only when a handler is provided and invokes it', async () => {
+    const onBackups = vi.fn()
+    renderStudio({ onBackups })
+
+    const entry = await screen.findByRole('button', { name: '备份' })
+    fireEvent.click(entry)
+    expect(onBackups).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the backup rail entry without a handler', async () => {
+    renderStudio()
+
+    expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '备份' })).not.toBeInTheDocument()
   })
 
   it('marks stale chapters and shows the pending consistency debt indicator', async () => {

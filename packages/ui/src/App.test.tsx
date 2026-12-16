@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from './App'
 import {
   makeAnchor,
+  makeBackupListView,
   makeBlueprintView,
   makeChapter,
   makeChapterDetail,
@@ -455,6 +456,36 @@ describe('App', () => {
       await screen.findByText('故事医生只修正事实账本，不修改章节正文。')
     ).toBeInTheDocument()
     expect(runs).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+  })
+
+  it('routes from the studio to the backup page and back', async () => {
+    const list = vi.fn(async () => makeBackupListView({ backups: [], retention: 5 }))
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          },
+          backups: { list }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '备份' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '备份与分享' })
+    ).toBeInTheDocument()
+    expect(list).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
     expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()

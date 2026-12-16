@@ -558,4 +558,112 @@ describe('ImportPage', () => {
     await waitFor(() => expect(onImported).toHaveBeenCalledWith('p-folder'))
     expect(importFolder).toHaveBeenCalledTimes(2)
   })
+
+  it('switches to archive import mode while keeping each mode input', () => {
+    renderImport()
+
+    fireEvent.change(screen.getByLabelText('手稿文件或文件夹路径'), {
+      target: { value: 'D:/手稿.md' }
+    })
+    fireEvent.click(screen.getByRole('tab', { name: '导入项目压缩包' }))
+
+    expect(screen.getByRole('tab', { name: '导入项目压缩包' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.queryByLabelText('手稿文件或文件夹路径')).not.toBeInTheDocument()
+    const archiveInput = screen.getByLabelText('项目压缩包路径')
+    expect(archiveInput).toHaveValue('')
+    expect(archiveInput).toHaveAttribute('maxLength', '4096')
+    expect(screen.getByRole('button', { name: '选择文件' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '导入项目压缩包' })).toBeEnabled()
+
+    fireEvent.change(archiveInput, { target: { value: 'D:/分享/星海.zip' } })
+    fireEvent.click(screen.getByRole('tab', { name: '导入手稿' }))
+    expect(screen.getByLabelText('手稿文件或文件夹路径')).toHaveValue('D:/手稿.md')
+
+    fireEvent.click(screen.getByRole('tab', { name: '导入项目压缩包' }))
+    expect(screen.getByLabelText('项目压缩包路径')).toHaveValue('D:/分享/星海.zip')
+  })
+
+  it('validates blank and over-limit archive paths without calling the API', () => {
+    const importArchive = vi.fn<UiApi['projects']['importArchive']>()
+    renderImport({ api: mockApi({ importArchive }) })
+
+    fireEvent.click(screen.getByRole('tab', { name: '导入项目压缩包' }))
+    fireEvent.change(screen.getByLabelText('项目压缩包路径'), {
+      target: { value: '   ' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导入项目压缩包' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('请选择项目压缩包')
+    expect(importArchive).not.toHaveBeenCalled()
+
+    const longPath = 'a'.repeat(4097)
+    fireEvent.change(screen.getByLabelText('项目压缩包路径'), {
+      target: { value: longPath }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '导入项目压缩包' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('路径不能超过 4096 个字符')
+    expect(screen.getByLabelText('项目压缩包路径')).toHaveAttribute('aria-invalid', 'true')
+    expect(importArchive).not.toHaveBeenCalled()
+  })
+
+  it('picks an archive file, ignores a cancelled pick, and shows picker errors', async () => {
+    const pickPath = vi.fn<UiApi['app']['pickPath']>()
+    renderImport({ api: mockApi({ pickPath }) })
+
+    fireEvent.click(screen.getByRole('tab', { name: '导入项目压缩包' }))
+    pickPath.mockResolvedValueOnce('D:/分享/星海.zip')
+    fireEvent.click(screen.getByRole('button', { name: '选择文件' }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('项目压缩包路径')).toHaveValue('D:/分享/星海.zip')
+    )
+    expect(pickPath).toHaveBeenNthCalledWith(1, { kind: 'archive' })
+
+    pickPath.mockResolvedValueOnce(null)
+    fireEvent.click(screen.getByRole('button', { name: '选择文件' }))
+    await waitFor(() => expect(pickPath).toHaveBeenCalledTimes(2))
+    expect(screen.getByLabelText('项目压缩包路径')).toHaveValue('D:/分享/星海.zip')
+
+    pickPath.mockRejectedValueOnce(new Error('无法打开选择器'))
+    fireEvent.click(screen.getByRole('button', { name: '选择文件' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('无法选择路径')
+    expect(alert).toHaveTextContent('无法打开选择器')
+  })
+
+  it('imports a trimmed archive path, reports the new project id, and recovers from errors while busy', async () => {
+    const pending = deferred<ProjectSummary>()
+    const importArchive = vi
+      .fn<UiApi['projects']['importArchive']>()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(makeProject({ id: 'p-archive' }))
+    const { onImported } = renderImport({ api: mockApi({ importArchive }) })
+
+    fireEvent.click(screen.getByRole('tab', { name: '导入项目压缩包' }))
+    const input = screen.getByLabelText('项目压缩包路径')
+    fireEvent.change(input, { target: { value: '  D:/分享/星海.zip  ' } })
+    fireEvent.click(screen.getByRole('button', { name: '导入项目压缩包' }))
+
+    expect(await screen.findByText('正在导入项目压缩包…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '导入项目压缩包' })).toBeDisabled()
+    expect(importArchive).toHaveBeenCalledWith({ path: 'D:/分享/星海.zip' })
+
+    await act(async () => {
+      pending.reject(new UiError('INVALID_INPUT', '项目压缩包无效'))
+      await Promise.resolve()
+    })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('导入失败')
+    expect(alert).toHaveTextContent('项目压缩包无效')
+    expect(input).toHaveValue('  D:/分享/星海.zip  ')
+    expect(screen.getByRole('button', { name: '导入项目压缩包' })).toBeEnabled()
+    expect(onImported).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '导入项目压缩包' }))
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith('p-archive'))
+    expect(importArchive).toHaveBeenCalledTimes(2)
+  })
+
 })

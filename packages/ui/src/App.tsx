@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { UiApi } from './lib/api'
 import { errorMessage } from './lib/errors'
+import { BackupPage } from './pages/BackupPage'
 import { BlueprintPage } from './pages/BlueprintPage'
 import { ChapterPage } from './pages/ChapterPage'
 import { ConsistencyPage } from './pages/ConsistencyPage'
@@ -24,6 +25,7 @@ export type AppView =
   | 'reviews'
   | 'style'
   | 'storyDoctor'
+  | 'backup'
   | 'chapter'
 
 interface Banner {
@@ -200,6 +202,15 @@ export function App({ api }: { api: UiApi }) {
     )
   }
 
+  if (view === 'backup') {
+    return (
+      <>
+        {bannerNode}
+        <BackupPage api={api} onBack={() => navigate('studio')} />
+      </>
+    )
+  }
+
   if (view === 'chapter' && activeChapterId !== null) {
     return (
       <>
@@ -221,6 +232,7 @@ export function App({ api }: { api: UiApi }) {
         onReviews={() => navigate('reviews')}
         onStyle={() => navigate('style')}
         onStoryDoctor={() => navigate('storyDoctor')}
+        onBackups={() => navigate('backup')}
       />
     </>
   )

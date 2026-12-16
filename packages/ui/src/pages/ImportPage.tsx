@@ -13,7 +13,7 @@ export interface ImportPageProps {
   onImported: (projectId: string) => void
 }
 
-type ImportMode = 'manuscript' | 'folder'
+type ImportMode = 'manuscript' | 'folder' | 'archive'
 
 const MAX_TITLE_LENGTH = 100
 const MAX_GENRE_LENGTH = 50
@@ -50,10 +50,13 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
   const manuscriptPanelId = `${baseId}-manuscript-panel`
   const folderTabId = `${baseId}-folder-tab`
   const folderPanelId = `${baseId}-folder-panel`
+  const archiveTabId = `${baseId}-archive-tab`
+  const archivePanelId = `${baseId}-archive-panel`
   const manuscriptPathId = `${baseId}-manuscript-path`
   const titleId = `${baseId}-title`
   const genreId = `${baseId}-genre`
   const folderPathId = `${baseId}-folder-path`
+  const archivePathId = `${baseId}-archive-path`
 
   const [mode, setMode] = useState<ImportMode>('manuscript')
 
@@ -77,6 +80,12 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
   const [folderPickerError, setFolderPickerError] = useState<string | null>(null)
   const [folderImporting, setFolderImporting] = useState(false)
   const [folderError, setFolderError] = useState<string | null>(null)
+
+  const [archivePath, setArchivePath] = useState('')
+  const [archiveHint, setArchiveHint] = useState<string | null>(null)
+  const [archivePickerError, setArchivePickerError] = useState<string | null>(null)
+  const [archiveImporting, setArchiveImporting] = useState(false)
+  const [archiveError, setArchiveError] = useState<string | null>(null)
 
   // Invalidate any in-flight preview continuation once the page unmounts.
   useEffect(() => {
@@ -246,6 +255,54 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
     }
   }
 
+  function updateArchivePath(nextPath: string) {
+    setArchivePath(nextPath)
+    setArchiveHint(null)
+    setArchivePickerError(null)
+    setArchiveError(null)
+  }
+
+  async function pickArchivePath() {
+    setArchivePickerError(null)
+    try {
+      const picked = await api.app.pickPath({ kind: 'archive' })
+      if (picked !== null) {
+        updateArchivePath(picked)
+      }
+    } catch (error) {
+      setArchivePickerError(errorMessage(error))
+    }
+  }
+
+  async function handleImportArchive() {
+    if (archiveImporting) return
+    const trimmedPath = archivePath.trim()
+    if (trimmedPath === '') {
+      setArchiveHint('请选择项目压缩包')
+      setArchiveError(null)
+      return
+    }
+    if (trimmedPath.length > MAX_PATH_LENGTH) {
+      setArchiveHint(OVER_LIMIT_MESSAGES.path)
+      setArchiveError(null)
+      return
+    }
+
+    setArchiveImporting(true)
+    setArchiveHint(null)
+    setArchivePickerError(null)
+    setArchiveError(null)
+
+    try {
+      const summary = await api.projects.importArchive({ path: trimmedPath })
+      onImported(summary.id)
+    } catch (error) {
+      setArchiveError(errorMessage(error))
+    } finally {
+      setArchiveImporting(false)
+    }
+  }
+
   return (
     <AppShell
       topbar={
@@ -265,7 +322,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
           <p className="eyebrow">导入</p>
           <h1 className="import-title">导入手稿或项目</h1>
           <p className="import-subtitle">
-            把手稿文件、手稿文件夹或已有的 Novel Studio 项目文件夹复制进本地书库，原文件不会被修改。
+            把手稿文件、手稿文件夹、已有的 Novel Studio 项目文件夹或项目压缩包复制进本地书库，原文件不会被修改。
           </p>
         </header>
 
@@ -291,6 +348,17 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
             onClick={() => setMode('folder')}
           >
             导入项目文件夹
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id={archiveTabId}
+            aria-selected={mode === 'archive'}
+            aria-controls={archivePanelId}
+            className="import-tab"
+            onClick={() => setMode('archive')}
+          >
+            导入项目压缩包
           </button>
         </div>
 
@@ -475,7 +543,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
               ) : null}
             </div>
           </section>
-        ) : (
+        ) : mode === 'folder' ? (
           <section
             className="import-panel"
             role="tabpanel"
@@ -549,6 +617,84 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                   <div className="alert-body">
                     <strong>导入失败</strong>
                     <p>{folderError}</p>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        ) : (
+          <section
+            className="import-panel"
+            role="tabpanel"
+            id={archivePanelId}
+            aria-labelledby={archiveTabId}
+          >
+            <div className="import-card">
+              <div className="import-field">
+                <label className="import-label" htmlFor={archivePathId}>
+                  项目压缩包路径
+                </label>
+                <div className="import-path-row">
+                  <input
+                    id={archivePathId}
+                    className="import-input"
+                    value={archivePath}
+                    maxLength={MAX_PATH_LENGTH}
+                    placeholder="例如：D:/分享/星海.zip"
+                    autoComplete="off"
+                    aria-invalid={archiveHint !== null}
+                    onChange={(event) => updateArchivePath(event.target.value)}
+                  />
+                  <Button
+                    onClick={() => {
+                      void pickArchivePath()
+                    }}
+                    disabled={archiveImporting}
+                  >
+                    选择文件
+                  </Button>
+                </div>
+                <p className="import-hint-text">
+                  支持 Novel Studio 导出的 .zip 项目压缩包（包含 project.json 与 project.db）。
+                </p>
+                {archiveHint !== null ? (
+                  <p className="import-hint-error" role="alert">
+                    {archiveHint}
+                  </p>
+                ) : null}
+              </div>
+
+              {archivePickerError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>无法选择路径</strong>
+                    <p>{archivePickerError}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="import-actions">
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    void handleImportArchive()
+                  }}
+                  disabled={archiveImporting}
+                >
+                  导入项目压缩包
+                </Button>
+                {archiveImporting ? (
+                  <p className="import-busy" role="status">
+                    正在导入项目压缩包…
+                  </p>
+                ) : null}
+              </div>
+
+              {archiveError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>导入失败</strong>
+                    <p>{archiveError}</p>
                   </div>
                 </div>
               ) : null}

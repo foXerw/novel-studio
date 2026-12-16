@@ -31,3 +31,25 @@ export function formatLastOpened(iso: string | null, now: number = Date.now()): 
   const date = new Date(time)
   return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`
 }
+
+function padTwo(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/** Absolute local timestamp (`YYYY-MM-DD HH:mm`) with a stable fallback. */
+export function formatDateTime(iso: string): string {
+  if (iso.trim().length === 0) return '未知时间'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '未知时间'
+  return `${date.getFullYear()}-${padTwo(date.getMonth() + 1)}-${padTwo(date.getDate())} ${padTwo(
+    date.getHours()
+  )}:${padTwo(date.getMinutes())}`
+}
+
+/** Human-readable file size: B, KB (one decimal), or MB (one decimal). */
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.floor(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
