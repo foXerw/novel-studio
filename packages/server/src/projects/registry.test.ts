@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -13,11 +15,19 @@ import { join } from 'node:path'
 import { AppError, type ProjectCreateInput } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
+import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { backupProjectDatabase } from './backup'
 import { PROJECT_LOCK_FILE, releaseProjectLock } from './lock'
 import { ProjectRegistry } from './registry'
-import { makeProjectFolderName, readProjectManifest, trashPath } from './workspace'
+import {
+  PROJECT_DB_FILE,
+  PROJECT_MANIFEST_FILE,
+  makeProjectFolderName,
+  readProjectManifest,
+  trashPath,
+  writeProjectManifest
+} from './workspace'
 
 interface LibraryProjectRow {
   id: string
@@ -140,6 +150,205 @@ function removeDatabaseFiles(path: string): void {
   for (const suffix of ['', '-wal', '-shm']) {
     rmSync(`${path}${suffix}`, { force: true })
   }
+}
+
+const SOURCE_ID = 'source-project-1'
+const SOURCE_TITLE = '源初之书'
+const SOURCE_CREATED_AT = '2025-06-01T08:00:00.000Z'
+const IMPORTED_AT = '2026-12-15T12:00:00.000Z'
+
+interface SourceChapter {
+  id: string
+  title: string
+  wordCount: number
+  content?: string
+}
+
+interface SourceFolderOptions {
+  dir: string
+  id?: string
+  title?: string
+  genre?: string | null
+  premise?: string
+  createdAt?: string
+  chapters?: readonly SourceChapter[]
+  lock?: boolean
+  assets?: Record<string, string>
+}
+
+interface SourceFolder {
+  dir: string
+  id: string
+  title: string
+  genre: string | null
+  premise: string
+  createdAt: string
+}
+
+function insertChapter(
+  database: SqliteDatabase,
+  chapter: {
+    id: string
+    title: string
+    wordCount: number
+    order: number
+    status?: 'planned' | 'drafting' | 'reviewing' | 'canon'
+    content?: string
+  },
+  createdAt: string = SOURCE_CREATED_AT
+): void {
+  database
+    .prepare<[string, number, string, string, string]>(
+      `INSERT INTO plan_items (id, level, "order", title, created_at, updated_at)
+       VALUES (?, 'chapter', ?, ?, ?, ?)`
+    )
+    .run(chapter.id, chapter.order, chapter.title, createdAt, createdAt)
+  database
+    .prepare<[string, number, string, string, number, string, string]>(
+      `INSERT INTO chapters (id, "order", title, status, word_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      chapter.id,
+      chapter.order,
+      chapter.title,
+      chapter.status ?? 'canon',
+      chapter.wordCount,
+      createdAt,
+      createdAt
+    )
+  if (chapter.content !== undefined) {
+    const revisionId = `${chapter.id}-revision-1`
+    database
+      .prepare<[string, string, string, string, number, string, string]>(
+        `INSERT INTO chapter_revisions (
+           id, chapter_id, revision_no, root_revision_id, content_text,
+           format, source, status, word_count, created_at, approved_at
+         ) VALUES (?, ?, 1, ?, ?, 'markdown', 'human', 'canon', ?, ?, ?)`
+      )
+      .run(
+        revisionId,
+        chapter.id,
+        revisionId,
+        chapter.content,
+        chapter.wordCount,
+        createdAt,
+        createdAt
+      )
+    database
+      .prepare<[string, string]>('UPDATE chapters SET canon_revision_id = ? WHERE id = ?')
+      .run(revisionId, chapter.id)
+  }
+}
+
+function createSourceFolder(options: SourceFolderOptions): SourceFolder {
+  const id = options.id ?? SOURCE_ID
+  const title = options.title ?? SOURCE_TITLE
+  const genre = options.genre === undefined ? '奇幻' : options.genre
+  const premise = options.premise ?? '源项目简介'
+  const createdAt = options.createdAt ?? SOURCE_CREATED_AT
+  const { dir } = options
+
+  mkdirSync(join(dir, 'assets'), { recursive: true })
+  mkdirSync(join(dir, 'exports'), { recursive: true })
+  mkdirSync(join(dir, 'backups'), { recursive: true })
+
+  writeProjectManifest(dir, {
+    schemaVersion: 1,
+    projectId: id,
+    title,
+    genre,
+    premise,
+    createdAt,
+    appVersion: '0.1.0'
+  })
+
+  for (const [name, content] of Object.entries(options.assets ?? {})) {
+    writeFileSync(join(dir, 'assets', name), content)
+  }
+
+  if (options.lock === true) {
+    writeFileSync(
+      join(dir, PROJECT_LOCK_FILE),
+      JSON.stringify({ pid: process.pid, host: hostname(), startedAt: createdAt })
+    )
+  }
+
+  const database = openSqlite(join(dir, PROJECT_DB_FILE))
+  try {
+    applyProjectMigrations(database)
+    database
+      .prepare<[string, string, string | null, string, string, string]>(
+        `INSERT INTO project (
+           id, title, genre, premise, language, permission_mode, review_preset, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, 'zh-CN', 'director', 'standard', ?, ?)`
+      )
+      .run(id, title, genre, premise, createdAt, createdAt)
+    database
+      .prepare<[string, string, string, string]>(
+        `INSERT INTO entities (id, type, name, created_at, updated_at)
+         VALUES (?, 'character', ?, ?, ?)`
+      )
+      .run(`${id}-entity-1`, '林澈', createdAt, createdAt)
+    const chapters = options.chapters ?? []
+    for (const [index, chapter] of chapters.entries()) {
+      insertChapter(database, { ...chapter, order: index + 1 }, createdAt)
+    }
+  } finally {
+    database.close()
+  }
+
+  return { dir, id, title, genre, premise, createdAt }
+}
+
+function snapshotFiles(dir: string): Record<string, string> {
+  const snapshot: Record<string, string> = {}
+  const walk = (current: string, prefix: string): void => {
+    for (const name of readdirSync(current).sort()) {
+      const fullPath = join(current, name)
+      const relativePath = prefix.length === 0 ? name : `${prefix}/${name}`
+      if (statSync(fullPath).isDirectory()) {
+        walk(fullPath, relativePath)
+      } else {
+        snapshot[relativePath] = createHash('sha256')
+          .update(readFileSync(fullPath))
+          .digest('hex')
+      }
+    }
+  }
+  walk(dir, '')
+  return snapshot
+}
+
+function workspaceListing(workspaceDir: string): string[] {
+  return existsSync(workspaceDir) ? readdirSync(workspaceDir).sort() : []
+}
+
+function libraryProjectCount(library: SqliteDatabase): number {
+  const row = library
+    .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM projects')
+    .get()
+  return row?.count ?? 0
+}
+
+function findLibraryRow(library: SqliteDatabase, id: string): LibraryProjectRow | undefined {
+  return library.prepare<[string], LibraryProjectRow>('SELECT * FROM projects WHERE id = ?').get(id)
+}
+
+function expectImportFailure(
+  fixture: Fixture,
+  sourcePath: string,
+  code: string,
+  message: string
+): void {
+  const listingBefore = workspaceListing(fixture.workspaceDir)
+  const countBefore = libraryProjectCount(fixture.library)
+  const error = captureError(() => fixture.registry.importFolder(sourcePath))
+  expect(error).toBeInstanceOf(AppError)
+  expect((error as AppError).code).toBe(code)
+  expect((error as AppError).message).toBe(message)
+  expect(workspaceListing(fixture.workspaceDir)).toEqual(listingBefore)
+  expect(libraryProjectCount(fixture.library)).toBe(countBefore)
 }
 
 describe('ProjectRegistry.create', () => {
@@ -687,6 +896,497 @@ describe('ProjectRegistry.rename', () => {
       expect((error as AppError).code).toBe('PROJECT_LOCKED')
       expect(libraryRow(fixture.library, created.id).name).toBe('星海拾荒者')
       expect(readProjectManifest(created.folderPath).title).toBe('星海拾荒者')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ProjectRegistry.importFolder', () => {
+  it('clones a standalone project folder with a new id and preserves content', () => {
+    const fixture = createFixture()
+    try {
+      const source = createSourceFolder({
+        dir: join(fixture.root, 'standalone-source'),
+        chapters: [
+          {
+            id: 'source-chapter-1',
+            title: '第一章 启程',
+            wordCount: 1200,
+            content: '第一章正文内容'
+          },
+          {
+            id: 'source-chapter-2',
+            title: '第二章 归途',
+            wordCount: 800,
+            content: '第二章正文内容'
+          }
+        ],
+        lock: true,
+        assets: { 'cover.txt': 'cover asset' }
+      })
+      const sourceSnapshot = snapshotFiles(source.dir)
+      fixture.nowRef.value = IMPORTED_AT
+
+      const imported = fixture.registry.importFolder(`  ${source.dir}  `)
+
+      expect(imported.id).not.toBe(source.id)
+      expect(imported).toMatchObject({
+        name: source.title,
+        genre: source.genre,
+        status: 'active',
+        folderPath: join(fixture.workspaceDir, makeProjectFolderName(source.title, imported.id)),
+        wordCount: 2000,
+        chapterCount: 2,
+        lastOpenedAt: null,
+        createdAt: IMPORTED_AT,
+        pinned: false
+      })
+      expect(imported.folderPath.startsWith(fixture.workspaceDir)).toBe(true)
+      expect(existsSync(join(imported.folderPath, PROJECT_LOCK_FILE))).toBe(false)
+      expect(readFileSync(join(imported.folderPath, 'assets', 'cover.txt'), 'utf8')).toBe(
+        'cover asset'
+      )
+
+      expect(readProjectManifest(imported.folderPath)).toEqual({
+        schemaVersion: 1,
+        projectId: imported.id,
+        title: source.title,
+        genre: source.genre,
+        premise: source.premise,
+        createdAt: source.createdAt,
+        appVersion: '0.1.0'
+      })
+      expect(projectRow(imported.folderPath)).toMatchObject({
+        id: imported.id,
+        title: source.title,
+        genre: source.genre,
+        premise: source.premise,
+        language: 'zh-CN',
+        created_at: source.createdAt
+      })
+
+      const row = libraryRow(fixture.library, imported.id)
+      expect(row).toMatchObject({
+        name: source.title,
+        folder_path: imported.folderPath,
+        genre: source.genre,
+        status: 'active',
+        series_id: null,
+        cover_path: null,
+        word_count: 2000,
+        chapter_count: 2,
+        last_opened_at: null,
+        created_at: IMPORTED_AT,
+        updated_at: IMPORTED_AT,
+        schema_version: 1,
+        pinned: 0,
+        sort_order: 0,
+        last_error: null
+      })
+      expect(row.manifest_hash).toBe(
+        createHash('sha256')
+          .update(readFileSync(join(imported.folderPath, PROJECT_MANIFEST_FILE)))
+          .digest('hex')
+      )
+
+      expect(snapshotFiles(source.dir)).toEqual(sourceSnapshot)
+
+      fixture.registry.open(imported.id)
+      const active = fixture.registry.getActive()
+      expect(active?.summary.id).toBe(imported.id)
+      expect(
+        active?.db
+          .prepare<[], { id: string; title: string; word_count: number }>(
+            'SELECT id, title, word_count FROM chapters ORDER BY "order"'
+          )
+          .all()
+      ).toEqual([
+        { id: 'source-chapter-1', title: '第一章 启程', word_count: 1200 },
+        { id: 'source-chapter-2', title: '第二章 归途', word_count: 800 }
+      ])
+      expect(
+        active?.db
+          .prepare<[], { chapter_id: string; content_text: string }>(
+            'SELECT chapter_id, content_text FROM chapter_revisions ORDER BY chapter_id'
+          )
+          .all()
+      ).toEqual([
+        { chapter_id: 'source-chapter-1', content_text: '第一章正文内容' },
+        { chapter_id: 'source-chapter-2', content_text: '第二章正文内容' }
+      ])
+      expect(active?.db.prepare<[], { name: string }>('SELECT name FROM entities').all()).toEqual([
+        { name: '林澈' }
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('imports the same source folder twice as distinct projects', () => {
+    const fixture = createFixture()
+    try {
+      const source = createSourceFolder({
+        dir: join(fixture.root, 'repeat-source'),
+        chapters: [{ id: 'chapter-1', title: '第一章', wordCount: 500, content: '正文' }]
+      })
+      fixture.nowRef.value = IMPORTED_AT
+      const first = fixture.registry.importFolder(source.dir)
+      fixture.nowRef.value = '2026-12-15T12:01:00.000Z'
+      const second = fixture.registry.importFolder(source.dir)
+
+      expect(first.id).not.toBe(second.id)
+      expect(first.folderPath).not.toBe(second.folderPath)
+      expect(first.folderPath).toBe(
+        join(fixture.workspaceDir, makeProjectFolderName(source.title, first.id))
+      )
+      expect(second.folderPath).toBe(
+        join(fixture.workspaceDir, makeProjectFolderName(source.title, second.id))
+      )
+      expect(fixture.registry.list().map((project) => project.id)).toEqual([second.id, first.id])
+      expect(libraryProjectCount(fixture.library)).toBe(2)
+      expect(readProjectManifest(first.folderPath).projectId).toBe(first.id)
+      expect(readProjectManifest(second.folderPath).projectId).toBe(second.id)
+      expect(projectRow(first.folderPath).id).toBe(first.id)
+      expect(projectRow(second.folderPath).id).toBe(second.id)
+      expect(readProjectManifest(source.dir).projectId).toBe(source.id)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects invalid paths and incomplete folders without residue', () => {
+    const fixture = createFixture()
+    try {
+      expectImportFailure(fixture, '', 'INVALID_INPUT', '请选择项目文件夹')
+      expectImportFailure(fixture, '   ', 'INVALID_INPUT', '请选择项目文件夹')
+      expectImportFailure(
+        fixture,
+        join(fixture.root, 'missing-source'),
+        'NOT_FOUND',
+        '项目文件夹不存在'
+      )
+
+      const filePath = join(fixture.root, 'not-a-directory.txt')
+      writeFileSync(filePath, 'plain file')
+      expectImportFailure(fixture, filePath, 'NOT_FOUND', '项目文件夹不存在')
+
+      const missingManifestDir = join(fixture.root, 'missing-manifest')
+      mkdirSync(missingManifestDir, { recursive: true })
+      expectImportFailure(
+        fixture,
+        missingManifestDir,
+        'NOT_FOUND',
+        '项目文件夹缺少 project.json'
+      )
+
+      const invalidJsonDir = join(fixture.root, 'invalid-json-manifest')
+      mkdirSync(invalidJsonDir, { recursive: true })
+      writeFileSync(join(invalidJsonDir, PROJECT_MANIFEST_FILE), '{ not valid json')
+      expectImportFailure(fixture, invalidJsonDir, 'INVALID_INPUT', '项目清单无效')
+
+      const invalidSchemaDir = join(fixture.root, 'invalid-schema-manifest')
+      mkdirSync(invalidSchemaDir, { recursive: true })
+      writeFileSync(
+        join(invalidSchemaDir, PROJECT_MANIFEST_FILE),
+        JSON.stringify({ schemaVersion: 1, projectId: 'source-id' })
+      )
+      expectImportFailure(fixture, invalidSchemaDir, 'INVALID_INPUT', '项目清单无效')
+
+      const missingDatabaseDir = join(fixture.root, 'missing-database')
+      mkdirSync(missingDatabaseDir, { recursive: true })
+      writeProjectManifest(missingDatabaseDir, {
+        schemaVersion: 1,
+        projectId: 'missing-db-source',
+        title: '缺少数据库',
+        genre: null,
+        premise: '',
+        createdAt: SOURCE_CREATED_AT
+      })
+      expectImportFailure(fixture, missingDatabaseDir, 'NOT_FOUND', '项目文件夹缺少 project.db')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects the workspace root and folders inside the workspace', () => {
+    const fixture = createFixture()
+    try {
+      const existing = fixture.registry.create(input({ title: '已有项目' }))
+      const nestedDir = join(fixture.workspaceDir, 'nested')
+      mkdirSync(nestedDir, { recursive: true })
+      const listingBefore = workspaceListing(fixture.workspaceDir)
+      const countBefore = libraryProjectCount(fixture.library)
+
+      for (const sourcePath of [fixture.workspaceDir, nestedDir, existing.folderPath]) {
+        const error = captureError(() => fixture.registry.importFolder(sourcePath))
+        expect(error).toBeInstanceOf(AppError)
+        expect((error as AppError).code).toBe('INVALID_INPUT')
+        expect((error as AppError).message).toBe('不能导入工作区内的项目文件夹')
+      }
+
+      expect(workspaceListing(fixture.workspaceDir)).toEqual(listingBefore)
+      expect(libraryProjectCount(fixture.library)).toBe(countBefore)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects corrupt or uninitialized project databases and removes the copied folder', () => {
+    const fixture = createFixture()
+    try {
+      const corruptDir = join(fixture.root, 'corrupt-database')
+      mkdirSync(corruptDir, { recursive: true })
+      writeProjectManifest(corruptDir, {
+        schemaVersion: 1,
+        projectId: 'corrupt-source',
+        title: '损坏数据库',
+        genre: null,
+        premise: '',
+        createdAt: SOURCE_CREATED_AT
+      })
+      writeFileSync(join(corruptDir, PROJECT_DB_FILE), 'not a sqlite database')
+
+      const corruptError = captureError(() => fixture.registry.importFolder(corruptDir))
+      expect(corruptError).toBeInstanceOf(AppError)
+      expect((corruptError as AppError).code).toBe('INVALID_INPUT')
+      expect((corruptError as AppError).message).toBe('项目数据库无效')
+      expect(workspaceListing(fixture.workspaceDir)).toEqual([])
+      expect(libraryProjectCount(fixture.library)).toBe(0)
+
+      const noRowDir = join(fixture.root, 'no-project-row')
+      mkdirSync(noRowDir, { recursive: true })
+      writeProjectManifest(noRowDir, {
+        schemaVersion: 1,
+        projectId: 'empty-row-source',
+        title: '缺少项目行',
+        genre: null,
+        premise: '',
+        createdAt: SOURCE_CREATED_AT
+      })
+      const noRowDatabase = openSqlite(join(noRowDir, PROJECT_DB_FILE))
+      try {
+        applyProjectMigrations(noRowDatabase)
+      } finally {
+        noRowDatabase.close()
+      }
+
+      const rowError = captureError(() => fixture.registry.importFolder(noRowDir))
+      expect(rowError).toBeInstanceOf(AppError)
+      expect((rowError as AppError).code).toBe('INVALID_INPUT')
+      expect((rowError as AppError).message).toBe('项目数据库无效')
+      expect(workspaceListing(fixture.workspaceDir)).toEqual([])
+      expect(libraryProjectCount(fixture.library)).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects a newer project schema and removes the copied folder', () => {
+    const fixture = createFixture()
+    try {
+      const source = createSourceFolder({ dir: join(fixture.root, 'future-schema-source') })
+      const sourceDatabase = openSqlite(join(source.dir, PROJECT_DB_FILE))
+      try {
+        sourceDatabase
+          .prepare<[number, string, string]>(
+            'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
+          )
+          .run(999, 'future', source.createdAt)
+      } finally {
+        sourceDatabase.close()
+      }
+
+      const error = captureError(() => fixture.registry.importFolder(source.dir))
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
+      expect((error as AppError).message).toContain('999')
+      expect(workspaceListing(fixture.workspaceDir)).toEqual([])
+      expect(libraryProjectCount(fixture.library)).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('removes the copied folder when recording the library row fails', () => {
+    const fixture = createFixture()
+    try {
+      const source = createSourceFolder({
+        dir: join(fixture.root, 'library-failure-source'),
+        chapters: [{ id: 'chapter-1', title: '第一章', wordCount: 100, content: '正文' }]
+      })
+      fixture.library.exec(
+        `CREATE TRIGGER fail_import
+         BEFORE INSERT ON projects
+         BEGIN
+           SELECT RAISE(ABORT, 'import blocked');
+         END`
+      )
+
+      const error = captureError(() => fixture.registry.importFolder(source.dir))
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/import blocked/)
+      expect(workspaceListing(fixture.workspaceDir)).toEqual([])
+      expect(libraryProjectCount(fixture.library)).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ProjectRegistry.syncProjectSummary', () => {
+  it('updates counts and updated_at from the project database', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      fixture.registry.open(created.id)
+      const active = fixture.registry.getActive()
+      if (active === null) {
+        throw new Error('expected an active project')
+      }
+      insertChapter(active.db, {
+        id: 'chapter-1',
+        title: '第一章',
+        wordCount: 700,
+        order: 1
+      })
+      insertChapter(active.db, {
+        id: 'chapter-2',
+        title: '第二章',
+        wordCount: 1300,
+        order: 2,
+        status: 'planned'
+      })
+
+      fixture.nowRef.value = '2026-12-13T02:00:00.000Z'
+      const synced = fixture.registry.syncProjectSummary(created.id)
+
+      expect(synced).toMatchObject({
+        id: created.id,
+        name: created.name,
+        genre: created.genre,
+        status: 'active',
+        folderPath: created.folderPath,
+        wordCount: 2000,
+        chapterCount: 2,
+        lastOpenedAt: START,
+        createdAt: START,
+        pinned: false
+      })
+      expect(libraryRow(fixture.library, created.id)).toMatchObject({
+        word_count: 2000,
+        chapter_count: 2,
+        last_opened_at: START,
+        updated_at: '2026-12-13T02:00:00.000Z'
+      })
+      expect(fixture.registry.getActive()?.summary).toEqual(synced)
+
+      active.db.prepare<[number, string]>('UPDATE chapters SET word_count = ? WHERE id = ?').run(
+        500,
+        'chapter-1'
+      )
+      insertChapter(active.db, {
+        id: 'chapter-3',
+        title: '第三章',
+        wordCount: 250,
+        order: 3,
+        status: 'drafting'
+      })
+      fixture.nowRef.value = '2026-12-13T03:00:00.000Z'
+      const refreshed = fixture.registry.syncProjectSummary(created.id)
+
+      expect(refreshed).toMatchObject({
+        wordCount: 2050,
+        chapterCount: 3,
+        lastOpenedAt: START
+      })
+      expect(libraryRow(fixture.library, created.id)).toMatchObject({
+        word_count: 2050,
+        chapter_count: 3,
+        updated_at: '2026-12-13T03:00:00.000Z'
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects missing projects, trashed projects, and missing project files', () => {
+    const fixture = createFixture()
+    try {
+      const missing = captureError(() => fixture.registry.syncProjectSummary('missing-project'))
+      expect(missing).toBeInstanceOf(AppError)
+      expect((missing as AppError).code).toBe('NOT_FOUND')
+      expect((missing as AppError).message).toBe('项目不存在')
+
+      const created = fixture.registry.create(input())
+      removeDatabaseFiles(join(created.folderPath, PROJECT_DB_FILE))
+      const lost = captureError(() => fixture.registry.syncProjectSummary(created.id))
+      expect(lost).toBeInstanceOf(AppError)
+      expect((lost as AppError).code).toBe('NOT_FOUND')
+      expect((lost as AppError).message).toBe('项目文件已丢失')
+
+      const corrupt = fixture.registry.create(input({ title: '损坏项目' }))
+      writeFileSync(join(corrupt.folderPath, PROJECT_DB_FILE), 'not a sqlite database')
+      const corruptError = captureError(() => fixture.registry.syncProjectSummary(corrupt.id))
+      expect(corruptError).toBeInstanceOf(AppError)
+      expect((corruptError as AppError).code).toBe('INVALID_INPUT')
+      expect((corruptError as AppError).message).toBe('项目数据库无效')
+
+      fixture.registry.delete(created.id)
+      const trashed = captureError(() => fixture.registry.syncProjectSummary(created.id))
+      expect(trashed).toBeInstanceOf(AppError)
+      expect((trashed as AppError).code).toBe('NOT_FOUND')
+      expect((trashed as AppError).message).toBe('项目不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
+
+describe('ProjectRegistry.discardNewProject', () => {
+  it('closes the active project and removes its folder and library row', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input())
+      const other = fixture.registry.create(input({ title: '另一个项目' }))
+      fixture.registry.open(created.id)
+      const activeDatabase = fixture.registry.getActive()?.db
+      expect(activeDatabase?.open).toBe(true)
+
+      fixture.registry.discardNewProject(created.id)
+
+      expect(activeDatabase?.open).toBe(false)
+      expect(fixture.registry.getActive()).toBeNull()
+      expect(existsSync(created.folderPath)).toBe(false)
+      expect(findLibraryRow(fixture.library, created.id)).toBeUndefined()
+      expect(libraryProjectCount(fixture.library)).toBe(1)
+      expect(existsSync(other.folderPath)).toBe(true)
+      expect(libraryRow(fixture.library, other.id).status).toBe('active')
+      expect(() => fixture.registry.discardNewProject(created.id)).not.toThrow()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('tolerates a missing folder or library row and leaves another active project open', () => {
+    const fixture = createFixture()
+    try {
+      const activeProject = fixture.registry.create(input({ title: '活跃项目' }))
+      const missingFolder = fixture.registry.create(input({ title: '缺文件夹项目' }))
+      fixture.registry.open(activeProject.id)
+      const activeDatabase = fixture.registry.getActive()?.db
+      rmSync(missingFolder.folderPath, { recursive: true, force: true })
+
+      expect(() => fixture.registry.discardNewProject(missingFolder.id)).not.toThrow()
+
+      expect(findLibraryRow(fixture.library, missingFolder.id)).toBeUndefined()
+      expect(fixture.registry.getActive()?.summary.id).toBe(activeProject.id)
+      expect(activeDatabase?.open).toBe(true)
+      expect(existsSync(activeProject.folderPath)).toBe(true)
+      expect(libraryProjectCount(fixture.library)).toBe(1)
+
+      expect(() => fixture.registry.discardNewProject('never-created')).not.toThrow()
+      expect(libraryProjectCount(fixture.library)).toBe(1)
     } finally {
       dispose(fixture)
     }
