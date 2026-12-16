@@ -1,4 +1,10 @@
-import { EXPORT_FORMATS, EXPORT_RECORD_STATUSES, USAGE_FEATURES } from '@novel-studio/core'
+import {
+  BACKUP_REASONS,
+  EXPORT_FORMATS,
+  EXPORT_RECORD_STATUSES,
+  USAGE_FEATURES,
+  type BackupReason
+} from '@novel-studio/core'
 import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 
 /**
@@ -14,14 +20,8 @@ import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core
 const PROJECT_STATUSES = ['active', 'archived', 'trash'] as const
 const AI_PROTOCOLS = ['openai_compatible', 'anthropic', 'google', 'ollama'] as const
 
-export const BACKUP_REASONS = [
-  'auto_open',
-  'auto_close',
-  'daily',
-  'manual',
-  'pre_migration'
-] as const
-export type BackupReason = (typeof BACKUP_REASONS)[number]
+export { BACKUP_REASONS }
+export type { BackupReason }
 
 export const projects = sqliteTable(
   'projects',

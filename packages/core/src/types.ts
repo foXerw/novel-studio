@@ -4,6 +4,7 @@ import type {
   AnchorHardness,
   AnchorStatus,
   AnchorType,
+  BackupReason,
   BibleEntryStatus,
   CandidateKind,
   CandidateStatus,
@@ -989,9 +990,54 @@ export interface ImportFolderInput {
   sourcePath: string
 }
 
-export type PickPathKind = 'folder' | 'file'
+export type PickPathKind = 'folder' | 'file' | 'archive'
 
 /** Input for the native folder/file picker dialog. */
 export interface PickPathInput {
   kind: PickPathKind
+}
+
+// ---------------------------------------------------------------------------
+// Backups and project archives (M9)
+// ---------------------------------------------------------------------------
+
+/** One persisted database backup under `<project>/backups/`. */
+export interface BackupView {
+  id: string
+  projectId: string
+  path: string
+  fileName: string
+  reason: BackupReason
+  schemaVersion: number
+  sizeBytes: number
+  createdAt: string
+  /** False when the recorded file is no longer on disk. */
+  exists: boolean
+}
+
+/** Backup list plus the project's current retention limit. */
+export interface BackupListView {
+  backups: BackupView[]
+  retention: number
+}
+
+/** Input for exporting the active project as a `.zip` project archive. */
+export interface ExportArchiveInput {
+  destinationDir: string
+}
+
+/** Input for importing a `.zip` project archive as a new library project. */
+export interface ImportArchiveInput {
+  path: string
+}
+
+/** Result of writing a project archive file to disk. */
+export interface ProjectArchiveView {
+  path: string
+  sizeBytes: number
+}
+
+/** Input for updating the number of backups kept per project. */
+export interface SetBackupRetentionInput {
+  retention: number
 }

@@ -342,3 +342,16 @@ export const STORY_DOCTOR_CORRECTION_STATUSES = [
   'undone'
 ] as const
 export type StoryDoctorCorrectionStatus = (typeof STORY_DOCTOR_CORRECTION_STATUSES)[number]
+
+// ---------------------------------------------------------------------------
+// Backups and project archives (M9)
+// ---------------------------------------------------------------------------
+
+export const BACKUP_REASONS = [
+  'auto_open',
+  'auto_close',
+  'daily',
+  'manual',
+  'pre_migration'
+] as const
+export type BackupReason = (typeof BACKUP_REASONS)[number]

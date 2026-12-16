@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type {
   AiSettingsInput,
+  BackupListView,
+  BackupView,
   BibleEntryRow,
   BlueprintDraft,
   BlueprintIntake,
@@ -26,6 +28,8 @@ import type {
   ImpactItemView,
   ImpactPreview,
   ImpactPreviewItem,
+  ExportArchiveInput,
+  ImportArchiveInput,
   ImportFolderInput,
   ImportManuscriptInput,
   L0Issue,
@@ -38,6 +42,7 @@ import type {
   ManuscriptPreviewView,
   PickPathInput,
   PickPathKind,
+  ProjectArchiveView,
   ProjectCreateInput,
   ProjectReviewIssueView,
   ProjectReviewRunView,
@@ -45,6 +50,7 @@ import type {
   ReviewInboxVolumeView,
   ReviewIssueView,
   ReviewRunView,
+  SetBackupRetentionInput,
   StaleChapterView,
   StoryDoctorAiCorrection,
   StoryDoctorAiResult,
@@ -57,6 +63,8 @@ import type {
 } from './types'
 import {
   AiSettingsInputSchema,
+  BackupListViewSchema,
+  BackupViewSchema,
   BibleEntryRowSchema,
   BlueprintDraftSchema,
   BlueprintIntakeSchema,
@@ -72,6 +80,7 @@ import {
   ChapterViewSchema,
   ConsistencyOverviewSchema,
   DraftPlanItemSchema,
+  ExportArchiveInputSchema,
   ExportRecordViewSchema,
   ExportResultViewSchema,
   ExtractionCandidateSchema,
@@ -81,6 +90,7 @@ import {
   ImpactEvidenceViewSchema,
   ImpactItemViewSchema,
   ImpactPreviewSchema,
+  ImportArchiveInputSchema,
   ImportFolderInputSchema,
   ImportManuscriptInputSchema,
   L0IssueSchema,
@@ -92,6 +102,7 @@ import {
   ManuscriptChapterPreviewSchema,
   ManuscriptPreviewViewSchema,
   PickPathInputSchema,
+  ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
   ProjectReviewIssueViewSchema,
   ProjectReviewRunViewSchema,
@@ -99,6 +110,7 @@ import {
   ReviewInboxVolumeViewSchema,
   ReviewIssueViewSchema,
   ReviewRunViewSchema,
+  SetBackupRetentionInputSchema,
   StaleChapterViewSchema,
   StoryDoctorAiCorrectionSchema,
   StoryDoctorAiResultSchema,
@@ -110,6 +122,7 @@ import {
   UsageSummarySchema
 } from './schemas'
 import {
+  BACKUP_REASONS,
   EXPORT_FORMATS,
   EXPORT_RECORD_STATUSES,
   REVIEW_ISSUE_LAYERS,
@@ -2361,7 +2374,7 @@ const validImportFolder: ImportFolderInput = {
   sourcePath: '/tmp/projects/rain'
 }
 
-const pickPathKinds: PickPathKind[] = ['folder', 'file']
+const pickPathKinds: PickPathKind[] = ['folder', 'file', 'archive']
 const validPickPath: PickPathInput = { kind: pickPathKinds[0]! }
 
 describe('ManuscriptChapterPreviewSchema', () => {
@@ -2538,7 +2551,7 @@ describe('ImportFolderInputSchema', () => {
 })
 
 describe('PickPathInputSchema', () => {
-  it('accepts folder and file kinds', () => {
+  it('accepts folder, file, and archive kinds', () => {
     expect(PickPathInputSchema.parse(validPickPath)).toEqual(validPickPath)
     for (const kind of pickPathKinds) {
       expect(PickPathInputSchema.parse({ kind })).toEqual({ kind })
@@ -2559,6 +2572,218 @@ describe('PickPathInputSchema', () => {
     ]
     for (const shape of invalidShapes) {
       expect(PickPathInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+const validBackup: BackupView = {
+  id: 'backup-1',
+  projectId: 'p1',
+  path: 'C:/workspace/star/backups/manual-2026-01-02.db',
+  fileName: 'manual-2026-01-02.db',
+  reason: 'manual',
+  schemaVersion: 8,
+  sizeBytes: 4096,
+  createdAt: '2026-01-02T12:00:00.000Z',
+  exists: true
+}
+
+const validBackupList: BackupListView = {
+  backups: [validBackup],
+  retention: 5
+}
+
+const validExportArchive: ExportArchiveInput = { destinationDir: 'C:/exports' }
+const validImportArchive: ImportArchiveInput = { path: 'C:/exports/star.zip' }
+const validProjectArchive: ProjectArchiveView = { path: 'C:/exports/star.zip', sizeBytes: 8192 }
+const validSetRetention: SetBackupRetentionInput = { retention: 5 }
+
+describe('BACKUP_REASONS', () => {
+  it('lists the five supported backup reasons', () => {
+    expect(BACKUP_REASONS).toEqual([
+      'auto_open',
+      'auto_close',
+      'daily',
+      'manual',
+      'pre_migration'
+    ])
+  })
+})
+
+describe('BackupViewSchema', () => {
+  it('accepts valid backups for every reason and a missing file', () => {
+    expect(BackupViewSchema.parse(validBackup)).toEqual(validBackup)
+    for (const reason of BACKUP_REASONS) {
+      expect(BackupViewSchema.parse({ ...validBackup, reason })).toEqual({
+        ...validBackup,
+        reason
+      })
+    }
+    expect(BackupViewSchema.parse({ ...validBackup, exists: false, sizeBytes: 0 })).toEqual({
+      ...validBackup,
+      exists: false,
+      sizeBytes: 0
+    })
+  })
+
+  it('rejects invalid reasons, counts, types, missing fields, and unknown keys', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { ...validBackup, id: '' },
+      { ...validBackup, projectId: '' },
+      { ...validBackup, path: '' },
+      { ...validBackup, fileName: '' },
+      { ...validBackup, reason: 'hourly' },
+      { ...validBackup, schemaVersion: -1 },
+      { ...validBackup, schemaVersion: 1.5 },
+      { ...validBackup, sizeBytes: -1 },
+      { ...validBackup, sizeBytes: 1.5 },
+      { ...validBackup, createdAt: 123 },
+      { ...validBackup, exists: 'yes' },
+      { ...validBackup, extra: true },
+      null,
+      [],
+      'backup'
+    ]
+    for (const shape of invalidShapes) {
+      expect(BackupViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('BackupListViewSchema', () => {
+  it('accepts empty and populated lists within retention bounds', () => {
+    expect(BackupListViewSchema.parse(validBackupList)).toEqual(validBackupList)
+    expect(BackupListViewSchema.parse({ backups: [], retention: 1 })).toEqual({
+      backups: [],
+      retention: 1
+    })
+    expect(
+      BackupListViewSchema.parse({ backups: [validBackup], retention: 50 }).retention
+    ).toBe(50)
+  })
+
+  it('rejects invalid retention counts, entries, missing fields, and unknown keys', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { backups: [] },
+      { backups: [], retention: 0 },
+      { backups: [], retention: 51 },
+      { backups: [], retention: 2.5 },
+      { backups: [], retention: '5' },
+      { backups: [{ ...validBackup, reason: 'nope' }], retention: 5 },
+      { backups: [{}], retention: 5 },
+      { ...validBackupList, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(BackupListViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('ExportArchiveInputSchema', () => {
+  it('accepts and trims a destination directory within bounds', () => {
+    expect(ExportArchiveInputSchema.parse(validExportArchive)).toEqual(validExportArchive)
+    expect(ExportArchiveInputSchema.parse({ destinationDir: '  C:/exports  ' })).toEqual({
+      destinationDir: 'C:/exports'
+    })
+    expect(
+      ExportArchiveInputSchema.safeParse({ destinationDir: 'a'.repeat(4096) }).success
+    ).toBe(true)
+  })
+
+  it('rejects missing, blank, mistyped, long, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { destinationDir: '' },
+      { destinationDir: '   ' },
+      { destinationDir: 'a'.repeat(4097) },
+      { destinationDir: 42 },
+      { ...validExportArchive, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ExportArchiveInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('ImportArchiveInputSchema', () => {
+  it('accepts and trims an archive path within bounds', () => {
+    expect(ImportArchiveInputSchema.parse(validImportArchive)).toEqual(validImportArchive)
+    expect(ImportArchiveInputSchema.parse({ path: '  C:/exports/star.zip  ' })).toEqual({
+      path: 'C:/exports/star.zip'
+    })
+    expect(ImportArchiveInputSchema.safeParse({ path: 'a'.repeat(4096) }).success).toBe(true)
+  })
+
+  it('rejects missing, blank, mistyped, long, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { path: '' },
+      { path: '   ' },
+      { path: 'a'.repeat(4097) },
+      { path: 42 },
+      { ...validImportArchive, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ImportArchiveInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('ProjectArchiveViewSchema', () => {
+  it('accepts a valid archive result', () => {
+    expect(ProjectArchiveViewSchema.parse(validProjectArchive)).toEqual(validProjectArchive)
+    expect(ProjectArchiveViewSchema.parse({ path: 'x', sizeBytes: 0 }).sizeBytes).toBe(0)
+  })
+
+  it('rejects invalid paths, sizes, missing fields, and unknown keys', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { path: '' },
+      { path: 'x' },
+      { path: 'x', sizeBytes: -1 },
+      { path: 'x', sizeBytes: 1.5 },
+      { path: 'x', sizeBytes: '8' },
+      { ...validProjectArchive, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ProjectArchiveViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('SetBackupRetentionInputSchema', () => {
+  it('accepts integer retention bounds', () => {
+    expect(SetBackupRetentionInputSchema.parse(validSetRetention)).toEqual(validSetRetention)
+    for (const retention of [1, 50]) {
+      expect(SetBackupRetentionInputSchema.parse({ retention })).toEqual({ retention })
+    }
+  })
+
+  it('rejects out-of-range, fractional, mistyped, missing, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { retention: 0 },
+      { retention: 51 },
+      { retention: -1 },
+      { retention: 2.5 },
+      { retention: '5' },
+      { retention: null },
+      { ...validSetRetention, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(SetBackupRetentionInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

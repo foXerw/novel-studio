@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   AI_PROTOCOLS,
   ANALYSIS_STATUSES,
+  BACKUP_REASONS,
   ANCHOR_HARDNESSES,
   ANCHOR_STATUSES,
   ANCHOR_TYPES,
@@ -67,6 +68,8 @@ import type {
   AiSettingsInput,
   AiSettingsView,
   AnchorRow,
+  BackupListView,
+  BackupView,
   BibleEntryRow,
   BlueprintDraft,
   BlueprintIntake,
@@ -98,6 +101,7 @@ import type {
   ExtractedForeshadow,
   ExtractedKnowledge,
   ExtractionCandidate,
+  ExportArchiveInput,
   ExportRecordView,
   ExportResultView,
   FactCorrectionRequest,
@@ -108,6 +112,7 @@ import type {
   ImpactPreview,
   ImpactPreviewEvidence,
   ImpactPreviewItem,
+  ImportArchiveInput,
   ImportFolderInput,
   ImportManuscriptInput,
   JobRecord,
@@ -121,6 +126,7 @@ import type {
   ManuscriptPreviewView,
   PickPathInput,
   PlanItemRow,
+  ProjectArchiveView,
   ProjectCreateInput,
   ProjectManifest,
   ProjectReviewIssueView,
@@ -130,6 +136,7 @@ import type {
   ReviewInboxVolumeView,
   ReviewIssueView,
   ReviewRunView,
+  SetBackupRetentionInput,
   StaleChapterView,
   StoryContract,
   StoryDoctorAiCorrection,
@@ -1457,6 +1464,58 @@ export const ImportFolderInputSchema: z.ZodType<ImportFolderInput> = z
 
 export const PickPathInputSchema: z.ZodType<PickPathInput> = z
   .object({
-    kind: z.enum(['folder', 'file'])
+    kind: z.enum(['folder', 'file', 'archive'])
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Backups and project archives (M9)
+// ---------------------------------------------------------------------------
+
+export const BackupReasonSchema = z.enum(BACKUP_REASONS)
+
+export const BackupViewSchema: z.ZodType<BackupView> = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    path: z.string().min(1),
+    fileName: z.string().min(1),
+    reason: BackupReasonSchema,
+    schemaVersion: z.number().int().nonnegative(),
+    sizeBytes: z.number().int().nonnegative(),
+    createdAt: z.string(),
+    exists: z.boolean()
+  })
+  .strict()
+
+export const BackupListViewSchema: z.ZodType<BackupListView> = z
+  .object({
+    backups: z.array(BackupViewSchema),
+    retention: z.number().int().min(1).max(50)
+  })
+  .strict()
+
+export const ExportArchiveInputSchema: z.ZodType<ExportArchiveInput> = z
+  .object({
+    destinationDir: z.string().trim().min(1).max(4096)
+  })
+  .strict()
+
+export const ImportArchiveInputSchema: z.ZodType<ImportArchiveInput> = z
+  .object({
+    path: z.string().trim().min(1).max(4096)
+  })
+  .strict()
+
+export const ProjectArchiveViewSchema: z.ZodType<ProjectArchiveView> = z
+  .object({
+    path: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const SetBackupRetentionInputSchema: z.ZodType<SetBackupRetentionInput> = z
+  .object({
+    retention: z.number().int().min(1).max(50)
   })
   .strict()
