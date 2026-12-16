@@ -6,12 +6,13 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync
 } from 'node:fs'
 import { hostname } from 'node:os'
-import { basename, join, resolve, sep } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import {
   AppError,
   newId,
@@ -100,7 +101,7 @@ const SQLITE_HEADER_LENGTH = 100
 const SQLITE_PAGE_SIZES = new Set([512, 1024, 2048, 4096, 8192, 16384, 32768, 65536])
 
 /**
- * A non-empty database file must carry a plausible SQLite header and whole
+ * A valid project database must carry a plausible SQLite header and whole
  * pages. Checking before `openSqlite` rejects non-database bytes without
  * leaving an open handle behind, so the copied folder can always be cleaned up
  * on failure.
@@ -111,13 +112,18 @@ function hasSqliteHeader(path: string): boolean {
     fd = openSync(path, 'r')
     const header = Buffer.alloc(SQLITE_HEADER_LENGTH)
     const bytesRead = readSync(fd, header, 0, header.length, 0)
-    if (bytesRead === 0) {
-      return true
-    }
     if (bytesRead < header.length) {
       return false
     }
     if (header.subarray(0, SQLITE_HEADER.length).toString('latin1') !== SQLITE_HEADER) {
+      return false
+    }
+    const writeVersion = header[18]
+    const readVersion = header[19]
+    if (
+      (writeVersion !== 1 && writeVersion !== 2) ||
+      (readVersion !== 1 && readVersion !== 2)
+    ) {
       return false
     }
     const rawPageSize = header.readUInt16BE(16)
@@ -140,6 +146,22 @@ function hasSqliteHeader(path: string): boolean {
   }
 }
 
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+function pathsEqual(first: string, second: string): boolean {
+  const resolvedFirst = resolve(first)
+  const resolvedSecond = resolve(second)
+  return process.platform === 'win32'
+    ? resolvedFirst.toLowerCase() === resolvedSecond.toLowerCase()
+    : resolvedFirst === resolvedSecond
+}
+
 function isSameOrInsideDirectory(candidate: string, directory: string): boolean {
   const resolvedCandidate = resolve(candidate)
   const resolvedDirectory = resolve(directory)
@@ -153,6 +175,28 @@ function isSameOrInsideDirectory(candidate: string, directory: string): boolean 
     ? comparableDirectory
     : `${comparableDirectory}${sep}`
   return comparableCandidate.startsWith(prefix)
+}
+
+function isSqliteError(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
+    const code = (current as Error & { code?: unknown }).code
+    if (
+      current.name === 'SqliteError' ||
+      (typeof code === 'string' && code.startsWith('SQLITE_'))
+    ) {
+      return true
+    }
+    current = (current as Error & { cause?: unknown }).cause
+  }
+  return false
+}
+
+function normalizeProjectDatabaseError(error: unknown): unknown {
+  if (error instanceof AppError || !isSqliteError(error)) {
+    return error
+  }
+  return new AppError('INVALID_INPUT', '项目数据库无效', error)
 }
 
 function readChapterCounts(database: SqliteDatabase): {
@@ -312,10 +356,10 @@ export class ProjectRegistry {
       throw new AppError('INVALID_INPUT', '请选择项目文件夹')
     }
 
-    const sourceDir = resolve(trimmedPath)
+    const resolvedSourceDir = resolve(trimmedPath)
     let sourceIsDirectory = false
     try {
-      sourceIsDirectory = statSync(sourceDir).isDirectory()
+      sourceIsDirectory = statSync(resolvedSourceDir).isDirectory()
     } catch {
       // Missing paths are reported as not found below.
     }
@@ -323,7 +367,11 @@ export class ProjectRegistry {
       throw new AppError('NOT_FOUND', '项目文件夹不存在')
     }
 
-    if (isSameOrInsideDirectory(sourceDir, this.workspaceDir)) {
+    const sourceDir = canonicalPath(resolvedSourceDir)
+    if (
+      isSameOrInsideDirectory(resolvedSourceDir, this.workspaceDir) ||
+      isSameOrInsideDirectory(sourceDir, canonicalPath(this.workspaceDir))
+    ) {
       throw new AppError('INVALID_INPUT', '不能导入工作区内的项目文件夹')
     }
 
@@ -335,6 +383,9 @@ export class ProjectRegistry {
     try {
       manifest = readProjectManifest(sourceDir)
     } catch {
+      throw new AppError('INVALID_INPUT', '项目清单无效')
+    }
+    if (manifest.title.trim().length === 0) {
       throw new AppError('INVALID_INPUT', '项目清单无效')
     }
 
@@ -363,9 +414,11 @@ export class ProjectRegistry {
 
     try {
       folderCreated = true
+      const rootLockPath = resolve(join(sourceDir, PROJECT_LOCK_FILE))
       cpSync(sourceDir, folderPath, {
         recursive: true,
-        filter: (source) => basename(source) !== PROJECT_LOCK_FILE
+        dereference: true,
+        filter: (source) => !pathsEqual(source, rootLockPath)
       })
 
       const copiedDatabasePath = join(folderPath, PROJECT_DB_FILE)
@@ -373,24 +426,39 @@ export class ProjectRegistry {
         throw new AppError('INVALID_INPUT', '项目数据库无效')
       }
 
-      database = openSqlite(copiedDatabasePath)
-      applyProjectMigrations(database)
+      let chapterCount = 0
+      let wordCount = 0
+      try {
+        database = openSqlite(copiedDatabasePath)
+        applyProjectMigrations(database)
 
-      const project = database
-        .prepare<[], { id: string }>('SELECT id FROM project LIMIT 1')
-        .get()
-      if (project === undefined) {
-        throw new AppError('INVALID_INPUT', '项目数据库无效')
+        const project = database
+          .prepare<[], { id: string }>('SELECT id FROM project LIMIT 1')
+          .get()
+        if (project === undefined) {
+          throw new AppError('INVALID_INPUT', '项目数据库无效')
+        }
+
+        database.prepare<[string, string]>('UPDATE project SET id = ?, title = ?').run(
+          id,
+          manifest.title
+        )
+
+        const counts = readChapterCounts(database)
+        chapterCount = counts.chapterCount
+        wordCount = counts.wordCount
+      } catch (error) {
+        throw normalizeProjectDatabaseError(error)
+      } finally {
+        if (database !== null) {
+          try {
+            database.close()
+          } catch {
+            // Preserve the original failure.
+          }
+          database = null
+        }
       }
-
-      database.prepare<[string, string]>('UPDATE project SET id = ?, title = ?').run(
-        id,
-        manifest.title
-      )
-
-      const { chapterCount, wordCount } = readChapterCounts(database)
-      database.close()
-      database = null
 
       const manifestJson = writeProjectManifest(folderPath, {
         ...manifest,
@@ -432,16 +500,14 @@ export class ProjectRegistry {
         pinned: false
       }
     } catch (error) {
-      if (database !== null) {
-        try {
-          database.close()
-        } catch {
-          // Preserve the original failure.
-        }
-      }
       if (folderCreated) {
         try {
-          rmSync(folderPath, { recursive: true, force: true })
+          rmSync(folderPath, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 50
+          })
         } catch {
           // Preserve the original failure.
         }
@@ -672,6 +738,8 @@ export class ProjectRegistry {
       const counts = readChapterCounts(database)
       chapterCount = counts.chapterCount
       wordCount = counts.wordCount
+    } catch (error) {
+      throw normalizeProjectDatabaseError(error)
     } finally {
       if (database !== null) {
         try {
@@ -717,7 +785,12 @@ export class ProjectRegistry {
 
     try {
       if (row.folder_path.trim().length > 0) {
-        rmSync(row.folder_path, { recursive: true, force: true })
+        rmSync(row.folder_path, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 50
+        })
       }
     } catch {
       // Best-effort folder cleanup; still remove the library row.

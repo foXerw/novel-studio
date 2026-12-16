@@ -12,9 +12,18 @@ export type SqliteDatabase = Database.Database
  */
 export function openSqlite(path: string): SqliteDatabase {
   const db = new Database(path)
-  db.pragma('journal_mode = WAL')
-  db.pragma('foreign_keys = ON')
-  db.pragma('busy_timeout = 5000')
-  db.pragma('synchronous = NORMAL')
-  return db
+  try {
+    db.pragma('journal_mode = WAL')
+    db.pragma('foreign_keys = ON')
+    db.pragma('busy_timeout = 5000')
+    db.pragma('synchronous = NORMAL')
+    return db
+  } catch (error) {
+    try {
+      db.close()
+    } catch {
+      // Preserve the original setup failure.
+    }
+    throw error
+  }
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AppError } from '@novel-studio/core'
@@ -49,6 +49,30 @@ describe('openSqlite', () => {
       expect(db.pragma('busy_timeout', { simple: true })).toBe(5000)
       expect(db.pragma('synchronous', { simple: true })).toBe(1)
     })
+  })
+
+  it('closes the handle when setup fails on a corrupt database', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-open-sqlite-'))
+    try {
+      const validPath = join(dir, 'valid.db')
+      const valid = openSqlite(validPath)
+      try {
+        valid.exec('CREATE TABLE t (id TEXT PRIMARY KEY)')
+      } finally {
+        valid.close()
+      }
+      const bytes = Buffer.from(readFileSync(validPath))
+      bytes[100] = 0x41
+      const corruptPath = join(dir, 'project.db')
+      writeFileSync(corruptPath, bytes)
+
+      expect(() => openSqlite(corruptPath)).toThrow()
+      // On Windows removing the file only succeeds if the native handle was closed.
+      expect(() => rmSync(corruptPath, { force: true })).not.toThrow()
+      expect(existsSync(corruptPath)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
