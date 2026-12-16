@@ -2219,7 +2219,7 @@ describe('ProjectRegistry.importArchive', () => {
       expectArchiveImportFailure(fixture, corruptDbPath, 'INVALID_INPUT', '项目数据库无效')
 
       const newerDir = join(fixture.root, 'newer-source')
-      const newer = createSourceFolder({ dir: newerDir })
+      createSourceFolder({ dir: newerDir })
       const newerDb = openSqlite(join(newerDir, PROJECT_DB_FILE))
       try {
         newerDb
