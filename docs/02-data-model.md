@@ -1809,9 +1809,11 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
     `{ suggestedTitle, chapters: [{ title, wordCount }], totalWords, sourceKind: 'file' | 'folder' }`，
     其中文件夹的 `sourceKind='folder'` 且 `sourceName` 为文件夹 basename。
   - 导入流程：先解析（以上错误均在创建项目前抛出，不产生文件夹/书库行）；`title = input.title?.trim()
-    || 建议标题`，trim 后为空 → `INVALID_INPUT('项目标题不能为空')`；`genre = input.genre?.trim()
-    || null`；调用 `registry.create({ title, genre, permissionMode: 'director', reviewPreset:
-    'standard' })`。随后直接打开项目库，保存并批准最小蓝图：
+    || 建议标题`（空/全空白标题回退 `suggestedTitle`；仅当最终标题仍为空时才防御性抛出
+    `INVALID_INPUT('项目标题不能为空')`，正常解析下 `suggestedTitle` 总会回退 `导入手稿`，不会
+    触发）；`genre = input.genre?.trim() || null`；调用 `registry.create({ title, genre,
+    permissionMode: 'director', reviewPreset: 'standard' })`。随后直接打开项目库，保存并批准
+    最小蓝图：
     - 前提 `导入的手稿《${title}》`；`storyContract = { genre: genre ?? '', tone: '', themes: [],
       audience: '', endingDirection: '' }`；`entities = []`、`bibleEntries = []`；
     - 锚点仅 1 条：`{ title: '导入手稿', description: '手稿已作为定稿章节导入', type: 'event',
@@ -1841,7 +1843,12 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
     空格并 trim 后的 Unicode 字符数组前 200 个字符；正文无可见字符时回退为标题的同样截断，仍空
     时 `导入章节`。
   - 导入不调用任何 AI provider，不写 `facts`/`fact_reveals`/`events`/`knowledge`/`foreshadows`/
-    `change_sets`/`impact_items`，不递增 `project.ledger_version`，不修改章节之外的项目数据。
+    `change_sets`/`impact_items`，不递增 `project.ledger_version`，不创建一致性账本数据。除上述
+    新项目自身的写入——`registry.create` 的项目行与清单、已保存/批准的蓝图（`project` 的
+    `premise`/`storyContract`、`anchors`、`plan_items`）、物化的 `volumes` 与 `chapters`、canon
+    `chapter_revisions`、active `summaries`、审计行（`chapter`/`create` 与蓝图 `plan`/`approve`），
+    以及 `registry.syncProjectSummary` 对书库 `projects` 计数/更新时间的同步——之外，不修改任何
+    其它项目数据，也不修改任何源手稿文件或其它项目。
     导入成功后关闭项目库并调用 `registry.syncProjectSummary(summary.id)` 返回同步后的
     `ProjectSummary`（书库 `word_count = SUM(chapters.word_count)`、`chapter_count = COUNT(*)`）。
     创建项目后任一步失败：尽力关闭数据库、调用 `registry.discardNewProject(summary.id)`（删除

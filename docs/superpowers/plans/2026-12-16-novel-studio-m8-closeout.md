@@ -56,15 +56,16 @@
 覆盖场景：
 
 1. **手稿预览与导入（含无效输入与失败清理）**：
-   - Markdown 文件（ATX 一级/二级标题、CRLF/多段）与纯文本文件夹（`01-开篇.txt`、
+   - Markdown 文件（ATX 一级/二级标题、多段）与纯文本文件夹（`01-开篇.txt`、
      `02-归途.TXT`、忽略 `notes.json` 与子目录 `nested/03-隐藏.md`）的 `previewManuscript`
      确定性断言：`suggestedTitle`（`星海`/`短篇集`）、章节标题与 `wordCount`、`totalWords`、
-     `sourceKind`（`file`/`folder`）；重复调用结果一致。
+     `sourceKind`（`file`/`folder`）；重复调用结果一致（CRLF 归一化、仅标题/无标题、空章丢弃等
+     解析器边界由 `manuscriptParser.test.ts` 与 `manuscriptImportService.test.ts` 覆盖）。
    - 在创建任何项目之前，空白路径、缺失路径、不支持扩展名（`.docx`）、无受支持文件文件夹、
-     空文件与空白/仅标题文件/空文件夹分别以 `INVALID_INPUT('请选择手稿文件或文件夹')`、
-     `NOT_FOUND('手稿路径不存在')`、`INVALID_INPUT('只支持 Markdown 或纯文本手稿')`、
-     `INVALID_INPUT('手稿内容为空')` 拒绝（`previewManuscript` 与 `importManuscript` 均验证），
-     书库项目数为 0、工作区未产生文件夹。
+     空文件（`空.md`）与只含空白文本的文件夹（`空文件夹/空.txt`）分别以
+     `INVALID_INPUT('请选择手稿文件或文件夹')`、`NOT_FOUND('手稿路径不存在')`、
+     `INVALID_INPUT('只支持 Markdown 或纯文本手稿')`、`INVALID_INPUT('手稿内容为空')` 拒绝
+     （`previewManuscript` 与 `importManuscript` 均验证），书库项目数为 0、工作区未产生文件夹。
    - 默认 `importManuscript({ path })` 创建项目 `星海`：`ProjectRegistry.list()` 返回同步计数
      （`chapterCount=2`、`wordCount=total`、`genre=null`），书库原始行与文件夹名称
      `星海-<id 前 8 位>` 一致；`registry.open` 成功并读取 v8 项目库。`BlueprintRepository.get()`
@@ -99,7 +100,7 @@
      `pinned=0`、`last_opened_at=NULL`）。
    - `destRegistry.open(newId)` 后项目库 v8：`project.id=newId`、标题/类型正确；`ChapterRepository`
      读取两章 canon 正文/标题/摘要保留（与源 manuscript 解析结果一致）；源文件夹文件列表、
-     `project.json` 原文与 `project.lock` 完全未变。
+     `project.json` 原文/哈希、`project.db` 哈希与 `project.lock` 哈希/存在性均未变。
    - 同一源再次导入生成第二个独立 id 与文件夹；书库共 2 个项目且各自 `project.json`/DB id 指向
      自己；再次打开第二个项目校验 `project.id` 与 canon 章节。
    - 错误校验逐项验证并断言书库行数、工作区根目录列表不变（无目标文件夹/书库行残留）：
@@ -135,8 +136,8 @@
      `DRAFT_MARKER`。
    - Markdown 与 JSON 导出仍成功且 canon-only：Markdown 仅 `manifest.json` +
      `manuscript/001-雨夜.md`（正文逐字节等于第 1 章 canon），JSON 六个文件、`summaries.json`
-     仅第 1 章、`facts.jsonl` 为空，均不含草稿标记或第 2 章正文（JSON 的 `plan.json` 仍保留已批准
-     计划元数据）。
+     仅第 1 章、`facts.jsonl` 为空，均不含草稿标记或第 2 章正文（解析 `plan.json` 断言计划项
+     仍含“正文”“雨夜”“归途”已批准计划元数据）。
    - PDF 导出以 `INVALID_INPUT('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')` 拒绝并写 1 条
      `error` 账本行、不建目录。最终导出账本共 7 行：4 条 `done`（docx/epub/markdown/json，`path`
      均存在且与返回结果 id/path 匹配、`error=NULL`）、3 条 `error`（两条门禁 docx/epub + 一条 PDF

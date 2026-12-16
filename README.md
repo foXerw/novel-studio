@@ -645,7 +645,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **手稿导入**：`ManuscriptImportService.previewManuscript(sourcePath)` 与
   `importManuscript(input)` 支持 `.md`/`.markdown`/`.txt` 文件，或包含这些文件的**单层**文件夹
   （不递归；只读取顶层文件；按文件名 `zh-CN` 排序并以代码单元序决胜；忽略其它扩展名与子目录）。
-  大小为写不敏感；文件或文件夹基名去掉支持的扩展名、trim 后作为 `suggestedTitle`（空时回退
+  大小写不敏感；文件或文件夹基名去掉支持的扩展名、trim 后作为 `suggestedTitle`（空时回退
   `导入手稿`）。解析是确定性的：Markdown 按 ATX 标题行 `/^#{1,3}\s+(.+?)\s*#*\s*$/` 切章；
   纯文本按中文章节标题行 `/^\s*第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章节回卷](?:[\s:：、.-]+(.*))?$/`
   切章；首个标题之前的非空文本成为以文件名/来源名为标题的章节；没有任何标题时整份内容成为
@@ -654,7 +654,9 @@ npm run typecheck && npm test && npm run lint && npm run build
   各章 `{title, wordCount}`、`totalWords` 与 `sourceKind`（`file`/`folder`）。输入校验文案：
   空白 `请选择手稿文件或文件夹`；路径不存在 `手稿路径不存在`；文件扩展名不支持、或文件夹中没有
   受支持文件 `只支持 Markdown 或纯文本手稿`；解析后无章节 `手稿内容为空`；`importManuscript`
-  还会在标题 trim 后为空时拒绝 `项目标题不能为空`。所有解析/校验失败都发生在创建项目之前。
+  在输入标题为空/全空白时回退 `suggestedTitle`（仅当最终标题仍为空时才防御性拒绝
+  `项目标题不能为空`，正常解析下 `suggestedTitle` 总会回退 `导入手稿`，不会触发）。所有解析/
+  校验失败都发生在创建项目之前。
   `importManuscript` 创建项目（`title` 取输入 trim 值或建议标题；`genre` 取输入 trim 值或
   `null`；`permissionMode='director'`、`reviewPreset='standard'`），随后在单次导入中构建并
   批准最小蓝图（前提 `导入的手稿《<title>》`，`storyContract` 为输入类型与空字段，无实体/
@@ -714,7 +716,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   手动冒烟（按计划不启动 Electron，且无真实 provider/key），M8 导入与出版导出本身不需要 AI，
   行为由 `packages/server/src/integration/m8Flow.test.ts`、服务/仓储/IPC/UI 自动化测试与构建
   等价覆盖。步骤 22–24 覆盖库首页“导入” → 导入页两模式、路径选择与预览、成功打开新项目与
-  typed 错误，以及一致性页“导出 DOCX”/“导出 ePub”、门禁复制与 PDF 服务端拒绝。
+  typed 错误，以及一致性页“导出 DOCX”/“导出 ePub”、门禁拦截与 PDF 服务端拒绝。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m8Flow.test.ts` 作为等价验证：
   临时工作区 + 真实 `library.db`（v3）/`project.db`（v8），覆盖手稿预览/导入（ATX 与中文标题、
   文件夹排序、标题/类型覆盖、无效输入、失败清理）、独立项目文件夹克隆导入（新 id、清单/DB

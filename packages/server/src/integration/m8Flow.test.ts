@@ -28,7 +28,6 @@ import { ProjectRegistry } from '../projects/registry'
 import {
   PROJECT_DB_FILE,
   PROJECT_MANIFEST_FILE,
-  makeProjectFolderName,
   readProjectManifest
 } from '../projects/workspace'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
@@ -168,6 +167,23 @@ async function readAllFiles(root: string, files: readonly string[]): Promise<str
     contents.push(await readFile(join(root, ...file.split('/')), 'utf8'))
   }
   return contents.join('\n')
+}
+
+function hashFile(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+/**
+ * Independently derives the workspace folder contract for titles that need no
+ * sanitization: `<title>-<new id first 8 characters>`. Does not call the
+ * production naming helper.
+ */
+function expectedImportedFolder(
+  workspaceDir: string,
+  title: string,
+  id: string
+): string {
+  return join(workspaceDir, `${title}-${id.slice(0, 8)}`)
 }
 
 interface TestZipEntry {
@@ -397,7 +413,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         name: '星海',
         genre: null,
         status: 'active',
-        folderPath: join(workspaceDir, makeProjectFolderName('星海', summary.id)),
+        folderPath: expectedImportedFolder(workspaceDir, '星海', summary.id),
         wordCount: totalWords,
         chapterCount: 2,
         lastOpenedAt: null,
@@ -726,12 +742,13 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
     const fixture = createBaseWorkspace('novel-studio-m8-folder-')
     const { root, workspaceDir, library, registry } = fixture
     const sourceRoot = mkdtempSync(join(tmpdir(), 'novel-studio-m8-folder-source-'))
+    let sourceRegistry: ProjectRegistry | null = null
     let sourceLibrary: SqliteDatabase | null = null
     try {
       const sourceWorkspaceDir = join(sourceRoot, 'workspace')
       sourceLibrary = openSqlite(join(sourceRoot, 'library.db'))
       applyLibraryMigrations(sourceLibrary)
-      const sourceRegistry = new ProjectRegistry({
+      sourceRegistry = new ProjectRegistry({
         library: sourceLibrary,
         workspaceDir: sourceWorkspaceDir
       })
@@ -755,6 +772,11 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         join(sourceFolder, PROJECT_MANIFEST_FILE),
         'utf8'
       )
+      const sourceManifestHashBefore = hashFile(
+        join(sourceFolder, PROJECT_MANIFEST_FILE)
+      )
+      const sourceDatabaseHashBefore = hashFile(join(sourceFolder, PROJECT_DB_FILE))
+      const sourceLockHashBefore = hashFile(join(sourceFolder, PROJECT_LOCK_FILE))
       const sourceFilesBefore = await listRelativeFiles(sourceFolder)
       expect(sourceFilesBefore).toContain(PROJECT_LOCK_FILE)
       expect(sourceSummary.id).toBe(readProjectManifest(sourceFolder).projectId)
@@ -769,7 +791,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         name: '源初之书',
         genre: '奇幻',
         status: 'active',
-        folderPath: join(workspaceDir, makeProjectFolderName('源初之书', imported.id)),
+        folderPath: expectedImportedFolder(workspaceDir, '源初之书', imported.id),
         wordCount: totalWords,
         chapterCount: 2,
         lastOpenedAt: null,
@@ -813,6 +835,27 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
           .update(readFileSync(join(imported.folderPath, PROJECT_MANIFEST_FILE)))
           .digest('hex')
       )
+      expect(
+        queryRow<{
+          createdAt: string
+          schemaVersion: number
+          pinned: number
+          sortOrder: number
+          lastError: string | null
+        }>(
+          library,
+          `SELECT created_at AS createdAt, schema_version AS schemaVersion,
+                  pinned, sort_order AS sortOrder, last_error AS lastError
+           FROM projects WHERE id = ?`,
+          imported.id
+        )
+      ).toEqual({
+        createdAt: imported.createdAt,
+        schemaVersion: 1,
+        pinned: 0,
+        sortOrder: 0,
+        lastError: null
+      })
 
       registry.open(imported.id)
       const active = registry.getActive()
@@ -846,11 +889,18 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(ch2View.revision!.content).toBe(CH2_CONTENT)
       expect(ch2View.summary).toBe(CH2_CONTENT)
 
-      // The source folder, manifest, lock, and file listing stay untouched.
+      // The source folder, manifest, DB, lock, and file listing stay untouched.
       expect(await listRelativeFiles(sourceFolder)).toEqual(sourceFilesBefore)
       expect(readFileSync(join(sourceFolder, PROJECT_MANIFEST_FILE), 'utf8')).toBe(
         sourceManifestRaw
       )
+      expect(hashFile(join(sourceFolder, PROJECT_MANIFEST_FILE))).toBe(
+        sourceManifestHashBefore
+      )
+      expect(hashFile(join(sourceFolder, PROJECT_DB_FILE))).toBe(
+        sourceDatabaseHashBefore
+      )
+      expect(hashFile(join(sourceFolder, PROJECT_LOCK_FILE))).toBe(sourceLockHashBefore)
       expect(readProjectManifest(sourceFolder).projectId).toBe(sourceSummary.id)
       expect(existsSync(join(sourceFolder, PROJECT_LOCK_FILE))).toBe(true)
 
@@ -859,7 +909,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(second.id).not.toBe(imported.id)
       expect(second.id).not.toBe(sourceSummary.id)
       expect(second.folderPath).toBe(
-        join(workspaceDir, makeProjectFolderName('源初之书', second.id))
+        expectedImportedFolder(workspaceDir, '源初之书', second.id)
       )
       expect(second.folderPath).not.toBe(imported.folderPath)
       expect(registry.list().map((project) => project.id).sort()).toEqual(
@@ -886,6 +936,13 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         { title: '归途', status: 'canon' }
       ])
       expect(await listRelativeFiles(sourceFolder)).toEqual(sourceFilesBefore)
+      expect(hashFile(join(sourceFolder, PROJECT_MANIFEST_FILE))).toBe(
+        sourceManifestHashBefore
+      )
+      expect(hashFile(join(sourceFolder, PROJECT_DB_FILE))).toBe(
+        sourceDatabaseHashBefore
+      )
+      expect(hashFile(join(sourceFolder, PROJECT_LOCK_FILE))).toBe(sourceLockHashBefore)
 
       // --- Error cases: typed rejection and no destination folder/library row ---
       const workspaceBeforeErrors = readdirSync(workspaceDir).sort()
@@ -965,15 +1022,36 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         expect(readdirSync(workspaceDir).sort()).toEqual(workspaceBeforeErrors)
       }
     } finally {
-      if (sourceLibrary !== null) {
+      try {
+        if (sourceRegistry !== null) {
+          try {
+            sourceRegistry.close()
+          } catch {
+            // Preserve cleanup.
+          }
+        }
+      } finally {
         try {
-          sourceLibrary.close()
-        } catch {
-          // Preserve cleanup.
+          if (sourceLibrary !== null) {
+            try {
+              sourceLibrary.close()
+            } catch {
+              // Preserve cleanup.
+            }
+          }
+        } finally {
+          try {
+            fixture.dispose()
+          } finally {
+            rmSync(sourceRoot, {
+              recursive: true,
+              force: true,
+              maxRetries: 5,
+              retryDelay: 50
+            })
+          }
         }
       }
-      fixture.dispose()
-      rmSync(sourceRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
 
@@ -1271,6 +1349,12 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(
         summariesJson.summaries.map((entry) => [entry.order, entry.chapterId, entry.content])
       ).toEqual([[1, ch1.id, CH1_SUMMARY]])
+      const planJson = JSON.parse(
+        await readFile(join(json.path, 'plan.json'), 'utf8')
+      ) as { planItems: { title: string }[] }
+      expect(planJson.planItems.map((item) => item.title)).toEqual(
+        expect.arrayContaining(['正文', '雨夜', '归途'])
+      )
       expect(await readFile(join(json.path, 'facts.jsonl'), 'utf8')).toBe('')
 
       // --- PDF remains rejected with the new typed copy ---
