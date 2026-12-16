@@ -4,7 +4,7 @@ import { IpcChannels } from './ipc'
 import { IpcResultSchema } from './schemas'
 
 const CHANNEL_PREFIX =
-  /^(app|projects|ai|style|blueprint|chapters|facts|consistency|impacts|candidates|reviews|exports|jobs|storyDoctor):/
+  /^(app|projects|backups|ai|style|blueprint|chapters|facts|consistency|impacts|candidates|reviews|exports|jobs|storyDoctor):/
 
 /** The full channel contract; extend this list only with new IPC tasks. */
 const EXPECTED_CHANNELS = [
@@ -19,6 +19,13 @@ const EXPECTED_CHANNELS = [
   'projects:importFolder',
   'projects:previewManuscript',
   'projects:importManuscript',
+  'projects:exportArchive',
+  'projects:importArchive',
+  'backups:list',
+  'backups:create',
+  'backups:restore',
+  'backups:delete',
+  'backups:setRetention',
   'ai:getSettings',
   'ai:saveSettings',
   'ai:clearKey',
@@ -90,9 +97,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 63-channel contract', () => {
-    expect(values).toHaveLength(63)
-    expect(EXPECTED_CHANNELS).toHaveLength(63)
+  it('exposes exactly the 70-channel contract', () => {
+    expect(values).toHaveLength(70)
+    expect(EXPECTED_CHANNELS).toHaveLength(70)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

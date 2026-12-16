@@ -145,6 +145,48 @@ const INVOCATIONS: Invocation[] = [
     payload: { path: '/tmp/manuscripts/draft.md', title: '雨夜手稿', genre: '悬疑' }
   },
   {
+    name: 'projects.exportArchive',
+    run: (api) => api.projects.exportArchive({ destinationDir: '/tmp/exports' }),
+    channel: 'projects:exportArchive',
+    payload: { destinationDir: '/tmp/exports' }
+  },
+  {
+    name: 'projects.importArchive',
+    run: (api) => api.projects.importArchive({ path: '/tmp/exports/star.zip' }),
+    channel: 'projects:importArchive',
+    payload: { path: '/tmp/exports/star.zip' }
+  },
+  {
+    name: 'backups.list',
+    run: (api) => api.backups.list(),
+    channel: 'backups:list',
+    payload: undefined
+  },
+  {
+    name: 'backups.create',
+    run: (api) => api.backups.create(),
+    channel: 'backups:create',
+    payload: undefined
+  },
+  {
+    name: 'backups.restore',
+    run: (api) => api.backups.restore({ backupId: 'backup-1' }),
+    channel: 'backups:restore',
+    payload: { backupId: 'backup-1' }
+  },
+  {
+    name: 'backups.delete',
+    run: (api) => api.backups.delete({ backupId: 'backup-1' }),
+    channel: 'backups:delete',
+    payload: { backupId: 'backup-1' }
+  },
+  {
+    name: 'backups.setRetention',
+    run: (api) => api.backups.setRetention({ retention: 3 }),
+    channel: 'backups:setRetention',
+    payload: { retention: 3 }
+  },
+  {
     name: 'ai.getSettings',
     run: (api) => api.ai.getSettings(),
     channel: 'ai:getSettings',

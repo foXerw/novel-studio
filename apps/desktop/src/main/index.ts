@@ -90,10 +90,15 @@ function initializeServices(): void {
         const result = await dialog.showOpenDialog(
           kind === 'folder'
             ? { properties: ['openDirectory'] }
-            : {
-                properties: ['openFile'],
-                filters: [{ name: '手稿', extensions: ['md', 'markdown', 'txt'] }]
-              }
+            : kind === 'archive'
+              ? {
+                  properties: ['openFile'],
+                  filters: [{ name: '项目压缩包', extensions: ['zip'] }]
+                }
+              : {
+                  properties: ['openFile'],
+                  filters: [{ name: '手稿', extensions: ['md', 'markdown', 'txt'] }]
+                }
         )
         return result.canceled || result.filePaths.length === 0
           ? null

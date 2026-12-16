@@ -17,6 +17,9 @@ import {
   type AiConnectionTestResult,
   type AiSettingsInput,
   type AiSettingsView,
+  type BackupListView,
+  type BackupReason,
+  type BackupView,
   type BlueprintDraft,
   type ChapterContextPreview,
   type ChapterFactsView,
@@ -36,6 +39,7 @@ import {
   type L1IssuePayload,
   type LongReviewIssuePayload,
   type PickPathInput,
+  type ProjectArchiveView,
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
@@ -116,6 +120,29 @@ function makeSummary(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
   }
 }
 
+function makeBackupView(overrides: Partial<BackupView> = {}): BackupView {
+  return {
+    id: 'backup-1',
+    projectId: 'p1',
+    path: 'C:/workspace/p1/backups/manual-2026-01-02.db',
+    fileName: 'manual-2026-01-02.db',
+    reason: 'manual',
+    schemaVersion: 8,
+    sizeBytes: 4096,
+    createdAt: '2026-01-02T12:00:00.000Z',
+    exists: true,
+    ...overrides
+  }
+}
+
+function makeBackupListView(overrides: Partial<BackupListView> = {}): BackupListView {
+  return {
+    backups: [makeBackupView()],
+    retention: 5,
+    ...overrides
+  }
+}
+
 class FakeProjectRegistry implements ProjectRegistryLike {
   readonly projects = new Map<string, ProjectSummary>()
   readonly dbs = new Map<string, SqliteDatabase>()
@@ -129,11 +156,25 @@ class FakeProjectRegistry implements ProjectRegistryLike {
     rename: 0,
     importFolder: 0,
     syncProjectSummary: 0,
-    discardNewProject: 0
+    discardNewProject: 0,
+    exportArchive: 0,
+    importArchive: 0,
+    backup: 0,
+    restoreBackup: 0,
+    deleteBackup: 0,
+    setBackupRetention: 0,
+    getBackupListView: 0
   }
   readonly importedFolders: string[] = []
   readonly syncedProjectIds: string[] = []
   readonly discardedProjectIds: string[] = []
+  readonly exportedArchives: Array<{ projectId: string; destinationDir: string }> = []
+  readonly importedArchives: string[] = []
+  readonly backupRequests: Array<{ projectId: string; reason: string }> = []
+  readonly restoredBackupIds: string[] = []
+  readonly deletedBackupIds: string[] = []
+  retention = 5
+  readonly backupViews = new Map<string, BackupListView>()
 
   list(): ProjectSummary[] {
     this.calls.list += 1
@@ -218,6 +259,68 @@ class FakeProjectRegistry implements ProjectRegistryLike {
     if (this.activeProject?.summary.id === projectId) {
       this.activeProject = null
     }
+  }
+
+  exportArchive(projectId: string, destinationDir: string): ProjectArchiveView {
+    this.calls.exportArchive += 1
+    this.exportedArchives.push({ projectId, destinationDir })
+    return { path: `C:/exports/${projectId}.zip`, sizeBytes: 2048 }
+  }
+
+  importArchive(archivePath: string): ProjectSummary {
+    this.calls.importArchive += 1
+    this.importedArchives.push(archivePath)
+    const id = `imported-archive-${this.calls.importArchive}`
+    const summary = makeSummary({
+      id,
+      name: `导入压缩包${this.calls.importArchive}`,
+      folderPath: `C:/workspace/${id}`
+    })
+    this.projects.set(id, summary)
+    return summary
+  }
+
+  getBackupListView(projectId: string): BackupListView {
+    this.calls.getBackupListView += 1
+    return this.backupViews.get(projectId) ?? { backups: [], retention: this.retention }
+  }
+
+  backup(projectId: string, reason: BackupReason): string {
+    this.calls.backup += 1
+    this.backupRequests.push({ projectId, reason })
+    return `C:/workspace/${projectId}/backups/${reason}.db`
+  }
+
+  restoreBackup(backupId: string): ProjectSummary {
+    this.calls.restoreBackup += 1
+    this.restoredBackupIds.push(backupId)
+    const active = this.activeProject
+    if (active === null) {
+      throw new AppError('NO_ACTIVE_PROJECT', '请先打开一个项目')
+    }
+    return active.summary
+  }
+
+  deleteBackup(backupId: string): void {
+    this.calls.deleteBackup += 1
+    this.deletedBackupIds.push(backupId)
+    for (const [projectId, view] of this.backupViews) {
+      if (view.backups.some((backup) => backup.id === backupId)) {
+        this.backupViews.set(projectId, {
+          ...view,
+          backups: view.backups.filter((backup) => backup.id !== backupId)
+        })
+      }
+    }
+  }
+
+  setBackupRetention(retention: number): number {
+    this.calls.setBackupRetention += 1
+    this.retention = retention
+    for (const [projectId, view] of this.backupViews) {
+      this.backupViews.set(projectId, { ...view, retention })
+    }
+    return retention
   }
 
   getActive(): ActiveProject | null {
@@ -1084,9 +1187,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 63 contracted channels', () => {
+  it('registers exactly the 70 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(63)
+    expect(channels).toHaveLength(70)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -4159,4 +4262,264 @@ describe('createIpcHandlers', () => {
     expect(JSON.stringify(result)).not.toContain('service exploded')
     expect(JSON.stringify(result)).not.toContain('sk-secret')
   })
+
+  it('returns archive paths from app:pickPath for the archive kind', async () => {
+    replaceFixture({
+      pickPath: async (input) =>
+        input.kind === 'archive'
+          ? 'C:/archives/星海.zip'
+          : input.kind === 'file'
+            ? 'C:/docs/a.md'
+            : null
+    })
+    expect(await fixture.handlers[IpcChannels.appPickPath]({ kind: 'archive' })).toEqual({
+      ok: true,
+      data: 'C:/archives/星海.zip'
+    })
+    expect(await fixture.handlers[IpcChannels.appPickPath]({ kind: 'file' })).toEqual({
+      ok: true,
+      data: 'C:/docs/a.md'
+    })
+  })
+
+  it('exports the active project archive through projects:exportArchive', async () => {
+    const result = await fixture.handlers[IpcChannels.projectsExportArchive]({
+      destinationDir: '  C:/exports  '
+    })
+    expect(result).toEqual({
+      ok: true,
+      data: { path: `C:/exports/${fixture.project.id}.zip`, sizeBytes: 2048 }
+    })
+    expect(fixture.registry.calls.exportArchive).toBe(1)
+    expect(fixture.registry.exportedArchives).toEqual([
+      { projectId: fixture.project.id, destinationDir: 'C:/exports' }
+    ])
+
+    fixture.registry.activeProject = null
+    expect(
+      await fixture.handlers[IpcChannels.projectsExportArchive]({
+        destinationDir: 'C:/exports'
+      })
+    ).toEqual(NO_ACTIVE_PROJECT)
+
+    for (const payload of [
+      undefined,
+      {},
+      { destinationDir: '' },
+      { destinationDir: '   ' },
+      { destinationDir: 'a'.repeat(4097) },
+      { destinationDir: 42 },
+      { destinationDir: 'C:/exports', extra: true }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.projectsExportArchive](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+  })
+
+  it('maps archive export errors through the IPC envelope', async () => {
+    vi.spyOn(fixture.registry, 'exportArchive').mockImplementation(() => {
+      throw new AppError('NOT_FOUND', '导出目录不存在')
+    })
+    expect(
+      await fixture.handlers[IpcChannels.projectsExportArchive]({ destinationDir: 'C:/nope' })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '导出目录不存在' } })
+
+    vi.spyOn(fixture.registry, 'exportArchive').mockImplementation(() => {
+      throw new Error('boom sk-secret')
+    })
+    const result = await fixture.handlers[IpcChannels.projectsExportArchive]({
+      destinationDir: 'C:/nope'
+    })
+    expect(result).toEqual(INTERNAL)
+    expect(JSON.stringify(result)).not.toContain('sk-secret')
+  })
+
+  it('imports a project archive through projects:importArchive without requiring an active project', async () => {
+    fixture.registry.activeProject = null
+    const result = await fixture.handlers[IpcChannels.projectsImportArchive]({
+      path: '  C:/archives/星海.zip  '
+    })
+    expect(result).toEqual({
+      ok: true,
+      data: makeSummary({
+        id: 'imported-archive-1',
+        name: '导入压缩包1',
+        folderPath: 'C:/workspace/imported-archive-1'
+      })
+    })
+    expect(fixture.registry.importedArchives).toEqual(['C:/archives/星海.zip'])
+
+    vi.spyOn(fixture.registry, 'importArchive').mockImplementation(() => {
+      throw new AppError('NOT_FOUND', '项目压缩包不存在')
+    })
+    expect(
+      await fixture.handlers[IpcChannels.projectsImportArchive]({ path: 'C:/archives/none.zip' })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '项目压缩包不存在' } })
+
+    for (const payload of [
+      undefined,
+      {},
+      { path: '' },
+      { path: '   ' },
+      { path: 'a'.repeat(4097) },
+      { path: 'C:/a.zip', extra: true }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.projectsImportArchive](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+  })
+
+  it('lists backups, creates manual backups, and updates retention for the active project', async () => {
+    const backup = makeBackupView({ projectId: fixture.project.id })
+    fixture.registry.backupViews.set(
+      fixture.project.id,
+      makeBackupListView({ backups: [backup], retention: 5 })
+    )
+
+    expect(await fixture.handlers[IpcChannels.backupsList](undefined)).toEqual({
+      ok: true,
+      data: { backups: [backup], retention: 5 }
+    })
+    expect(fixture.registry.calls.getBackupListView).toBe(1)
+
+    expect(await fixture.handlers[IpcChannels.backupsCreate](undefined)).toEqual({
+      ok: true,
+      data: { backups: [backup], retention: 5 }
+    })
+    expect(fixture.registry.backupRequests).toEqual([
+      { projectId: fixture.project.id, reason: 'manual' }
+    ])
+
+    expect(await fixture.handlers[IpcChannels.backupsSetRetention]({ retention: 3 })).toEqual({
+      ok: true,
+      data: { backups: [backup], retention: 3 }
+    })
+    expect(fixture.registry.calls.setBackupRetention).toBe(1)
+    expect(fixture.registry.retention).toBe(3)
+
+    for (const payload of [
+      undefined,
+      {},
+      { retention: 0 },
+      { retention: 51 },
+      { retention: 2.5 },
+      { retention: '3' },
+      { retention: 3, extra: true }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.backupsSetRetention](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+  })
+
+  it('restores a backup of the active project and refreshes the cached project runtime', async () => {
+    const backup = makeBackupView({ projectId: fixture.project.id })
+    fixture.registry.backupViews.set(
+      fixture.project.id,
+      makeBackupListView({ backups: [backup] })
+    )
+
+    // Build and cache the runtime against the original database.
+    expect(await fixture.handlers[IpcChannels.blueprintGet](undefined)).toEqual({
+      ok: true,
+      data: null
+    })
+
+    // Seed a blueprint in the second database, then make restore swap the active db to it.
+    const replacementDb = fixture.projectDbs[1]
+    if (replacementDb === undefined) throw new Error('expected second project db')
+    new BlueprintRepository(replacementDb).saveDraft(CHAPTER_BLUEPRINT)
+    vi.spyOn(fixture.registry, 'restoreBackup').mockImplementation((backupId) => {
+      fixture.registry.restoredBackupIds.push(backupId)
+      fixture.registry.activeProject = { summary: fixture.project, db: replacementDb }
+      return fixture.project
+    })
+
+    expect(await fixture.handlers[IpcChannels.backupsRestore]({ backupId: backup.id })).toEqual({
+      ok: true,
+      data: fixture.project
+    })
+    expect(fixture.registry.restoredBackupIds).toEqual([backup.id])
+
+    const blueprint = await fixture.handlers[IpcChannels.blueprintGet](undefined)
+    expect(blueprint.ok).toBe(true)
+    if (!blueprint.ok) throw new Error('expected blueprint view')
+    expect(blueprint.data).not.toBeNull()
+  })
+
+  it('scopes backup restore and delete to the active project', async () => {
+    const own = makeBackupView({
+      id: 'backup-1',
+      projectId: fixture.project.id,
+      path: 'C:/workspace/p1/backups/manual-1.db',
+      fileName: 'manual-1.db'
+    })
+    fixture.registry.backupViews.set(
+      fixture.project.id,
+      makeBackupListView({ backups: [own] })
+    )
+
+    expect(
+      await fixture.handlers[IpcChannels.backupsRestore]({ backupId: 'foreign-backup' })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '备份不存在' } })
+    expect(fixture.registry.restoredBackupIds).toEqual([])
+
+    expect(
+      await fixture.handlers[IpcChannels.backupsDelete]({ backupId: 'foreign-backup' })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '备份不存在' } })
+    expect(fixture.registry.deletedBackupIds).toEqual([])
+
+    expect(await fixture.handlers[IpcChannels.backupsDelete]({ backupId: own.id })).toEqual({
+      ok: true,
+      data: { backups: [], retention: 5 }
+    })
+    expect(fixture.registry.deletedBackupIds).toEqual([own.id])
+
+    for (const payload of [
+      undefined,
+      {},
+      { backupId: '' },
+      { backupId: 42 },
+      { backupId: 'backup-1', extra: true }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.backupsRestore](payload)).toEqual(INVALID_INPUT)
+      expect(await fixture.handlers[IpcChannels.backupsDelete](payload)).toEqual(INVALID_INPUT)
+    }
+  })
+
+  it('requires an active project for backup list, create, restore, delete, and retention', async () => {
+    fixture.registry.activeProject = null
+    expect(await fixture.handlers[IpcChannels.backupsList](undefined)).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.backupsCreate](undefined)).toEqual(NO_ACTIVE_PROJECT)
+    expect(
+      await fixture.handlers[IpcChannels.backupsRestore]({ backupId: 'backup-1' })
+    ).toEqual(NO_ACTIVE_PROJECT)
+    expect(await fixture.handlers[IpcChannels.backupsDelete]({ backupId: 'backup-1' })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.backupsSetRetention]({ retention: 3 })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+  })
+
+  it('maps backup operation errors through the IPC envelope', async () => {
+    vi.spyOn(fixture.registry, 'backup').mockImplementation(() => {
+      throw new AppError('INTERNAL', '备份项目数据库失败：磁盘已满')
+    })
+    expect(await fixture.handlers[IpcChannels.backupsCreate](undefined)).toEqual({
+      ok: false,
+      error: { code: 'INTERNAL', message: '备份项目数据库失败：磁盘已满' }
+    })
+
+    vi.spyOn(fixture.registry, 'setBackupRetention').mockImplementation(() => {
+      throw new AppError('INVALID_INPUT', '备份保留数量必须是 1 到 50 之间的整数')
+    })
+    expect(await fixture.handlers[IpcChannels.backupsSetRetention]({ retention: 3 })).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '备份保留数量必须是 1 到 50 之间的整数' }
+    })
+  })
+
 })

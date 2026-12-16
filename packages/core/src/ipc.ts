@@ -12,6 +12,7 @@ import type {
   AiSettingsInput,
   AiSettingsView,
   AppInfo,
+  BackupListView,
   BlueprintDirection,
   BlueprintIntake,
   BlueprintView,
@@ -23,17 +24,21 @@ import type {
   ChapterRevisionView,
   ChapterView,
   ConsistencyOverview,
+  ExportArchiveInput,
   ExportResultView,
   FactCorrectionRequest,
   ImpactPreview,
+  ImportArchiveInput,
   ImportFolderInput,
   ImportManuscriptInput,
   JobRecord,
   ManuscriptPreviewView,
   PickPathInput,
+  ProjectArchiveView,
   ProjectCreateInput,
   ProjectSummary,
   ReviewInboxView,
+  SetBackupRetentionInput,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView,
   StyleProfileInput,
@@ -61,6 +66,13 @@ export const IpcChannels = {
   projectsImportFolder: 'projects:importFolder',
   projectsPreviewManuscript: 'projects:previewManuscript',
   projectsImportManuscript: 'projects:importManuscript',
+  projectsExportArchive: 'projects:exportArchive',
+  projectsImportArchive: 'projects:importArchive',
+  backupsList: 'backups:list',
+  backupsCreate: 'backups:create',
+  backupsRestore: 'backups:restore',
+  backupsDelete: 'backups:delete',
+  backupsSetRetention: 'backups:setRetention',
   aiGetSettings: 'ai:getSettings',
   aiSaveSettings: 'ai:saveSettings',
   aiClearKey: 'ai:clearKey',
@@ -127,6 +139,13 @@ export type IpcContract = {
   [IpcChannels.projectsImportFolder]: IpcMethod<ImportFolderInput, ProjectSummary>
   [IpcChannels.projectsPreviewManuscript]: IpcMethod<{ path: string }, ManuscriptPreviewView>
   [IpcChannels.projectsImportManuscript]: IpcMethod<ImportManuscriptInput, ProjectSummary>
+  [IpcChannels.projectsExportArchive]: IpcMethod<ExportArchiveInput, ProjectArchiveView>
+  [IpcChannels.projectsImportArchive]: IpcMethod<ImportArchiveInput, ProjectSummary>
+  [IpcChannels.backupsList]: IpcMethod<void, BackupListView>
+  [IpcChannels.backupsCreate]: IpcMethod<void, BackupListView>
+  [IpcChannels.backupsRestore]: IpcMethod<{ backupId: string }, ProjectSummary>
+  [IpcChannels.backupsDelete]: IpcMethod<{ backupId: string }, BackupListView>
+  [IpcChannels.backupsSetRetention]: IpcMethod<SetBackupRetentionInput, BackupListView>
   [IpcChannels.aiGetSettings]: IpcMethod<void, AiSettingsView>
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>

@@ -3,6 +3,8 @@ import type {
   AiSettingsInput,
   AiSettingsView,
   AnchorRow,
+  BackupListView,
+  BackupView,
   BibleEntryRow,
   BlueprintView,
   CandidateView,
@@ -28,6 +30,7 @@ import type {
   JobRecord,
   ManuscriptPreviewView,
   PlanItemRow,
+  ProjectArchiveView,
   ProjectReviewIssueView,
   ProjectReviewRunView,
   ProjectSummary,
@@ -68,6 +71,42 @@ export function makeManuscriptPreviewView(
     chapters: [{ title: '第一章', wordCount: 1200 }],
     totalWords: 1200,
     sourceKind: 'file',
+    ...overrides
+  }
+}
+
+/** Backup row returned by the mocked backup list/create/delete calls. */
+export function makeBackupView(overrides: Partial<BackupView> = {}): BackupView {
+  return {
+    id: 'backup-1',
+    projectId: 'p1',
+    path: 'C:/workspace/p1/backups/manual-2026-01-02.db',
+    fileName: 'manual-2026-01-02.db',
+    reason: 'manual',
+    schemaVersion: 8,
+    sizeBytes: 4096,
+    createdAt: '2026-01-02T12:00:00.000Z',
+    exists: true,
+    ...overrides
+  }
+}
+
+/** Backup list plus retention returned by the mocked backup endpoints. */
+export function makeBackupListView(overrides: Partial<BackupListView> = {}): BackupListView {
+  return {
+    backups: [makeBackupView()],
+    retention: 5,
+    ...overrides
+  }
+}
+
+/** Result returned by the mocked project archive export. */
+export function makeProjectArchiveView(
+  overrides: Partial<ProjectArchiveView> = {}
+): ProjectArchiveView {
+  return {
+    path: 'C:/workspace/星海.zip',
+    sizeBytes: 8192,
     ...overrides
   }
 }
@@ -781,6 +820,16 @@ export interface MockProjectsOverrides {
   importFolder?: UiApi['projects']['importFolder']
   previewManuscript?: UiApi['projects']['previewManuscript']
   importManuscript?: UiApi['projects']['importManuscript']
+  exportArchive?: UiApi['projects']['exportArchive']
+  importArchive?: UiApi['projects']['importArchive']
+}
+
+export interface MockBackupsOverrides {
+  list?: UiApi['backups']['list']
+  create?: UiApi['backups']['create']
+  restore?: UiApi['backups']['restore']
+  delete?: UiApi['backups']['delete']
+  setRetention?: UiApi['backups']['setRetention']
 }
 
 export interface MockAiOverrides {
@@ -879,8 +928,11 @@ export interface MockApiOverrides {
   importFolder?: UiApi['projects']['importFolder']
   previewManuscript?: UiApi['projects']['previewManuscript']
   importManuscript?: UiApi['projects']['importManuscript']
+  exportArchive?: UiApi['projects']['exportArchive']
+  importArchive?: UiApi['projects']['importArchive']
   app?: MockAppOverrides
   projects?: MockProjectsOverrides
+  backups?: MockBackupsOverrides
   ai?: MockAiOverrides
   style?: MockStyleOverrides
   blueprint?: MockBlueprintOverrides
@@ -904,6 +956,7 @@ export interface MockApiOverrides {
 export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const appOverrides = overrides.app ?? {}
   const projectOverrides = overrides.projects ?? {}
+  const backups = overrides.backups ?? {}
   const ai = overrides.ai ?? {}
   const style = overrides.style ?? {}
   const blueprint = overrides.blueprint ?? {}
@@ -948,7 +1001,23 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       overrides.previewManuscript ??
       (async () => makeManuscriptPreviewView()),
     importManuscript:
-      projectOverrides.importManuscript ?? overrides.importManuscript ?? (async () => makeProject())
+      projectOverrides.importManuscript ?? overrides.importManuscript ?? (async () => makeProject()),
+    exportArchive:
+      projectOverrides.exportArchive ??
+      overrides.exportArchive ??
+      (async () => makeProjectArchiveView()),
+    importArchive:
+      projectOverrides.importArchive ?? overrides.importArchive ?? (async () => makeProject())
+  }
+
+  const backupsApi: UiApi['backups'] = {
+    list: backups.list ?? (async () => makeBackupListView()),
+    create: backups.create ?? (async () => makeBackupListView()),
+    restore: backups.restore ?? (async () => makeProject()),
+    delete: backups.delete ?? (async () => makeBackupListView({ backups: [] })),
+    setRetention:
+      backups.setRetention ??
+      (async (input) => makeBackupListView({ retention: input.retention }))
   }
 
   const aiApi: UiApi['ai'] = {
@@ -1162,6 +1231,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   return {
     app,
     projects,
+    backups: backupsApi,
     ai: aiApi,
     style: styleApi,
     blueprint: blueprintApi,

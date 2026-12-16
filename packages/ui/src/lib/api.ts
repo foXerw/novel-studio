@@ -39,6 +39,21 @@ export interface UiApi {
     importManuscript(
       input: IpcInput<'projects:importManuscript'>
     ): Promise<IpcOutput<'projects:importManuscript'>>
+    exportArchive(
+      input: IpcInput<'projects:exportArchive'>
+    ): Promise<IpcOutput<'projects:exportArchive'>>
+    importArchive(
+      input: IpcInput<'projects:importArchive'>
+    ): Promise<IpcOutput<'projects:importArchive'>>
+  }
+  backups: {
+    list(): Promise<IpcOutput<'backups:list'>>
+    create(): Promise<IpcOutput<'backups:create'>>
+    restore(input: IpcInput<'backups:restore'>): Promise<IpcOutput<'backups:restore'>>
+    delete(input: IpcInput<'backups:delete'>): Promise<IpcOutput<'backups:delete'>>
+    setRetention(
+      input: IpcInput<'backups:setRetention'>
+    ): Promise<IpcOutput<'backups:setRetention'>>
   }
   ai: {
     getSettings(): Promise<IpcOutput<'ai:getSettings'>>
@@ -174,7 +189,16 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       rename: (input) => call('projects:rename', input),
       importFolder: (input) => call('projects:importFolder', input),
       previewManuscript: (input) => call('projects:previewManuscript', input),
-      importManuscript: (input) => call('projects:importManuscript', input)
+      importManuscript: (input) => call('projects:importManuscript', input),
+      exportArchive: (input) => call('projects:exportArchive', input),
+      importArchive: (input) => call('projects:importArchive', input)
+    },
+    backups: {
+      list: () => call('backups:list', undefined),
+      create: () => call('backups:create', undefined),
+      restore: (input) => call('backups:restore', input),
+      delete: (input) => call('backups:delete', input),
+      setRetention: (input) => call('backups:setRetention', input)
     },
     ai: {
       getSettings: () => call('ai:getSettings', undefined),

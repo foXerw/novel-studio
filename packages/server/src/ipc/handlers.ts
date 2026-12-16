@@ -2,6 +2,7 @@ import {
   AiSettingsInputSchema,
   AiSettingsViewSchema,
   AnchorHardnessSchema,
+  BackupListViewSchema,
   AppError,
   BlueprintDirectionSchema,
   BlueprintIntakeSchema,
@@ -16,18 +17,22 @@ import {
   ConsistencyExceptionScopeSchema,
   ConsistencyOverviewSchema,
   EXPORT_FORMATS,
+  ExportArchiveInputSchema,
   ExportResultViewSchema,
   FactCorrectionRequestSchema,
   ImpactPreviewSchema,
+  ImportArchiveInputSchema,
   ImportFolderInputSchema,
   ImportManuscriptInputSchema,
   IpcChannels,
   JobRecordSchema,
   ManuscriptPreviewViewSchema,
   PickPathInputSchema,
+  ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
   ProjectSummarySchema,
   ReviewInboxViewSchema,
+  SetBackupRetentionInputSchema,
   StoryDoctorRunDetailViewSchema,
   StoryDoctorRunSummaryViewSchema,
   StyleProfileInputSchema,
@@ -36,6 +41,8 @@ import {
   type AiSettingsInput,
   type AiSettingsView,
   type AppInfo,
+  type BackupListView,
+  type BackupReason,
   type BlueprintView,
   type ChapterAnalysisView,
   type ChapterContextPreview,
@@ -51,6 +58,7 @@ import {
   type IpcResult,
   type JobRecord,
   type PickPathInput,
+  type ProjectArchiveView,
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
@@ -104,6 +112,13 @@ export interface ProjectRegistryLike {
   syncProjectSummary(projectId: string): ProjectSummary
   discardNewProject(projectId: string): void
   getActive(): { summary: ProjectSummary; db: SqliteDatabase } | null
+  exportArchive(projectId: string, destinationDir: string): ProjectArchiveView
+  importArchive(archivePath: string): ProjectSummary
+  getBackupListView(projectId: string): BackupListView
+  backup(projectId: string, reason: BackupReason): string
+  restoreBackup(backupId: string): ProjectSummary
+  deleteBackup(backupId: string): void
+  setBackupRetention(retention: number): number
 }
 
 export interface AiSettingsLike {
@@ -258,6 +273,7 @@ const ChapterRollbackInput = z
 const PreviewManuscriptInput = z
   .object({ path: z.string().trim().min(1).max(4096) })
   .strict()
+const BackupIdInput = z.object({ backupId: z.string().min(1) }).strict()
 
 // ---------------------------------------------------------------------------
 // Output schemas (the response side of the main boundary)
@@ -300,6 +316,8 @@ const StoryDoctorRunListOutput: z.ZodType<StoryDoctorRunSummaryView[]> = z.array
 const StoryDoctorRunDetailOutput: z.ZodType<StoryDoctorRunDetailView> =
   StoryDoctorRunDetailViewSchema
 const NullablePickPathOutput: z.ZodType<string | null> = z.string().nullable()
+const BackupListViewOutput: z.ZodType<BackupListView> = BackupListViewSchema
+const ProjectArchiveViewOutput: z.ZodType<ProjectArchiveView> = ProjectArchiveViewSchema
 const VoidOutput = z.void()
 
 // ---------------------------------------------------------------------------
@@ -588,6 +606,15 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     }
   }
 
+  function requireActiveProject(): { summary: ProjectSummary; db: SqliteDatabase } {
+    const active = deps.registry.getActive()
+    if (active === null) {
+      discardRuntime()
+      throw new AppError('NO_ACTIVE_PROJECT', NO_ACTIVE_PROJECT_MESSAGE)
+    }
+    return active
+  }
+
   return {
     [IpcChannels.appGetInfo]: handle(VoidInput, AppInfoSchema, () => deps.appInfo),
 
@@ -652,6 +679,68 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       ImportManuscriptInputSchema,
       ProjectSummarySchema,
       (input) => manuscriptImport.importManuscript(input)
+    ),
+
+    [IpcChannels.projectsExportArchive]: handle(
+      ExportArchiveInputSchema,
+      ProjectArchiveViewOutput,
+      (input) => {
+        const active = requireActiveProject()
+        return deps.registry.exportArchive(active.summary.id, input.destinationDir)
+      }
+    ),
+
+    [IpcChannels.projectsImportArchive]: handle(
+      ImportArchiveInputSchema,
+      ProjectSummarySchema,
+      (input) => deps.registry.importArchive(input.path)
+    ),
+
+    [IpcChannels.backupsList]: handle(VoidInput, BackupListViewOutput, () => {
+      const active = requireActiveProject()
+      return deps.registry.getBackupListView(active.summary.id)
+    }),
+
+    [IpcChannels.backupsCreate]: handle(VoidInput, BackupListViewOutput, () => {
+      const active = requireActiveProject()
+      deps.registry.backup(active.summary.id, 'manual')
+      return deps.registry.getBackupListView(active.summary.id)
+    }),
+
+    [IpcChannels.backupsRestore]: handle(
+      BackupIdInput,
+      ProjectSummarySchema,
+      (input) => {
+        const active = requireActiveProject()
+        assertNoActiveJob()
+        const backups = deps.registry.getBackupListView(active.summary.id).backups
+        if (!backups.some((backup) => backup.id === input.backupId)) {
+          throw new AppError('NOT_FOUND', '备份不存在')
+        }
+        const summary = deps.registry.restoreBackup(input.backupId)
+        discardRuntime()
+        return summary
+      }
+    ),
+
+    [IpcChannels.backupsDelete]: handle(BackupIdInput, BackupListViewOutput, (input) => {
+      const active = requireActiveProject()
+      const backups = deps.registry.getBackupListView(active.summary.id).backups
+      if (!backups.some((backup) => backup.id === input.backupId)) {
+        throw new AppError('NOT_FOUND', '备份不存在')
+      }
+      deps.registry.deleteBackup(input.backupId)
+      return deps.registry.getBackupListView(active.summary.id)
+    }),
+
+    [IpcChannels.backupsSetRetention]: handle(
+      SetBackupRetentionInputSchema,
+      BackupListViewOutput,
+      (input) => {
+        const active = requireActiveProject()
+        deps.registry.setBackupRetention(input.retention)
+        return deps.registry.getBackupListView(active.summary.id)
+      }
     ),
 
     [IpcChannels.aiGetSettings]: handle(VoidInput, AiSettingsViewSchema, () =>
