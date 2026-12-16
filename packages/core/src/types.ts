@@ -958,3 +958,40 @@ export interface StoryDoctorRunDetailView extends StoryDoctorRunSummaryView {
   proposals: StoryDoctorProposalView[]
   impacts: ImpactPreviewItem[]
 }
+
+// ---------------------------------------------------------------------------
+// Import and path picker (M8)
+// ---------------------------------------------------------------------------
+
+/** One parsed chapter row shown in the manuscript import preview. */
+export interface ManuscriptChapterPreview {
+  title: string
+  wordCount: number
+}
+
+/** Preview of a manuscript file or folder before the user confirms import. */
+export interface ManuscriptPreviewView {
+  suggestedTitle: string
+  chapters: ManuscriptChapterPreview[]
+  totalWords: number
+  sourceKind: 'file' | 'folder'
+}
+
+/** Input for importing a manuscript file; `title`/`genre` are trimmed by the service. */
+export interface ImportManuscriptInput {
+  path: string
+  title?: string
+  genre?: string | null
+}
+
+/** Input for importing an existing project folder. */
+export interface ImportFolderInput {
+  sourcePath: string
+}
+
+export type PickPathKind = 'folder' | 'file'
+
+/** Input for the native folder/file picker dialog. */
+export interface PickPathInput {
+  kind: PickPathKind
+}

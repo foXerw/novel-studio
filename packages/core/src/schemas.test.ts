@@ -26,12 +26,18 @@ import type {
   ImpactItemView,
   ImpactPreview,
   ImpactPreviewItem,
+  ImportFolderInput,
+  ImportManuscriptInput,
   L0Issue,
   L1IssuePayload,
   L1Review,
   L2Review,
   L3Review,
   LongReviewIssuePayload,
+  ManuscriptChapterPreview,
+  ManuscriptPreviewView,
+  PickPathInput,
+  PickPathKind,
   ProjectCreateInput,
   ProjectReviewIssueView,
   ProjectReviewRunView,
@@ -75,12 +81,17 @@ import {
   ImpactEvidenceViewSchema,
   ImpactItemViewSchema,
   ImpactPreviewSchema,
+  ImportFolderInputSchema,
+  ImportManuscriptInputSchema,
   L0IssueSchema,
   L1IssuePayloadSchema,
   L1ReviewSchema,
   L2ReviewSchema,
   L3ReviewSchema,
   LongReviewIssuePayloadSchema,
+  ManuscriptChapterPreviewSchema,
+  ManuscriptPreviewViewSchema,
+  PickPathInputSchema,
   ProjectCreateInputSchema,
   ProjectReviewIssueViewSchema,
   ProjectReviewRunViewSchema,
@@ -2321,5 +2332,225 @@ describe('StoryDoctorRunDetailViewSchema', () => {
     const missingImpacts: Partial<StoryDoctorRunDetailView> = { ...validStoryDoctorRunDetail }
     delete missingImpacts.impacts
     expect(StoryDoctorRunDetailViewSchema.safeParse(missingImpacts).success).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Import and path-picker contracts (M8)
+// ---------------------------------------------------------------------------
+
+const validChapterPreview: ManuscriptChapterPreview = {
+  title: '第一章 雨夜',
+  wordCount: 1200
+}
+
+const validManuscriptPreview: ManuscriptPreviewView = {
+  suggestedTitle: '雨夜手稿',
+  chapters: [validChapterPreview],
+  totalWords: 1200,
+  sourceKind: 'file'
+}
+
+const validImportManuscript: ImportManuscriptInput = {
+  path: '/tmp/manuscripts/draft.md',
+  title: '雨夜手稿',
+  genre: '悬疑'
+}
+
+const validImportFolder: ImportFolderInput = {
+  sourcePath: '/tmp/projects/rain'
+}
+
+const pickPathKinds: PickPathKind[] = ['folder', 'file']
+const validPickPath: PickPathInput = { kind: pickPathKinds[0]! }
+
+describe('ManuscriptChapterPreviewSchema', () => {
+  it('accepts a valid chapter preview', () => {
+    expect(ManuscriptChapterPreviewSchema.parse(validChapterPreview)).toEqual(validChapterPreview)
+  })
+
+  it('rejects missing, blank, mistyped, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { title: '第一章' },
+      { wordCount: 1200 },
+      { title: '', wordCount: 1200 },
+      { title: '第一章', wordCount: -1 },
+      { title: '第一章', wordCount: 1.5 },
+      { title: 123, wordCount: 1200 },
+      { ...validChapterPreview, extra: true },
+      null,
+      'chapter',
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ManuscriptChapterPreviewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('ManuscriptPreviewViewSchema', () => {
+  it('accepts file and folder previews, including an empty chapter list', () => {
+    expect(ManuscriptPreviewViewSchema.parse(validManuscriptPreview)).toEqual(
+      validManuscriptPreview
+    )
+    const folderPreview: ManuscriptPreviewView = {
+      ...validManuscriptPreview,
+      sourceKind: 'folder'
+    }
+    expect(ManuscriptPreviewViewSchema.parse(folderPreview)).toEqual(folderPreview)
+    const emptyPreview: ManuscriptPreviewView = {
+      suggestedTitle: '空手稿',
+      chapters: [],
+      totalWords: 0,
+      sourceKind: 'file'
+    }
+    expect(ManuscriptPreviewViewSchema.parse(emptyPreview)).toEqual(emptyPreview)
+  })
+
+  it('rejects an invalid sourceKind, bad counts, missing fields, and unknown keys', () => {
+    const invalidPreviews: unknown[] = [
+      { ...validManuscriptPreview, sourceKind: 'directory' },
+      { ...validManuscriptPreview, totalWords: -1 },
+      { ...validManuscriptPreview, totalWords: 1.5 },
+      { ...validManuscriptPreview, suggestedTitle: '' },
+      { ...validManuscriptPreview, extra: true },
+      { ...validManuscriptPreview, chapters: [{ ...validChapterPreview, extra: true }] },
+      { ...validManuscriptPreview, chapters: [{ title: '', wordCount: 1 }] },
+      { suggestedTitle: '雨夜手稿', chapters: [], sourceKind: 'file' },
+      { ...validManuscriptPreview, chapters: undefined },
+      { ...validManuscriptPreview, sourceKind: undefined },
+      null,
+      42,
+      []
+    ]
+    for (const shape of invalidPreviews) {
+      expect(ManuscriptPreviewViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('ImportManuscriptInputSchema', () => {
+  it('accepts full, minimal, undefined, and null-genre inputs', () => {
+    expect(ImportManuscriptInputSchema.parse(validImportManuscript)).toEqual(
+      validImportManuscript
+    )
+    expect(ImportManuscriptInputSchema.parse({ path: validImportManuscript.path })).toEqual({
+      path: validImportManuscript.path
+    })
+    expect(
+      ImportManuscriptInputSchema.parse({ path: validImportManuscript.path, genre: null })
+    ).toEqual({ path: validImportManuscript.path, genre: null })
+    expect(
+      ImportManuscriptInputSchema.safeParse({
+        path: validImportManuscript.path,
+        title: '',
+        genre: undefined
+      }).success
+    ).toBe(true)
+    expect(
+      ImportManuscriptInputSchema.safeParse({
+        path: validImportManuscript.path,
+        title: undefined
+      }).success
+    ).toBe(true)
+  })
+
+  it('trims the path but leaves title and genre untrimmed for the service', () => {
+    const parsed = ImportManuscriptInputSchema.parse({
+      path: '  /tmp/manuscripts/draft.md  ',
+      title: '  雨夜手稿  ',
+      genre: '  悬疑  '
+    })
+    expect(parsed).toEqual({
+      path: '/tmp/manuscripts/draft.md',
+      title: '  雨夜手稿  ',
+      genre: '  悬疑  '
+    })
+  })
+
+  it('accepts fields at their bounds and rejects values beyond them', () => {
+    const maxPath = '/a'.repeat(2048)
+    expect(
+      ImportManuscriptInputSchema.safeParse({
+        path: maxPath,
+        title: '题'.repeat(100),
+        genre: '类'.repeat(50)
+      }).success
+    ).toBe(true)
+
+    const invalidShapes: unknown[] = [
+      {},
+      { title: '雨夜手稿' },
+      { path: '' },
+      { path: '   ' },
+      { path: 123 },
+      { path: 'a'.repeat(4097) },
+      { path: validImportManuscript.path, title: '题'.repeat(101) },
+      { path: validImportManuscript.path, title: null },
+      { path: validImportManuscript.path, genre: '类'.repeat(51) },
+      { ...validImportManuscript, extra: true },
+      null,
+      'path',
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ImportManuscriptInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('ImportFolderInputSchema', () => {
+  it('accepts and trims a folder path within bounds', () => {
+    expect(ImportFolderInputSchema.parse(validImportFolder)).toEqual(validImportFolder)
+    expect(
+      ImportFolderInputSchema.parse({ sourcePath: '  /tmp/projects/rain  ' })
+    ).toEqual({ sourcePath: '/tmp/projects/rain' })
+    expect(
+      ImportFolderInputSchema.safeParse({ sourcePath: 'a'.repeat(4096) }).success
+    ).toBe(true)
+  })
+
+  it('rejects missing, blank, mistyped, too-long, and unknown field shapes', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { sourcePath: '' },
+      { sourcePath: '   ' },
+      { sourcePath: 'a'.repeat(4097) },
+      { sourcePath: 123 },
+      { ...validImportFolder, extra: true },
+      null,
+      'folder',
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ImportFolderInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('PickPathInputSchema', () => {
+  it('accepts folder and file kinds', () => {
+    expect(PickPathInputSchema.parse(validPickPath)).toEqual(validPickPath)
+    for (const kind of pickPathKinds) {
+      expect(PickPathInputSchema.parse({ kind })).toEqual({ kind })
+    }
+  })
+
+  it('rejects invalid kinds, missing fields, non-objects, and unknown keys', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { kind: 'directory' },
+      { kind: 'both' },
+      { kind: 1 },
+      { kind: null },
+      { ...validPickPath, extra: true },
+      null,
+      'folder',
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(PickPathInputSchema.safeParse(shape).success).toBe(false)
+    }
   })
 })

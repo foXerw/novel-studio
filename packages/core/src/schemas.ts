@@ -108,6 +108,8 @@ import type {
   ImpactPreview,
   ImpactPreviewEvidence,
   ImpactPreviewItem,
+  ImportFolderInput,
+  ImportManuscriptInput,
   JobRecord,
   L0Issue,
   L1IssuePayload,
@@ -115,6 +117,9 @@ import type {
   L2Review,
   L3Review,
   LongReviewIssuePayload,
+  ManuscriptChapterPreview,
+  ManuscriptPreviewView,
+  PickPathInput,
   PlanItemRow,
   ProjectCreateInput,
   ProjectManifest,
@@ -1414,3 +1419,44 @@ export function IpcResultSchema<T>(dataSchema: z.ZodType<T>) {
       .strict()
   ])
 }
+
+// ---------------------------------------------------------------------------
+// Import and path picker (M8)
+// ---------------------------------------------------------------------------
+
+export const ManuscriptChapterPreviewSchema: z.ZodType<ManuscriptChapterPreview> = z
+  .object({
+    title: z.string().min(1),
+    wordCount: z.number().int().nonnegative()
+  })
+  .strict()
+
+export const ManuscriptPreviewViewSchema: z.ZodType<ManuscriptPreviewView> = z
+  .object({
+    suggestedTitle: z.string().min(1),
+    chapters: z.array(ManuscriptChapterPreviewSchema),
+    totalWords: z.number().int().nonnegative(),
+    sourceKind: z.enum(['file', 'folder'])
+  })
+  .strict()
+
+/** `title`/`genre` stay untrimmed here so the service can trim and validate them. */
+export const ImportManuscriptInputSchema: z.ZodType<ImportManuscriptInput> = z
+  .object({
+    path: z.string().trim().min(1).max(4096),
+    title: z.string().max(100).optional(),
+    genre: z.string().max(50).nullable().optional()
+  })
+  .strict()
+
+export const ImportFolderInputSchema: z.ZodType<ImportFolderInput> = z
+  .object({
+    sourcePath: z.string().trim().min(1).max(4096)
+  })
+  .strict()
+
+export const PickPathInputSchema: z.ZodType<PickPathInput> = z
+  .object({
+    kind: z.enum(['folder', 'file'])
+  })
+  .strict()
