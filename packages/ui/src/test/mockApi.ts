@@ -26,6 +26,7 @@ import type {
   ImpactPreview,
   ImpactPreviewItem,
   JobRecord,
+  ManuscriptPreviewView,
   PlanItemRow,
   ProjectReviewIssueView,
   ProjectReviewRunView,
@@ -54,6 +55,19 @@ export function makeProject(overrides: Partial<ProjectSummary> = {}): ProjectSum
     lastOpenedAt: null,
     createdAt: '2026-01-01T00:00:00.000Z',
     pinned: false,
+    ...overrides
+  }
+}
+
+/** Preview returned by the mocked manuscript preview call. */
+export function makeManuscriptPreviewView(
+  overrides: Partial<ManuscriptPreviewView> = {}
+): ManuscriptPreviewView {
+  return {
+    suggestedTitle: '导入手稿',
+    chapters: [{ title: '第一章', wordCount: 1200 }],
+    totalWords: 1200,
+    sourceKind: 'file',
     ...overrides
   }
 }
@@ -753,6 +767,22 @@ export function makeStoryDoctorRunDetailView(
   }
 }
 
+export interface MockAppOverrides {
+  pickPath?: UiApi['app']['pickPath']
+}
+
+export interface MockProjectsOverrides {
+  list?: UiApi['projects']['list']
+  create?: UiApi['projects']['create']
+  open?: UiApi['projects']['open']
+  close?: UiApi['projects']['close']
+  delete?: UiApi['projects']['delete']
+  rename?: UiApi['projects']['rename']
+  importFolder?: UiApi['projects']['importFolder']
+  previewManuscript?: UiApi['projects']['previewManuscript']
+  importManuscript?: UiApi['projects']['importManuscript']
+}
+
 export interface MockAiOverrides {
   getSettings?: UiApi['ai']['getSettings']
   saveSettings?: UiApi['ai']['saveSettings']
@@ -845,6 +875,12 @@ export interface MockApiOverrides {
   list?: UiApi['projects']['list']
   create?: UiApi['projects']['create']
   open?: UiApi['projects']['open']
+  pickPath?: UiApi['app']['pickPath']
+  importFolder?: UiApi['projects']['importFolder']
+  previewManuscript?: UiApi['projects']['previewManuscript']
+  importManuscript?: UiApi['projects']['importManuscript']
+  app?: MockAppOverrides
+  projects?: MockProjectsOverrides
   ai?: MockAiOverrides
   style?: MockStyleOverrides
   blueprint?: MockBlueprintOverrides
@@ -866,6 +902,8 @@ export interface MockApiOverrides {
  * typecheck instead of being hidden by a cast.
  */
 export function mockApi(overrides: MockApiOverrides = {}): UiApi {
+  const appOverrides = overrides.app ?? {}
+  const projectOverrides = overrides.projects ?? {}
   const ai = overrides.ai ?? {}
   const style = overrides.style ?? {}
   const blueprint = overrides.blueprint ?? {}
@@ -884,18 +922,33 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       version: '0.0.0',
       platform: 'test',
       workspaceDir: 'C:/novel-studio'
-    })
+    }),
+    pickPath: appOverrides.pickPath ?? overrides.pickPath ?? (async () => null)
   }
 
   const projects: UiApi['projects'] = {
-    list: overrides.list ?? (async () => []),
+    list: projectOverrides.list ?? overrides.list ?? (async () => []),
     create:
+      projectOverrides.create ??
       overrides.create ??
       (async (input) => makeProject({ id: 'p-new', name: input.title })),
-    open: overrides.open ?? (async ({ projectId }) => makeProject({ id: projectId })),
-    close: async () => undefined,
-    delete: async () => undefined,
-    rename: async ({ projectId, name }) => makeProject({ id: projectId, name })
+    open:
+      projectOverrides.open ??
+      overrides.open ??
+      (async ({ projectId }) => makeProject({ id: projectId })),
+    close: projectOverrides.close ?? (async () => undefined),
+    delete: projectOverrides.delete ?? (async () => undefined),
+    rename:
+      projectOverrides.rename ??
+      (async ({ projectId, name }) => makeProject({ id: projectId, name })),
+    importFolder:
+      projectOverrides.importFolder ?? overrides.importFolder ?? (async () => makeProject()),
+    previewManuscript:
+      projectOverrides.previewManuscript ??
+      overrides.previewManuscript ??
+      (async () => makeManuscriptPreviewView()),
+    importManuscript:
+      projectOverrides.importManuscript ?? overrides.importManuscript ?? (async () => makeProject())
   }
 
   const aiApi: UiApi['ai'] = {
@@ -1123,3 +1176,6 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     jobs: jobsApi
   }
 }
+
+/** Alias kept for callers that refer to the mock factory as `makeUiApi`. */
+export const makeUiApi = mockApi

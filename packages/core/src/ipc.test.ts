@@ -9,12 +9,16 @@ const CHANNEL_PREFIX =
 /** The full channel contract; extend this list only with new IPC tasks. */
 const EXPECTED_CHANNELS = [
   'app:getInfo',
+  'app:pickPath',
   'projects:list',
   'projects:create',
   'projects:open',
   'projects:close',
   'projects:delete',
   'projects:rename',
+  'projects:importFolder',
+  'projects:previewManuscript',
+  'projects:importManuscript',
   'ai:getSettings',
   'ai:saveSettings',
   'ai:clearKey',
@@ -86,9 +90,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 59-channel contract', () => {
-    expect(values).toHaveLength(59)
-    expect(EXPECTED_CHANNELS).toHaveLength(59)
+  it('exposes exactly the 63-channel contract', () => {
+    expect(values).toHaveLength(63)
+    expect(EXPECTED_CHANNELS).toHaveLength(63)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

@@ -19,8 +19,12 @@ import {
   ExportResultViewSchema,
   FactCorrectionRequestSchema,
   ImpactPreviewSchema,
+  ImportFolderInputSchema,
+  ImportManuscriptInputSchema,
   IpcChannels,
   JobRecordSchema,
+  ManuscriptPreviewViewSchema,
+  PickPathInputSchema,
   ProjectCreateInputSchema,
   ProjectSummarySchema,
   ReviewInboxViewSchema,
@@ -46,6 +50,7 @@ import {
   type IpcChannel,
   type IpcResult,
   type JobRecord,
+  type PickPathInput,
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
@@ -83,6 +88,7 @@ import { ImpactRepairJobService } from '../services/impactRepairJobService'
 import { ImpactService } from '../services/impactService'
 import { LongReviewJobService } from '../services/longReviewJobService'
 import { LongReviewService } from '../services/longReviewService'
+import { ManuscriptImportService } from '../services/manuscriptImportService'
 import { StoryDoctorJobService } from '../services/storyDoctorJobService'
 import { StoryDoctorService } from '../services/storyDoctorService'
 
@@ -94,6 +100,9 @@ export interface ProjectRegistryLike {
   close(): void
   delete(projectId: string): void
   rename(projectId: string, name: string): ProjectSummary
+  importFolder(sourcePath: string): ProjectSummary
+  syncProjectSummary(projectId: string): ProjectSummary
+  discardNewProject(projectId: string): void
   getActive(): { summary: ProjectSummary; db: SqliteDatabase } | null
 }
 
@@ -113,6 +122,8 @@ export interface IpcHandlerDeps {
   usage: UsageRepository
   /** Library-level export ledger shared across projects. */
   exportRecords: ExportRecordRepository
+  /** Native folder/file picker injected by the main process. */
+  pickPath: (input: PickPathInput) => Promise<string | null>
 }
 
 export type IpcHandler = (input: unknown) => Promise<IpcResult<unknown>>
@@ -244,6 +255,9 @@ const StoryDoctorRunInput = z.object({ runId: z.string().min(1) }).strict()
 const ChapterRollbackInput = z
   .object({ chapterId: z.string().min(1), revisionId: z.string().min(1) })
   .strict()
+const PreviewManuscriptInput = z
+  .object({ path: z.string().trim().min(1).max(4096) })
+  .strict()
 
 // ---------------------------------------------------------------------------
 // Output schemas (the response side of the main boundary)
@@ -285,6 +299,7 @@ const StoryDoctorRunListOutput: z.ZodType<StoryDoctorRunSummaryView[]> = z.array
 )
 const StoryDoctorRunDetailOutput: z.ZodType<StoryDoctorRunDetailView> =
   StoryDoctorRunDetailViewSchema
+const NullablePickPathOutput: z.ZodType<string | null> = z.string().nullable()
 const VoidOutput = z.void()
 
 // ---------------------------------------------------------------------------
@@ -384,6 +399,7 @@ interface ProjectRuntime {
  */
 export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
   let runtime: ProjectRuntime | null = null
+  const manuscriptImport = new ManuscriptImportService({ registry: deps.registry })
 
   function discardRuntime(): void {
     runtime = null
@@ -575,6 +591,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
   return {
     [IpcChannels.appGetInfo]: handle(VoidInput, AppInfoSchema, () => deps.appInfo),
 
+    [IpcChannels.appPickPath]: handle(
+      PickPathInputSchema,
+      NullablePickPathOutput,
+      (input) => deps.pickPath(input)
+    ),
+
     [IpcChannels.projectsList]: handle(VoidInput, ProjectListSchema, () =>
       deps.registry.list()
     ),
@@ -612,6 +634,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       ProjectRenameInput,
       ProjectSummarySchema,
       (input) => deps.registry.rename(input.projectId, input.name)
+    ),
+
+    [IpcChannels.projectsImportFolder]: handle(
+      ImportFolderInputSchema,
+      ProjectSummarySchema,
+      (input) => deps.registry.importFolder(input.sourcePath)
+    ),
+
+    [IpcChannels.projectsPreviewManuscript]: handle(
+      PreviewManuscriptInput,
+      ManuscriptPreviewViewSchema,
+      (input) => manuscriptImport.previewManuscript(input.path)
+    ),
+
+    [IpcChannels.projectsImportManuscript]: handle(
+      ImportManuscriptInputSchema,
+      ProjectSummarySchema,
+      (input) => manuscriptImport.importManuscript(input)
     ),
 
     [IpcChannels.aiGetSettings]: handle(VoidInput, AiSettingsViewSchema, () =>

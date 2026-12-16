@@ -5,10 +5,10 @@ import {
   type BlueprintDraft,
   type ImportManuscriptInput,
   type ManuscriptPreviewView,
+  type ProjectCreateInput,
   type ProjectSummary
 } from '@novel-studio/core'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
-import type { ProjectRegistry } from '../projects/registry'
 import { PROJECT_DB_FILE } from '../projects/workspace'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
@@ -21,8 +21,15 @@ import {
 const SUPPORTED_EXTENSIONS: readonly string[] = ['.md', '.markdown', '.txt']
 const SUMMARY_MAX_CHARACTERS = 200
 
+/** Structural registry face used by manuscript import so tests can fake it. */
+export interface ManuscriptImportRegistry {
+  create(input: ProjectCreateInput): ProjectSummary
+  syncProjectSummary(projectId: string): ProjectSummary
+  discardNewProject(projectId: string): void
+}
+
 export interface ManuscriptImportServiceDeps {
-  registry: ProjectRegistry
+  registry: ManuscriptImportRegistry
 }
 
 interface ParsedManuscriptSource {
@@ -144,7 +151,7 @@ function parseSourcePreview(
  * No AI calls or consistency ledger rows are produced.
  */
 export class ManuscriptImportService {
-  private readonly registry: ProjectRegistry
+  private readonly registry: ManuscriptImportRegistry
 
   constructor(deps: ManuscriptImportServiceDeps) {
     this.registry = deps.registry

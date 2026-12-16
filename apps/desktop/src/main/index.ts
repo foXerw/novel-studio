@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { APP_NAME, APP_VERSION } from '@novel-studio/core'
+import { APP_NAME, APP_VERSION, type PickPathInput } from '@novel-studio/core'
 import {
   AiSettingsService,
   ExportRecordRepository,
@@ -85,7 +85,20 @@ function initializeServices(): void {
       registry: projectRegistry,
       aiSettings,
       usage,
-      exportRecords
+      exportRecords,
+      pickPath: async ({ kind }: PickPathInput) => {
+        const result = await dialog.showOpenDialog(
+          kind === 'folder'
+            ? { properties: ['openDirectory'] }
+            : {
+                properties: ['openFile'],
+                filters: [{ name: '手稿', extensions: ['md', 'markdown', 'txt'] }]
+              }
+        )
+        return result.canceled || result.filePaths.length === 0
+          ? null
+          : (result.filePaths[0] ?? null)
+      }
     })
   )
 }

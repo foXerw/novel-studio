@@ -21,6 +21,7 @@ export class UiError extends Error {
 export interface UiApi {
   app: {
     getInfo(): Promise<IpcOutput<'app:getInfo'>>
+    pickPath(input: IpcInput<'app:pickPath'>): Promise<IpcOutput<'app:pickPath'>>
   }
   projects: {
     list(): Promise<IpcOutput<'projects:list'>>
@@ -29,6 +30,15 @@ export interface UiApi {
     close(): Promise<IpcOutput<'projects:close'>>
     delete(input: IpcInput<'projects:delete'>): Promise<IpcOutput<'projects:delete'>>
     rename(input: IpcInput<'projects:rename'>): Promise<IpcOutput<'projects:rename'>>
+    importFolder(
+      input: IpcInput<'projects:importFolder'>
+    ): Promise<IpcOutput<'projects:importFolder'>>
+    previewManuscript(
+      input: IpcInput<'projects:previewManuscript'>
+    ): Promise<IpcOutput<'projects:previewManuscript'>>
+    importManuscript(
+      input: IpcInput<'projects:importManuscript'>
+    ): Promise<IpcOutput<'projects:importManuscript'>>
   }
   ai: {
     getSettings(): Promise<IpcOutput<'ai:getSettings'>>
@@ -152,7 +162,8 @@ export function createUiApi(invoke: UiInvoke): UiApi {
 
   return {
     app: {
-      getInfo: () => call('app:getInfo', undefined)
+      getInfo: () => call('app:getInfo', undefined),
+      pickPath: (input) => call('app:pickPath', input)
     },
     projects: {
       list: () => call('projects:list', undefined),
@@ -160,7 +171,10 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       open: (input) => call('projects:open', input),
       close: () => call('projects:close', undefined),
       delete: (input) => call('projects:delete', input),
-      rename: (input) => call('projects:rename', input)
+      rename: (input) => call('projects:rename', input),
+      importFolder: (input) => call('projects:importFolder', input),
+      previewManuscript: (input) => call('projects:previewManuscript', input),
+      importManuscript: (input) => call('projects:importManuscript', input)
     },
     ai: {
       getSettings: () => call('ai:getSettings', undefined),

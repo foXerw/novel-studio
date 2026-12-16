@@ -1,9 +1,17 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   AppError,
   IpcChannels,
+  countCharacters,
   newId,
   nowIso,
   type AiConnectionTestResult,
@@ -27,6 +35,7 @@ import {
   type JobRecord,
   type L1IssuePayload,
   type LongReviewIssuePayload,
+  type PickPathInput,
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
@@ -35,7 +44,7 @@ import {
   type StyleProfileInput,
   type StyleProfileView
 } from '@novel-studio/core'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeAiProvider } from '../ai/providers/fake'
 import { AiSettingsService } from '../ai/settings'
 import type {
@@ -56,6 +65,7 @@ import { ExportRecordRepository } from '../repositories/exportRecordRepository'
 import { ImpactRepository } from '../repositories/impactRepository'
 import { StoryDoctorRepository } from '../repositories/storyDoctorRepository'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
+import { ManuscriptImportService } from '../services/manuscriptImportService'
 import {
   createIpcHandlers,
   type AiSettingsLike,
@@ -110,7 +120,20 @@ class FakeProjectRegistry implements ProjectRegistryLike {
   readonly projects = new Map<string, ProjectSummary>()
   readonly dbs = new Map<string, SqliteDatabase>()
   activeProject: ActiveProject | null = null
-  readonly calls = { list: 0, create: 0, open: 0, close: 0, delete: 0, rename: 0 }
+  readonly calls = {
+    list: 0,
+    create: 0,
+    open: 0,
+    close: 0,
+    delete: 0,
+    rename: 0,
+    importFolder: 0,
+    syncProjectSummary: 0,
+    discardNewProject: 0
+  }
+  readonly importedFolders: string[] = []
+  readonly syncedProjectIds: string[] = []
+  readonly discardedProjectIds: string[] = []
 
   list(): ProjectSummary[] {
     this.calls.list += 1
@@ -162,6 +185,39 @@ class FakeProjectRegistry implements ProjectRegistryLike {
       this.activeProject = { ...this.activeProject, summary }
     }
     return summary
+  }
+
+  importFolder(sourcePath: string): ProjectSummary {
+    this.calls.importFolder += 1
+    this.importedFolders.push(sourcePath)
+    const id = `imported-${this.calls.importFolder}`
+    const summary = makeSummary({
+      id,
+      name: `导入项目${this.calls.importFolder}`,
+      folderPath: `C:/workspace/${id}`
+    })
+    this.projects.set(id, summary)
+    return summary
+  }
+
+  syncProjectSummary(projectId: string): ProjectSummary {
+    this.calls.syncProjectSummary += 1
+    this.syncedProjectIds.push(projectId)
+    const current = this.projects.get(projectId)
+    if (current === undefined) {
+      throw new AppError('NOT_FOUND', '项目不存在')
+    }
+    return current
+  }
+
+  discardNewProject(projectId: string): void {
+    this.calls.discardNewProject += 1
+    this.discardedProjectIds.push(projectId)
+    this.projects.delete(projectId)
+    this.dbs.delete(projectId)
+    if (this.activeProject?.summary.id === projectId) {
+      this.activeProject = null
+    }
   }
 
   getActive(): ActiveProject | null {
@@ -310,6 +366,7 @@ interface HandlerFixture {
 
 interface FixtureOptions {
   aiSettings?: AiSettingsLike
+  pickPath?: (input: PickPathInput) => Promise<string | null>
 }
 
 function createFixture(options: FixtureOptions = {}): HandlerFixture {
@@ -380,6 +437,9 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     chapterRepo.materializeFromPlan()
   }
 
+  const pickPath: (input: PickPathInput) => Promise<string | null> =
+    options.pickPath ?? (async () => null)
+
   const handlers = createIpcHandlers({
     appInfo: {
       version: '0.1.0',
@@ -389,7 +449,8 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     registry,
     aiSettings,
     usage,
-    exportRecords
+    exportRecords,
+    pickPath
   })
 
   return {
@@ -1014,6 +1075,7 @@ describe('createIpcHandlers', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     dispose(fixture)
   })
 
@@ -1022,9 +1084,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 59 contracted channels', () => {
+  it('registers exactly the 63 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(59)
+    expect(channels).toHaveLength(63)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -3867,5 +3929,234 @@ describe('createIpcHandlers', () => {
       [2, 'canon'],
       [1, 'superseded']
     ])
+  })
+
+  it('validates M8 import and path-picker inputs strictly', async () => {
+    const expectInvalid = async (
+      channel: IpcChannel,
+      payloads: readonly unknown[]
+    ): Promise<void> => {
+      for (const payload of payloads) {
+        expect(await fixture.handlers[channel](payload)).toEqual(INVALID_INPUT)
+      }
+    }
+
+    await expectInvalid(IpcChannels.appPickPath, [
+      {},
+      null,
+      'file',
+      { kind: '' },
+      { kind: 'directory' },
+      { kind: 42 },
+      { kind: 'file', extra: true }
+    ])
+    await expectInvalid(IpcChannels.projectsImportFolder, [
+      {},
+      null,
+      [],
+      { sourcePath: '' },
+      { sourcePath: '   ' },
+      { sourcePath: 'a'.repeat(4097) },
+      { sourcePath: 42 },
+      { sourcePath: '/tmp/projects/rain', extra: true }
+    ])
+    await expectInvalid(IpcChannels.projectsPreviewManuscript, [
+      {},
+      null,
+      'draft.md',
+      { path: '' },
+      { path: '   ' },
+      { path: 'a'.repeat(4097) },
+      { path: 42 },
+      { path: '/tmp/manuscripts/draft.md', extra: true }
+    ])
+    await expectInvalid(IpcChannels.projectsImportManuscript, [
+      {},
+      null,
+      [],
+      { path: '' },
+      { path: '   ' },
+      { path: 'a'.repeat(4097) },
+      { path: 42 },
+      { path: '/tmp/manuscripts/draft.md', title: '题'.repeat(101) },
+      { path: '/tmp/manuscripts/draft.md', genre: '类'.repeat(51) },
+      { path: '/tmp/manuscripts/draft.md', title: 42 },
+      { path: '/tmp/manuscripts/draft.md', genre: 42 },
+      { path: '/tmp/manuscripts/draft.md', extra: true }
+    ])
+  })
+
+  it('returns the picked path or null from app:pickPath', async () => {
+    expect(await fixture.handlers[IpcChannels.appPickPath]({ kind: 'file' })).toEqual({
+      ok: true,
+      data: null
+    })
+
+    const seen: PickPathInput[] = []
+    replaceFixture({
+      pickPath: async (input) => {
+        seen.push(input)
+        return input.kind === 'folder' ? 'C:/writings/novel' : 'C:/writings/draft.md'
+      }
+    })
+    expect(await fixture.handlers[IpcChannels.appPickPath]({ kind: 'folder' })).toEqual({
+      ok: true,
+      data: 'C:/writings/novel'
+    })
+    expect(await fixture.handlers[IpcChannels.appPickPath]({ kind: 'file' })).toEqual({
+      ok: true,
+      data: 'C:/writings/draft.md'
+    })
+    expect(seen).toEqual([{ kind: 'folder' }, { kind: 'file' }])
+  })
+
+  it('maps picker failures through the IPC error envelope', async () => {
+    replaceFixture({
+      pickPath: async () => {
+        throw new AppError('INTERNAL', '无法打开文件选择器')
+      }
+    })
+    expect(await fixture.handlers[IpcChannels.appPickPath]({ kind: 'file' })).toEqual({
+      ok: false,
+      error: { code: 'INTERNAL', message: '无法打开文件选择器' }
+    })
+
+    replaceFixture({
+      pickPath: async () => {
+        throw new Error('dialog exploded sk-secret')
+      }
+    })
+    const result = await fixture.handlers[IpcChannels.appPickPath]({ kind: 'file' })
+    expect(result).toEqual(INTERNAL)
+    expect(JSON.stringify(result)).not.toContain('dialog exploded')
+    expect(JSON.stringify(result)).not.toContain('sk-secret')
+  })
+
+  it('previews a manuscript file through projects:previewManuscript', async () => {
+    const body = '雨夜，林昼听见影说话。'
+    const manuscriptPath = join(fixture.dir, '雨夜手稿.md')
+    writeFileSync(manuscriptPath, `# 第一章 雨夜\n${body}\n`, 'utf8')
+    const wordCount = countCharacters(body)
+
+    fixture.registry.activeProject = null
+    const result = await fixture.handlers[IpcChannels.projectsPreviewManuscript]({
+      path: `  ${manuscriptPath}  `
+    })
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        suggestedTitle: '雨夜手稿',
+        chapters: [{ title: '第一章 雨夜', wordCount }],
+        totalWords: wordCount,
+        sourceKind: 'file'
+      }
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.projectsPreviewManuscript]({
+        path: join(fixture.dir, 'missing.md')
+      })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '手稿路径不存在' } })
+  })
+
+  it('imports a project folder through projects:importFolder', async () => {
+    fixture.registry.activeProject = null
+    const result = await fixture.handlers[IpcChannels.projectsImportFolder]({
+      sourcePath: '  C:/sources/rain  '
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) {
+      throw new Error(`expected folder import to succeed: ${JSON.stringify(result.error)}`)
+    }
+    expect(result.data).toEqual(
+      makeSummary({
+        id: 'imported-1',
+        name: '导入项目1',
+        folderPath: 'C:/workspace/imported-1'
+      })
+    )
+    expect(fixture.registry.calls.importFolder).toBe(1)
+    expect(fixture.registry.importedFolders).toEqual(['C:/sources/rain'])
+
+    vi.spyOn(fixture.registry, 'importFolder').mockImplementation(() => {
+      throw new AppError('NOT_FOUND', '项目文件夹不存在')
+    })
+    expect(
+      await fixture.handlers[IpcChannels.projectsImportFolder]({
+        sourcePath: 'C:/sources/missing'
+      })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '项目文件夹不存在' } })
+  })
+
+  it('wires projects:importManuscript to the import service with validated input', async () => {
+    const summary = makeSummary({ id: 'p-imported', name: '雨夜手稿', genre: '悬疑' })
+    const importSpy = vi
+      .spyOn(ManuscriptImportService.prototype, 'importManuscript')
+      .mockReturnValue(summary)
+
+    fixture.registry.activeProject = null
+    expect(
+      await fixture.handlers[IpcChannels.projectsImportManuscript]({
+        path: '  C:/manuscripts/draft.md  ',
+        title: '雨夜手稿',
+        genre: '悬疑'
+      })
+    ).toEqual({ ok: true, data: summary })
+    expect(importSpy).toHaveBeenLastCalledWith({
+      path: 'C:/manuscripts/draft.md',
+      title: '雨夜手稿',
+      genre: '悬疑'
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.projectsImportManuscript]({
+        path: '/tmp/manuscripts/minimal.md'
+      })
+    ).toEqual({ ok: true, data: summary })
+    expect(importSpy).toHaveBeenLastCalledWith({ path: '/tmp/manuscripts/minimal.md' })
+
+    expect(
+      await fixture.handlers[IpcChannels.projectsImportManuscript]({
+        path: '/tmp/manuscripts/null-genre.md',
+        genre: null
+      })
+    ).toEqual({ ok: true, data: summary })
+    expect(importSpy).toHaveBeenLastCalledWith({
+      path: '/tmp/manuscripts/null-genre.md',
+      genre: null
+    })
+    expect(importSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('maps manuscript import errors from the service through IPC', async () => {
+    const importSpy = vi
+      .spyOn(ManuscriptImportService.prototype, 'importManuscript')
+      .mockImplementation(() => {
+        throw new AppError('NOT_FOUND', '手稿路径不存在')
+      })
+    expect(
+      await fixture.handlers[IpcChannels.projectsImportManuscript]({
+        path: '/tmp/manuscripts/missing.md'
+      })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '手稿路径不存在' } })
+
+    importSpy.mockImplementation(() => {
+      throw new AppError('INVALID_INPUT', '手稿内容为空')
+    })
+    expect(
+      await fixture.handlers[IpcChannels.projectsImportManuscript]({
+        path: '/tmp/manuscripts/empty.md'
+      })
+    ).toEqual({ ok: false, error: { code: 'INVALID_INPUT', message: '手稿内容为空' } })
+
+    importSpy.mockImplementation(() => {
+      throw new Error('service exploded sk-secret')
+    })
+    const result = await fixture.handlers[IpcChannels.projectsImportManuscript]({
+      path: '/tmp/manuscripts/boom.md'
+    })
+    expect(result).toEqual(INTERNAL)
+    expect(JSON.stringify(result)).not.toContain('service exploded')
+    expect(JSON.stringify(result)).not.toContain('sk-secret')
   })
 })

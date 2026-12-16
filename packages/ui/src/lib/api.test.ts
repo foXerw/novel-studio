@@ -84,6 +84,12 @@ interface Invocation {
 
 const INVOCATIONS: Invocation[] = [
   { name: 'app.getInfo', run: (api) => api.app.getInfo(), channel: 'app:getInfo', payload: undefined },
+  {
+    name: 'app.pickPath',
+    run: (api) => api.app.pickPath({ kind: 'file' }),
+    channel: 'app:pickPath',
+    payload: { kind: 'file' }
+  },
   { name: 'projects.list', run: (api) => api.projects.list(), channel: 'projects:list', payload: undefined },
   {
     name: 'projects.create',
@@ -114,6 +120,29 @@ const INVOCATIONS: Invocation[] = [
     run: (api) => api.projects.rename({ projectId: 'p1', name: '新名字' }),
     channel: 'projects:rename',
     payload: { projectId: 'p1', name: '新名字' }
+  },
+  {
+    name: 'projects.importFolder',
+    run: (api) => api.projects.importFolder({ sourcePath: '/tmp/projects/rain' }),
+    channel: 'projects:importFolder',
+    payload: { sourcePath: '/tmp/projects/rain' }
+  },
+  {
+    name: 'projects.previewManuscript',
+    run: (api) => api.projects.previewManuscript({ path: '/tmp/manuscripts/draft.md' }),
+    channel: 'projects:previewManuscript',
+    payload: { path: '/tmp/manuscripts/draft.md' }
+  },
+  {
+    name: 'projects.importManuscript',
+    run: (api) =>
+      api.projects.importManuscript({
+        path: '/tmp/manuscripts/draft.md',
+        title: '雨夜手稿',
+        genre: '悬疑'
+      }),
+    channel: 'projects:importManuscript',
+    payload: { path: '/tmp/manuscripts/draft.md', title: '雨夜手稿', genre: '悬疑' }
   },
   {
     name: 'ai.getSettings',
@@ -478,6 +507,7 @@ describe('createUiApi', () => {
     await expect(api.jobs.get({ jobId: 'missing' })).resolves.toBeNull()
     await expect(api.chapters.analysis({ chapterId: 'missing' })).resolves.toBeNull()
     await expect(api.style.get()).resolves.toBeNull()
+    await expect(api.app.pickPath({ kind: 'file' })).resolves.toBeNull()
   })
 
   for (const invocation of INVOCATIONS) {

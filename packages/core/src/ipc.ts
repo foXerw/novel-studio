@@ -26,7 +26,11 @@ import type {
   ExportResultView,
   FactCorrectionRequest,
   ImpactPreview,
+  ImportFolderInput,
+  ImportManuscriptInput,
   JobRecord,
+  ManuscriptPreviewView,
+  PickPathInput,
   ProjectCreateInput,
   ProjectSummary,
   ReviewInboxView,
@@ -47,12 +51,16 @@ export interface IpcMethod<Input = unknown, Output = unknown> {
 
 export const IpcChannels = {
   appGetInfo: 'app:getInfo',
+  appPickPath: 'app:pickPath',
   projectsList: 'projects:list',
   projectsCreate: 'projects:create',
   projectsOpen: 'projects:open',
   projectsClose: 'projects:close',
   projectsDelete: 'projects:delete',
   projectsRename: 'projects:rename',
+  projectsImportFolder: 'projects:importFolder',
+  projectsPreviewManuscript: 'projects:previewManuscript',
+  projectsImportManuscript: 'projects:importManuscript',
   aiGetSettings: 'ai:getSettings',
   aiSaveSettings: 'ai:saveSettings',
   aiClearKey: 'ai:clearKey',
@@ -109,12 +117,16 @@ export const IpcChannels = {
 
 export type IpcContract = {
   [IpcChannels.appGetInfo]: IpcMethod<void, AppInfo>
+  [IpcChannels.appPickPath]: IpcMethod<PickPathInput, string | null>
   [IpcChannels.projectsList]: IpcMethod<void, ProjectSummary[]>
   [IpcChannels.projectsCreate]: IpcMethod<ProjectCreateInput, ProjectSummary>
   [IpcChannels.projectsOpen]: IpcMethod<{ projectId: string }, ProjectSummary>
   [IpcChannels.projectsClose]: IpcMethod<void, void>
   [IpcChannels.projectsDelete]: IpcMethod<{ projectId: string }, void>
   [IpcChannels.projectsRename]: IpcMethod<{ projectId: string; name: string }, ProjectSummary>
+  [IpcChannels.projectsImportFolder]: IpcMethod<ImportFolderInput, ProjectSummary>
+  [IpcChannels.projectsPreviewManuscript]: IpcMethod<{ path: string }, ManuscriptPreviewView>
+  [IpcChannels.projectsImportManuscript]: IpcMethod<ImportManuscriptInput, ProjectSummary>
   [IpcChannels.aiGetSettings]: IpcMethod<void, AiSettingsView>
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>
