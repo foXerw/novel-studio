@@ -14,6 +14,11 @@ import type {
   ExportSnapshotData
 } from '../repositories/exportRepository'
 import type { ImpactRepository } from '../repositories/impactRepository'
+import {
+  buildDocxBuffer,
+  buildEpubBuffer,
+  safeBookFileName
+} from './publishingExport'
 
 /** Dependencies for `ExportService`. */
 export interface ExportServiceDeps {
@@ -26,10 +31,10 @@ export interface ExportServiceDeps {
 
 interface ExportFile {
   relativePath: string
-  content: string
+  content: string | Buffer
 }
 
-const UNSUPPORTED_FORMAT_MESSAGE = '只支持导出 Markdown 或 JSON 快照'
+const UNSUPPORTED_FORMAT_MESSAGE = '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
 const BLOCKER_GATE_MESSAGE = '存在未解决的高严重度一致性影响项，暂不能导出'
 const NO_CANON_CHAPTERS_MESSAGE = '没有可导出的已定稿章节'
 const EXPORT_FAILED_MESSAGE = '导出失败，请稍后重试'
@@ -181,6 +186,88 @@ function buildJsonFiles(
   ]
 }
 
+function buildDocxFiles(
+  snapshot: ExportSnapshotData,
+  projectId: string,
+  exportedAt: string
+): ExportFile[] {
+  const bookFile = safeBookFileName(snapshot.project.title, 'docx')
+  const book = buildDocxBuffer({
+    title: snapshot.project.title,
+    chapters: snapshot.chapters.map((chapter) => ({
+      order: chapter.order,
+      title: chapter.title,
+      content: chapter.content
+    })),
+    modifiedAt: new Date(exportedAt)
+  })
+  const files = [bookFile, 'manifest.json'].sort()
+  const manifest = {
+    schemaVersion: 1,
+    projectId,
+    title: snapshot.project.title,
+    format: 'docx',
+    exportedAt,
+    files
+  }
+  return [
+    { relativePath: bookFile, content: book },
+    { relativePath: 'manifest.json', content: prettyJson(manifest) }
+  ]
+}
+
+function buildEpubFiles(
+  snapshot: ExportSnapshotData,
+  projectId: string,
+  exportedAt: string
+): ExportFile[] {
+  const bookFile = safeBookFileName(snapshot.project.title, 'epub')
+  const book = buildEpubBuffer({
+    projectId,
+    title: snapshot.project.title,
+    language: 'zh-CN',
+    chapters: snapshot.chapters.map((chapter) => ({
+      order: chapter.order,
+      title: chapter.title,
+      content: chapter.content
+    })),
+    modifiedAt: new Date(exportedAt)
+  })
+  const files = [bookFile, 'manifest.json'].sort()
+  const manifest = {
+    schemaVersion: 1,
+    projectId,
+    title: snapshot.project.title,
+    format: 'epub',
+    exportedAt,
+    files
+  }
+  return [
+    { relativePath: bookFile, content: book },
+    { relativePath: 'manifest.json', content: prettyJson(manifest) }
+  ]
+}
+
+function buildSnapshotFiles(
+  format: ExportFormat,
+  snapshot: ExportSnapshotData,
+  projectId: string,
+  exportedAt: string
+): ExportFile[] {
+  switch (format) {
+    case 'markdown':
+      return buildMarkdownFiles(snapshot, projectId, exportedAt)
+    case 'json':
+      return buildJsonFiles(snapshot, projectId, exportedAt)
+    case 'docx':
+      return buildDocxFiles(snapshot, projectId, exportedAt)
+    case 'epub':
+      return buildEpubFiles(snapshot, projectId, exportedAt)
+    default:
+      throw new AppError('INVALID_INPUT', UNSUPPORTED_FORMAT_MESSAGE)
+  }
+}
+
 async function writeExportFiles(
   dir: string,
   files: readonly ExportFile[]
@@ -195,13 +282,17 @@ async function writeExportFiles(
     await mkdir(parent, { recursive: true })
   }
   for (const { target, content } of targets) {
-    await writeFile(target, content, 'utf8')
+    if (typeof content === 'string') {
+      await writeFile(target, content, 'utf8')
+    } else {
+      await writeFile(target, content)
+    }
   }
 }
 
 /**
  * M6 canon export snapshot service. Validates the format and consistency gate,
- * writes a self-contained Markdown or JSON snapshot inside
+ * writes a self-contained Markdown, JSON, DOCX, or ePub snapshot inside
  * `<projectFolder>/exports/<exportId>`, and records every attempt in the
  * library export ledger.
  */
@@ -264,7 +355,12 @@ export class ExportService {
     type PreflightResult = { snapshot: ExportSnapshotData } | { rejection: string }
     let preflight: PreflightResult
     try {
-      if (format !== 'markdown' && format !== 'json') {
+      if (
+        format !== 'markdown' &&
+        format !== 'json' &&
+        format !== 'docx' &&
+        format !== 'epub'
+      ) {
         preflight = { rejection: UNSUPPORTED_FORMAT_MESSAGE }
       } else {
         const overview = this.impact.getOverview()
@@ -293,10 +389,7 @@ export class ExportService {
     const snapshot = preflight.snapshot
 
     try {
-      const files =
-        format === 'markdown'
-          ? buildMarkdownFiles(snapshot, this.projectId, exportedAt)
-          : buildJsonFiles(snapshot, this.projectId, exportedAt)
+      const files = buildSnapshotFiles(format, snapshot, this.projectId, exportedAt)
       await writeExportFiles(dir, files)
       this.records.finish(started.id, { status: 'done', error: null })
     } catch (error) {

@@ -9,6 +9,7 @@ import {
 import { readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { inflateRawSync } from 'node:zlib'
 import {
   AppError,
   ExportRecordViewSchema,
@@ -492,7 +493,8 @@ function insertImpactItem(
     status: 'pending' | 'applied' | 'dismissed' | 'exception'
     targetId?: string
   }
-): void {
+): string {
+  const id = newId()
   fixture.projectSqlite
     .prepare<[string, string, string, string, string, string]>(
       `INSERT INTO impact_items (
@@ -501,13 +503,14 @@ function insertImpactItem(
        ) VALUES (?, 'change-set-1', 'chapter', ?, ?, '下游章节需要修复', ?, ?, ?)`
     )
     .run(
-      newId(),
+      id,
       item.targetId ?? 'chapter-1',
       item.severity,
       item.status,
       BASE_TIME,
       BASE_TIME
     )
+  return id
 }
 
 function seedExportDataset(fixture: Fixture): void {
@@ -774,6 +777,63 @@ async function listRelativeFiles(root: string, prefix = ''): Promise<string[]> {
 
 async function readJsonFile(dir: string, name: string): Promise<unknown> {
   return JSON.parse(await readFile(join(dir, name), 'utf8')) as unknown
+}
+
+interface TestZipEntry {
+  name: string
+  method: number
+  data: Buffer
+}
+
+function unzipEntryData(method: number, compressed: Buffer): Buffer {
+  if (method === 0) {
+    return Buffer.from(compressed)
+  }
+  if (method === 8) {
+    return inflateRawSync(compressed)
+  }
+  throw new Error(`Unsupported compression method ${method}`)
+}
+
+function readZipEntries(zip: Buffer): TestZipEntry[] {
+  expect(zip.length).toBeGreaterThanOrEqual(22)
+  const eocd = zip.length - 22
+  expect(zip.readUInt32LE(eocd)).toBe(0x06054b50)
+  const entryCount = zip.readUInt16LE(eocd + 10)
+  const centralSize = zip.readUInt32LE(eocd + 12)
+  const centralOffset = zip.readUInt32LE(eocd + 16)
+  expect(centralOffset + centralSize).toBe(eocd)
+  const entries: TestZipEntry[] = []
+  let cursor = centralOffset
+  for (let index = 0; index < entryCount; index += 1) {
+    expect(zip.readUInt32LE(cursor)).toBe(0x02014b50)
+    const method = zip.readUInt16LE(cursor + 10)
+    const compressedSize = zip.readUInt32LE(cursor + 20)
+    const nameLength = zip.readUInt16LE(cursor + 28)
+    const extraLength = zip.readUInt16LE(cursor + 30)
+    const commentLength = zip.readUInt16LE(cursor + 32)
+    const localOffset = zip.readUInt32LE(cursor + 42)
+    const name = zip
+      .subarray(cursor + 46, cursor + 46 + nameLength)
+      .toString('utf8')
+    cursor += 46 + nameLength + extraLength + commentLength
+    expect(zip.readUInt32LE(localOffset)).toBe(0x04034b50)
+    const localNameLength = zip.readUInt16LE(localOffset + 26)
+    const localExtraLength = zip.readUInt16LE(localOffset + 28)
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength
+    const compressed = zip.subarray(dataStart, dataStart + compressedSize)
+    entries.push({ name, method, data: unzipEntryData(method, compressed) })
+  }
+  expect(cursor).toBe(centralOffset + centralSize)
+  return entries
+}
+
+function zipEntryText(entries: readonly TestZipEntry[], name: string): string {
+  const entry = entries.find((item) => item.name === name)
+  if (!entry) {
+    throw new Error(`Missing ZIP entry ${name}`)
+  }
+  return entry.data.toString('utf8')
 }
 
 async function captureExportError(promise: Promise<unknown>): Promise<AppError> {
@@ -1129,6 +1189,268 @@ describe('ExportService', () => {
     ])
   })
 
+  it('writes a docx book, manifest, and a done ledger row', async () => {
+    const fixture = createFixture()
+    const result = await fixture.service.exportSnapshot({ format: 'docx' })
+
+    expect(ExportResultViewSchema.parse(result)).toEqual(result)
+    expect(result.format).toBe('docx')
+    expect(result.status).toBe('done')
+    expect(dirname(result.path)).toBe(join(fixture.projectFolder, 'exports'))
+    expect(Number.isNaN(Date.parse(result.createdAt))).toBe(false)
+    expect(existsSync(result.path)).toBe(true)
+
+    expect(await listRelativeFiles(result.path)).toEqual([
+      'manifest.json',
+      '星海拾遗.docx'
+    ])
+
+    const manifestRaw = await readFile(join(result.path, 'manifest.json'), 'utf8')
+    const manifest = JSON.parse(manifestRaw) as {
+      schemaVersion: number
+      projectId: string
+      title: string
+      format: string
+      exportedAt: string
+      files: string[]
+    }
+    expect(manifest.exportedAt).toMatch(ISO_PATTERN)
+    const expectedManifest = {
+      schemaVersion: 1,
+      projectId: fixture.projectId,
+      title: '星海拾遗',
+      format: 'docx',
+      exportedAt: manifest.exportedAt,
+      files: ['manifest.json', '星海拾遗.docx']
+    }
+    expect(manifest).toEqual(expectedManifest)
+    expect(manifestRaw).toBe(`${JSON.stringify(expectedManifest, null, 2)}\n`)
+
+    const book = await readFile(join(result.path, '星海拾遗.docx'))
+    expect(book.subarray(0, 2).toString('latin1')).toBe('PK')
+    const entries = readZipEntries(book)
+    expect(entries.map((entry) => entry.name)).toEqual([
+      '[Content_Types].xml',
+      '_rels/.rels',
+      'word/document.xml'
+    ])
+    expect(zipEntryText(entries, '[Content_Types].xml')).toContain(
+      '/word/document.xml'
+    )
+    expect(zipEntryText(entries, '_rels/.rels')).toContain(
+      'Target="word/document.xml"'
+    )
+    const document = zipEntryText(entries, 'word/document.xml')
+    expect(document).toContain('星海拾遗')
+    expect(document).toContain('第 1 章 第一章 雨夜')
+    expect(document).toContain('雨夜降临。')
+    expect(document).toContain('## 第一节')
+    expect(document).toContain('影子开口了。')
+    expect(document).toContain('第 2 章 第二章 无光之城')
+    expect(document).toContain('第二章正文。')
+    for (const excluded of [
+      '旧定稿正文',
+      '草稿正文不应导出',
+      '第三章 草稿',
+      '草稿摘要不应导出',
+      '旧事实'
+    ]) {
+      expect(document).not.toContain(excluded)
+    }
+
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toEqual([
+      {
+        id: result.id,
+        projectId: fixture.projectId,
+        format: 'docx',
+        path: result.path,
+        status: 'done',
+        error: null,
+        createdAt: result.createdAt
+      }
+    ])
+    expect(ExportRecordViewSchema.parse(rows[0])).toEqual(rows[0])
+  })
+
+  it('writes an epub book, manifest, and a done ledger row', async () => {
+    const fixture = createFixture()
+    const result = await fixture.service.exportSnapshot({ format: 'epub' })
+
+    expect(ExportResultViewSchema.parse(result)).toEqual(result)
+    expect(result.format).toBe('epub')
+    expect(result.status).toBe('done')
+    expect(dirname(result.path)).toBe(join(fixture.projectFolder, 'exports'))
+    expect(Number.isNaN(Date.parse(result.createdAt))).toBe(false)
+    expect(existsSync(result.path)).toBe(true)
+
+    expect(await listRelativeFiles(result.path)).toEqual([
+      'manifest.json',
+      '星海拾遗.epub'
+    ])
+
+    const manifestRaw = await readFile(join(result.path, 'manifest.json'), 'utf8')
+    const manifest = JSON.parse(manifestRaw) as {
+      schemaVersion: number
+      projectId: string
+      title: string
+      format: string
+      exportedAt: string
+      files: string[]
+    }
+    expect(manifest.exportedAt).toMatch(ISO_PATTERN)
+    const expectedManifest = {
+      schemaVersion: 1,
+      projectId: fixture.projectId,
+      title: '星海拾遗',
+      format: 'epub',
+      exportedAt: manifest.exportedAt,
+      files: ['manifest.json', '星海拾遗.epub']
+    }
+    expect(manifest).toEqual(expectedManifest)
+    expect(manifestRaw).toBe(`${JSON.stringify(expectedManifest, null, 2)}\n`)
+
+    const book = await readFile(join(result.path, '星海拾遗.epub'))
+    expect(book.subarray(0, 2).toString('latin1')).toBe('PK')
+    const entries = readZipEntries(book)
+    expect(entries.map((entry) => entry.name)).toEqual([
+      'mimetype',
+      'META-INF/container.xml',
+      'OEBPS/content.opf',
+      'OEBPS/nav.xhtml',
+      'OEBPS/styles.css',
+      'OEBPS/chapter-001.xhtml',
+      'OEBPS/chapter-002.xhtml'
+    ])
+    expect(entries[0]).toMatchObject({ name: 'mimetype', method: 0 })
+    expect(entries[0]!.data.toString('utf8')).toBe('application/epub+zip')
+    expect(zipEntryText(entries, 'META-INF/container.xml')).toContain(
+      'full-path="OEBPS/content.opf"'
+    )
+
+    const opf = zipEntryText(entries, 'OEBPS/content.opf')
+    expect(opf).toContain(
+      `<dc:identifier id="book-id">urn:novel-studio:${fixture.projectId}</dc:identifier>`
+    )
+    expect(opf).toContain('<dc:title>星海拾遗</dc:title>')
+    expect(opf).toContain('<dc:language>zh-CN</dc:language>')
+    expect(opf).toContain(
+      `<meta property="dcterms:modified">${manifest.exportedAt.slice(0, 19)}Z</meta>`
+    )
+    expect(opf).toContain('id="chapter-001" href="chapter-001.xhtml"')
+    expect(opf).toContain('id="chapter-002" href="chapter-002.xhtml"')
+
+    const nav = zipEntryText(entries, 'OEBPS/nav.xhtml')
+    expect(nav).toContain('<a href="chapter-001.xhtml">第一章 雨夜</a>')
+    expect(nav).toContain('<a href="chapter-002.xhtml">第二章 无光之城</a>')
+
+    const chapter1 = zipEntryText(entries, 'OEBPS/chapter-001.xhtml')
+    expect(chapter1).toContain('<h1>第 1 章 · 第一章 雨夜</h1>')
+    expect(chapter1).toContain('<p>雨夜降临。</p>')
+    expect(chapter1).toContain('<p>## 第一节</p>')
+    expect(chapter1).toContain('<p>影子开口了。  </p>')
+    const chapter2 = zipEntryText(entries, 'OEBPS/chapter-002.xhtml')
+    expect(chapter2).toContain('<h1>第 2 章 · 第二章 无光之城</h1>')
+    expect(chapter2).toContain('<p>第二章正文。</p>')
+
+    const allText = entries.map((entry) => entry.data.toString('utf8')).join('\n')
+    for (const excluded of [
+      '旧定稿正文',
+      '草稿正文不应导出',
+      '第三章 草稿',
+      '草稿摘要不应导出',
+      '旧事实'
+    ]) {
+      expect(allText).not.toContain(excluded)
+    }
+
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toEqual([
+      {
+        id: result.id,
+        projectId: fixture.projectId,
+        format: 'epub',
+        path: result.path,
+        status: 'done',
+        error: null,
+        createdAt: result.createdAt
+      }
+    ])
+    expect(ExportRecordViewSchema.parse(rows[0])).toEqual(rows[0])
+  })
+
+  it('escapes XML and uses safe book filenames when exporting docx and epub', async () => {
+    const fixture = createFixture({ seed: false })
+    const sqlite = fixture.projectSqlite
+    sqlite
+      .prepare<[string, string]>('UPDATE project SET title = ? WHERE id = ?')
+      .run('星海 & <拾遗>', fixture.projectId)
+    insertPlanItem(sqlite, {
+      id: 'chapter-special',
+      order: 1,
+      title: '第一章 <雨夜> & "钟声"',
+      status: 'approved'
+    })
+    insertChapter(sqlite, {
+      id: 'chapter-special',
+      order: 1,
+      title: '第一章 <雨夜> & "钟声"',
+      status: 'canon',
+      canonRevisionId: 'rev-special-canon',
+      wordCount: 10
+    })
+    insertRevision(sqlite, {
+      id: 'rev-special-canon',
+      chapterId: 'chapter-special',
+      contentText: "林昼 <影子> & \"低语\"\n第二行'测试'\n",
+      status: 'canon'
+    })
+
+    for (const format of ['docx', 'epub'] as const) {
+      const result = await fixture.service.exportSnapshot({ format })
+      const bookFile = `星海 & _拾遗_.${format}`
+      expect(await listRelativeFiles(result.path)).toEqual([
+        'manifest.json',
+        bookFile
+      ])
+      const manifest = (await readJsonFile(result.path, 'manifest.json')) as {
+        title: string
+        format: string
+        files: string[]
+      }
+      expect(manifest).toMatchObject({
+        title: '星海 & <拾遗>',
+        format,
+        files: ['manifest.json', bookFile]
+      })
+      const entries = readZipEntries(await readFile(join(result.path, bookFile)))
+      if (format === 'docx') {
+        const document = zipEntryText(entries, 'word/document.xml')
+        expect(document).toContain('星海 &amp; &lt;拾遗&gt;')
+        expect(document).toContain(
+          '第 1 章 第一章 &lt;雨夜&gt; &amp; &quot;钟声&quot;'
+        )
+        expect(document).toContain(
+          '林昼 &lt;影子&gt; &amp; &quot;低语&quot;'
+        )
+        expect(document).toContain('第二行&apos;测试&apos;')
+        expect(document).not.toContain('<影子>')
+      } else {
+        const opf = zipEntryText(entries, 'OEBPS/content.opf')
+        expect(opf).toContain('<dc:title>星海 &amp; &lt;拾遗&gt;</dc:title>')
+        const chapter = zipEntryText(entries, 'OEBPS/chapter-001.xhtml')
+        expect(chapter).toContain(
+          '<h1>第 1 章 · 第一章 &lt;雨夜&gt; &amp; &quot;钟声&quot;</h1>'
+        )
+        expect(chapter).toContain(
+          '<p>林昼 &lt;影子&gt; &amp; &quot;低语&quot;</p>'
+        )
+        expect(chapter).toContain('<p>第二行&apos;测试&apos;</p>')
+        expect(chapter).not.toContain('<影子>')
+      }
+    }
+  })
+
   it('sanitizes manuscript filenames and pads chapter orders', async () => {
     const fixture = createFixture({ seed: false })
     const sqlite = fixture.projectSqlite
@@ -1301,29 +1623,73 @@ describe('ExportService', () => {
     insertImpactItem(fixture, { severity: 'blocker', status: 'pending' })
     const overviewSpy = vi.spyOn(fixture.impact, 'getOverview')
 
-    for (const format of ['docx', 'epub', 'pdf'] as const) {
+    const error = await captureExportError(
+      fixture.service.exportSnapshot({ format: 'pdf' })
+    )
+    expect(error).toBeInstanceOf(AppError)
+    expect(error.code).toBe('INVALID_INPUT')
+    expect(error.message).toBe('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')
+    expect(overviewSpy).not.toHaveBeenCalled()
+    const rows = fixture.exportsRepo.list()
+    expect(rows).toHaveLength(1)
+    expect(rows.map((row) => row.format)).toEqual(['pdf'])
+    expect(rows[0]).toMatchObject({
+      status: 'error',
+      error: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
+    })
+    expect(dirname(rows[0]!.path)).toBe(join(fixture.projectFolder, 'exports'))
+    expect(existsSync(rows[0]!.path)).toBe(false)
+    expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
+  })
+
+  it('gates docx and epub exports on pending blockers and allows them after resolution', async () => {
+    const fixture = createFixture()
+    const blockerId = insertImpactItem(fixture, {
+      severity: 'blocker',
+      status: 'pending'
+    })
+
+    for (const format of ['docx', 'epub'] as const) {
       const error = await captureExportError(
         fixture.service.exportSnapshot({ format })
       )
       expect(error).toBeInstanceOf(AppError)
       expect(error.code).toBe('INVALID_INPUT')
-      expect(error.message).toBe('只支持导出 Markdown 或 JSON 快照')
+      expect(error.message).toBe('存在未解决的高严重度一致性影响项，暂不能导出')
     }
-    expect(overviewSpy).not.toHaveBeenCalled()
-    const rows = fixture.exportsRepo.list()
-    expect(rows).toHaveLength(3)
-    expect(rows.map((row) => row.format).sort()).toEqual(['docx', 'epub', 'pdf'])
+    const blockedRows = fixture.exportsRepo.list(fixture.projectId)
+    expect(blockedRows).toHaveLength(2)
+    expect(blockedRows.map((row) => row.format).sort()).toEqual(['docx', 'epub'])
     expect(
-      rows.every(
+      blockedRows.every(
         (row) =>
-          row.status === 'error' && row.error === '只支持导出 Markdown 或 JSON 快照'
+          row.status === 'error' &&
+          row.error === '存在未解决的高严重度一致性影响项，暂不能导出'
       )
     ).toBe(true)
-    for (const row of rows) {
-      expect(dirname(row.path)).toBe(join(fixture.projectFolder, 'exports'))
+    for (const row of blockedRows) {
       expect(existsSync(row.path)).toBe(false)
     }
     expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
+
+    fixture.projectSqlite
+      .prepare<[string]>("UPDATE impact_items SET status = 'dismissed' WHERE id = ?")
+      .run(blockerId)
+    insertImpactItem(fixture, { severity: 'high', status: 'pending' })
+
+    const docx = await fixture.service.exportSnapshot({ format: 'docx' })
+    const epub = await fixture.service.exportSnapshot({ format: 'epub' })
+    expect(docx).toMatchObject({ status: 'done', format: 'docx' })
+    expect(epub).toMatchObject({ status: 'done', format: 'epub' })
+    expect(existsSync(join(docx.path, '星海拾遗.docx'))).toBe(true)
+    expect(existsSync(join(epub.path, '星海拾遗.epub'))).toBe(true)
+    const doneRows = fixture.exportsRepo
+      .list(fixture.projectId)
+      .filter((row) => row.status === 'done')
+    expect(doneRows.map((row) => row.format).sort()).toEqual(['docx', 'epub'])
+    expect(doneRows.map((row) => row.path).sort()).toEqual(
+      [docx.path, epub.path].sort()
+    )
   })
 
   it('rejects export when there are no canon chapters', async () => {

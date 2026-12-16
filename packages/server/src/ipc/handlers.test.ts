@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -3313,16 +3313,67 @@ describe('createIpcHandlers', () => {
     })
   })
 
+  it('exports docx and epub canon snapshots through IPC', async () => {
+    fixture.seedChapter('c1')
+    commitChapterWithFacts(fixture, 'c1', [], '雨夜定稿正文。')
+
+    for (const [format, bookFile] of [
+      ['docx', '测试项目.docx'],
+      ['epub', '测试项目.epub']
+    ] as const) {
+      const result = await fixture.handlers[IpcChannels.exportsSnapshot]({ format })
+      if (!result.ok) {
+        throw new Error(`expected export to succeed: ${JSON.stringify(result.error)}`)
+      }
+      const view = result.data as ExportResultView
+      expect(view).toMatchObject({ format, status: 'done' })
+      expect(view.id).toEqual(expect.any(String))
+      expect(view.createdAt).toEqual(expect.any(String))
+      expect(dirname(view.path)).toBe(join(fixture.project.folderPath, 'exports'))
+      expect(existsSync(join(view.path, 'manifest.json'))).toBe(true)
+      expect(existsSync(join(view.path, bookFile))).toBe(true)
+      expect(
+        readFileSync(join(view.path, bookFile)).subarray(0, 2).toString('latin1')
+      ).toBe('PK')
+      const manifest = JSON.parse(
+        readFileSync(join(view.path, 'manifest.json'), 'utf8')
+      ) as {
+        schemaVersion: number
+        projectId: string
+        title: string
+        format: string
+        files: string[]
+      }
+      expect(manifest).toMatchObject({
+        schemaVersion: 1,
+        projectId: fixture.project.id,
+        title: fixture.project.name,
+        format,
+        files: ['manifest.json', bookFile]
+      })
+      expect(fixture.exportRecords.list(fixture.project.id)).toContainEqual({
+        id: view.id,
+        projectId: fixture.project.id,
+        format,
+        path: view.path,
+        status: 'done',
+        error: null,
+        createdAt: view.createdAt
+      })
+    }
+  })
+
   it('enforces export format and consistency gates through IPC', async () => {
     fixture.seedChapter('c1')
     commitChapterWithFacts(fixture, 'c1', [], '雨夜定稿正文。')
 
-    for (const format of ['docx', 'epub', 'pdf'] as const) {
-      expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format })).toEqual({
-        ok: false,
-        error: { code: 'INVALID_INPUT', message: '只支持导出 Markdown 或 JSON 快照' }
-      })
-    }
+    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'pdf' })).toEqual({
+      ok: false,
+      error: {
+        code: 'INVALID_INPUT',
+        message: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
+      }
+    })
 
     const now = nowIso()
     fixture.activeDb
@@ -3342,21 +3393,19 @@ describe('createIpcHandlers', () => {
       }
     })
     const rows = fixture.exportRecords.list(fixture.project.id)
-    expect(rows).toHaveLength(4)
+    expect(rows).toHaveLength(2)
     expect(rows.filter((row) => row.format === 'markdown')).toEqual([
       expect.objectContaining({
         status: 'error',
         error: '存在未解决的高严重度一致性影响项，暂不能导出'
       })
     ])
-    for (const format of ['docx', 'epub', 'pdf'] as const) {
-      expect(rows.filter((row) => row.format === format)).toEqual([
-        expect.objectContaining({
-          status: 'error',
-          error: '只支持导出 Markdown 或 JSON 快照'
-        })
-      ])
-    }
+    expect(rows.filter((row) => row.format === 'pdf')).toEqual([
+      expect.objectContaining({
+        status: 'error',
+        error: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
+      })
+    ])
     expect(rows.every((row) => !existsSync(row.path))).toBe(true)
     expect(existsSync(join(fixture.project.folderPath, 'exports'))).toBe(false)
   })
@@ -3429,9 +3478,12 @@ describe('createIpcHandlers', () => {
         error: { code: 'INVALID_INPUT', message: '驳回理由不能为空' }
       })
     }
-    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'docx' })).toEqual({
+    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'pdf' })).toEqual({
       ok: false,
-      error: { code: 'INVALID_INPUT', message: '只支持导出 Markdown 或 JSON 快照' }
+      error: {
+        code: 'INVALID_INPUT',
+        message: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
+      }
     })
   })
 

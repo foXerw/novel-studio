@@ -1729,12 +1729,12 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
 
       // Unsupported formats are rejected with typed copy, leave an error row,
       // and create no snapshot directory.
-      const docxError = await captureRejection(
-        flow.exportsService.exportSnapshot({ format: 'docx' })
+      const pdfError = await captureRejection(
+        flow.exportsService.exportSnapshot({ format: 'pdf' })
       )
-      expect(docxError).toBeInstanceOf(AppError)
-      expect(docxError.code).toBe('INVALID_INPUT')
-      expect(docxError.message).toBe('只支持导出 Markdown 或 JSON 快照')
+      expect(pdfError).toBeInstanceOf(AppError)
+      expect(pdfError.code).toBe('INVALID_INPUT')
+      expect(pdfError.message).toBe('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')
 
       const rows = flow.exportRecords.list(flow.projectId)
       expect(rows).toHaveLength(4)
@@ -1746,9 +1746,9 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
         status: 'error',
         error: '存在未解决的高严重度一致性影响项，暂不能导出'
       })
-      expect(errorRows.find((row) => row.format === 'docx')).toMatchObject({
+      expect(errorRows.find((row) => row.format === 'pdf')).toMatchObject({
         status: 'error',
-        error: '只支持导出 Markdown 或 JSON 快照'
+        error: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
       })
       expect(errorRows.every((row) => !existsSync(row.path))).toBe(true)
       expect((await readdir(exportsDir)).sort()).toEqual(
