@@ -103,7 +103,7 @@ function initializeServices(): void {
                 }
               : {
                   properties: ['openFile'],
-                  filters: [{ name: '手稿', extensions: ['md', 'markdown', 'txt'] }]
+                  filters: [{ name: '手稿', extensions: ['md', 'markdown', 'txt', 'docx'] }]
                 }
         )
         return result.canceled || result.filePaths.length === 0

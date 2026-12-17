@@ -380,7 +380,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                     className="import-input"
                     value={manuscriptPath}
                     maxLength={MAX_PATH_LENGTH}
-                    placeholder="例如：D:/手稿/第一卷.md 或 D:/手稿/第一卷"
+                    placeholder="例如：D:/手稿/第一卷.md 或 D:/手稿/第一卷.docx"
                     autoComplete="off"
                     aria-invalid={pathHint !== null}
                     onChange={(event) => updateManuscriptPath(event.target.value)}
@@ -403,7 +403,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                   </Button>
                 </div>
                 <p className="import-hint-text">
-                  支持 Markdown 或纯文本手稿；选择文件夹时会按文件名顺序解析其中的章节文件。
+                  支持 Markdown、纯文本或 DOCX 手稿；选择文件夹时会按文件名顺序解析其中的章节文件。
                 </p>
                 {pathHint !== null ? (
                   <p className="import-hint-error" role="alert">

@@ -53,6 +53,18 @@ describe('ImportPage', () => {
     expect(onBack).toHaveBeenCalledTimes(1)
   })
 
+  it('mentions DOCX manuscripts in the hint and path placeholder', () => {
+    renderImport()
+
+    expect(
+      screen.getByText('支持 Markdown、纯文本或 DOCX 手稿；选择文件夹时会按文件名顺序解析其中的章节文件。')
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('手稿文件或文件夹路径')).toHaveAttribute(
+      'placeholder',
+      '例如：D:/手稿/第一卷.md 或 D:/手稿/第一卷.docx'
+    )
+  })
+
   it('switches between manuscript and folder modes while keeping each mode input', () => {
     renderImport()
 
