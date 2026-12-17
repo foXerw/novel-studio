@@ -26,6 +26,7 @@ const EXPECTED_CHANNELS = [
   'backups:restore',
   'backups:delete',
   'backups:setRetention',
+  'backups:setPinned',
   'ai:getSettings',
   'ai:saveSettings',
   'ai:clearKey',
@@ -112,9 +113,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 85-channel contract', () => {
-    expect(values).toHaveLength(85)
-    expect(EXPECTED_CHANNELS).toHaveLength(85)
+  it('exposes exactly the 86-channel contract', () => {
+    expect(values).toHaveLength(86)
+    expect(EXPECTED_CHANNELS).toHaveLength(86)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

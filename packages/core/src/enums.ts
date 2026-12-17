@@ -369,6 +369,7 @@ export const BACKUP_REASONS = [
   'auto_close',
   'daily',
   'manual',
-  'pre_migration'
+  'pre_migration',
+  'pre_restore'
 ] as const
 export type BackupReason = (typeof BACKUP_REASONS)[number]

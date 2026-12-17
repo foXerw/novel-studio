@@ -63,6 +63,7 @@ import type {
   SaveModelPriceInput,
   SaveProjectBudgetInput,
   SetAiFeatureModelInput,
+  SetBackupPinnedInput,
   SetBackupRetentionInput,
   StaleChapterView,
   StoryDoctorAiCorrection,
@@ -139,6 +140,7 @@ import {
   ReviewRunViewSchema,
   SaveModelPriceInputSchema,
   SaveProjectBudgetInputSchema,
+  SetBackupPinnedInputSchema,
   SetBackupRetentionInputSchema,
   StaleChapterViewSchema,
   StoryDoctorAiCorrectionSchema,
@@ -2625,7 +2627,8 @@ const validBackup: BackupView = {
   schemaVersion: 8,
   sizeBytes: 4096,
   createdAt: '2026-01-02T12:00:00.000Z',
-  exists: true
+  exists: true,
+  pinned: false
 }
 
 const validBackupList: BackupListView = {
@@ -2637,15 +2640,17 @@ const validExportArchive: ExportArchiveInput = { destinationDir: 'C:/exports' }
 const validImportArchive: ImportArchiveInput = { path: 'C:/exports/star.zip' }
 const validProjectArchive: ProjectArchiveView = { path: 'C:/exports/star.zip', sizeBytes: 8192 }
 const validSetRetention: SetBackupRetentionInput = { retention: 5 }
+const validSetBackupPinned: SetBackupPinnedInput = { backupId: 'backup-1', pinned: true }
 
 describe('BACKUP_REASONS', () => {
-  it('lists the five supported backup reasons', () => {
+  it('lists the six supported backup reasons', () => {
     expect(BACKUP_REASONS).toEqual([
       'auto_open',
       'auto_close',
       'daily',
       'manual',
-      'pre_migration'
+      'pre_migration',
+      'pre_restore'
     ])
   })
 })
@@ -2680,6 +2685,13 @@ describe('BackupViewSchema', () => {
       { ...validBackup, sizeBytes: 1.5 },
       { ...validBackup, createdAt: 123 },
       { ...validBackup, exists: 'yes' },
+      { ...validBackup, pinned: 'yes' },
+      { ...validBackup, pinned: 1 },
+      (() => {
+        const withoutPinned: Partial<BackupView> = { ...validBackup }
+        delete withoutPinned.pinned
+        return withoutPinned
+      })(),
       { ...validBackup, extra: true },
       null,
       [],
@@ -2797,6 +2809,35 @@ describe('ProjectArchiveViewSchema', () => {
     ]
     for (const shape of invalidShapes) {
       expect(ProjectArchiveViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('SetBackupPinnedInputSchema', () => {
+  it('accepts pinning and unpinning a backup id', () => {
+    expect(SetBackupPinnedInputSchema.parse(validSetBackupPinned)).toEqual(validSetBackupPinned)
+    expect(SetBackupPinnedInputSchema.parse({ backupId: 'backup-2', pinned: false })).toEqual({
+      backupId: 'backup-2',
+      pinned: false
+    })
+  })
+
+  it('rejects missing, blank, mistyped, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      {},
+      { backupId: 'backup-1' },
+      { pinned: true },
+      { backupId: '', pinned: true },
+      { backupId: 42, pinned: true },
+      { backupId: 'backup-1', pinned: 'yes' },
+      { backupId: 'backup-1', pinned: 1 },
+      { backupId: 'backup-1', pinned: null },
+      { ...validSetBackupPinned, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(SetBackupPinnedInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

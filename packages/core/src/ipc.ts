@@ -51,6 +51,7 @@ import type {
   SaveModelPriceInput,
   SaveProjectBudgetInput,
   SetAiFeatureModelInput,
+  SetBackupPinnedInput,
   SetBackupRetentionInput,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView,
@@ -86,6 +87,7 @@ export const IpcChannels = {
   backupsRestore: 'backups:restore',
   backupsDelete: 'backups:delete',
   backupsSetRetention: 'backups:setRetention',
+  backupsSetPinned: 'backups:setPinned',
   aiGetSettings: 'ai:getSettings',
   aiSaveSettings: 'ai:saveSettings',
   aiClearKey: 'ai:clearKey',
@@ -174,6 +176,7 @@ export type IpcContract = {
   [IpcChannels.backupsRestore]: IpcMethod<{ backupId: string }, ProjectSummary>
   [IpcChannels.backupsDelete]: IpcMethod<{ backupId: string }, BackupListView>
   [IpcChannels.backupsSetRetention]: IpcMethod<SetBackupRetentionInput, BackupListView>
+  [IpcChannels.backupsSetPinned]: IpcMethod<SetBackupPinnedInput, BackupListView>
   [IpcChannels.aiGetSettings]: IpcMethod<void, AiSettingsView>
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>

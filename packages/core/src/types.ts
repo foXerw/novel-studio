@@ -1019,6 +1019,8 @@ export interface BackupView {
   createdAt: string
   /** False when the recorded file is no longer on disk. */
   exists: boolean
+  /** Pinned backups are skipped by automatic retention pruning. */
+  pinned: boolean
 }
 
 /** Backup list plus the project's current retention limit. */
@@ -1046,6 +1048,12 @@ export interface ProjectArchiveView {
 /** Input for updating the number of backups kept per project. */
 export interface SetBackupRetentionInput {
   retention: number
+}
+
+/** Input for pinning or unpinning a backup against automatic pruning. */
+export interface SetBackupPinnedInput {
+  backupId: string
+  pinned: boolean
 }
 
 // ---------------------------------------------------------------------------

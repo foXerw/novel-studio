@@ -152,6 +152,7 @@ import type {
   ReviewInboxVolumeView,
   ReviewIssueView,
   ReviewRunView,
+  SetBackupPinnedInput,
   SetBackupRetentionInput,
   StaleChapterView,
   StoryContract,
@@ -1502,7 +1503,8 @@ export const BackupViewSchema: z.ZodType<BackupView> = z
     schemaVersion: z.number().int().nonnegative(),
     sizeBytes: z.number().int().nonnegative(),
     createdAt: z.string(),
-    exists: z.boolean()
+    exists: z.boolean(),
+    pinned: z.boolean()
   })
   .strict()
 
@@ -1535,6 +1537,13 @@ export const ProjectArchiveViewSchema: z.ZodType<ProjectArchiveView> = z
 export const SetBackupRetentionInputSchema: z.ZodType<SetBackupRetentionInput> = z
   .object({
     retention: z.number().int().min(1).max(50)
+  })
+  .strict()
+
+export const SetBackupPinnedInputSchema: z.ZodType<SetBackupPinnedInput> = z
+  .object({
+    backupId: z.string().min(1),
+    pinned: z.boolean()
   })
   .strict()
 
