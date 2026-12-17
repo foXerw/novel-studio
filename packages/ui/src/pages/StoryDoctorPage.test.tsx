@@ -1,4 +1,5 @@
 import type {
+  JobRecord,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView
 } from '@novel-studio/core'

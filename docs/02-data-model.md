@@ -2506,6 +2506,45 @@ summary? } }` → `BlueprintView`）、`blueprint:updateBibleEntry`（`{ id, pat
   版式设置、备份锁定/定时备份、ZIP 加密、系列/多窗口、Bible/规划/锚点影响、LLM 语义影响、批量
   收件箱例外、导出取消、自动 L2、实体进展线、评测 harness、故事医生批量 UI、userData 迁移清理等）。
 
+### 4.24 M17 故事医生取消与版本差异查看（界面层）
+
+M17 为纯界面里程碑：不新增表、不改变 schema（`project.db` v8、`library.db` v3）、不新增依赖、
+不修改 core/server/IPC（保持 85 个通道），不新增持久化字段。
+
+- **逐行差异工具（`packages/ui/src/lib/textDiff.ts`）**：导出 `DiffLineKind = 'same' | 'added' |
+  'removed'`、`DiffLine { kind, text, oldLineNo: number | null, newLineNo: number | null }` 与
+  `diffLines(oldText, newText): DiffLine[]`。输入先规范化 `\r\n`/`\r` 为 `\n`；空串拆为零行（`''`
+  → `[]`），非空按 `\n` 拆分并保留空行；先裁剪公共前缀/后缀，再对中间段执行 Myers 最短编辑脚本；
+  `same` 行同时带 `oldLineNo`/`newLineNo`，`removed`（旧侧）仅带 `oldLineNo`，`added`（新侧）仅带
+  `newLineNo`；替换显示为 `removed` 后接 `added`；输出确定。
+- **故事医生取消（`StoryDoctorPage`）**：新增 `cancelling`/`cancelError` 状态；当 `jobId !== null`
+  且提案任务存活时在 `.doctor-form-actions` 显示 `取消生成` 按钮（请求中禁用并显示 `取消中…`）。
+  点击调用既有 `jobs:cancel`（`{ jobId }` → `JobRecord`）：返回 `cancelled` 时标记该 job 已处理、
+  清空 `jobId`、显示 `提案生成已取消。` 并重新启用表单；返回 `error` 时显示任务错误；返回 `done`
+  时进入完成流程；其它状态刷新任务由轮询继续处理；调用抛错时设置 `cancelError`，在告警区显示
+  `无法取消生成` + 原因并保留任务可再次取消。提交新提案时清空取消相关状态。
+- **版本差异查看器（`ChapterPage`）**：新增 `diffRevisionId: string | null` 状态，在切换章节的
+  重置副作用与 `loadRevisions` 开始处清空（回滚、定稿、版本指纹变化触发的重载都会收起差异）。
+  版本历史中每个 `!isCurrent` 且当前版本正文可用的条目显示 `查看差异`/`收起差异` 切换按钮
+  （`aria-expanded`，`rollbackBusy` 时禁用；当前版本无按钮）；展开后在该条目内渲染
+  `<div className="editor-history-diff" role="region" aria-label="版本差异：第 N 版">`，包含
+  `版本差异（当前版本 → 第 N 版）`、`+a 行 / -r 行` 汇总与 `aria-label="差异行"` 的 `<ul>`；每行
+  `className="editor-history-diff-line editor-history-diff-<kind>"`，符号列 `-`（当前版本存在而被
+  删除的行）/`+`（历史版本新增的行）/空格（未变行）加正文文本（空行渲染为空格占位）；
+  `added === 0 && removed === 0` 时改显示 `两个版本内容相同。` 且不渲染行列表。差异按
+  `diffLines(当前版本正文,
+  历史版本正文)` 计算，即旧侧 = 当前保存版本、新侧 = 所选历史版本；打开另一条目的差异替换当前
+  展开项，再次点击当前条目收起。
+- **样式（`packages/ui/src/styles/app.css`）**：新增 `.editor-history-diff`、`-title`、`-summary`、
+  `-empty`、`-lines`、`-line`、`-same`（透明/弱化）、`-added`（`--tone-ok-*`）、`-removed`
+  （`--tone-danger-*`）、`-sign`、`-text`（等宽、保留空白、可换行）。
+- **限制**：差异为逐行纯文本（无词内高亮、无相同区段折叠、不显示行号）；固定方向为当前版本 →
+  历史版本，不支持任意两历史版本互比；故事医生批量动作（批量应用/拒绝/取消）仍推迟。
+- **M18+ 推迟**：故事医生批量动作、评测 harness、规划结构编辑与影响、自动模型路由/故障切换/L1
+  token 预算/调用前成本预估、字体子集化与版式设置、导入时 AI 抽取、备份锁定与定时备份、系列/
+  多窗口、LLM 语义影响、批量收件箱其它动作、导出取消、自动 L2、userData 迁移清理等（同 §4.23
+  M17+ 列表中未在 M17 落地者）。
+
 ---
 
 ## 5. 关键查询
