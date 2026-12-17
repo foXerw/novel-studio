@@ -2541,9 +2541,54 @@ M17 为纯界面里程碑：不新增表、不改变 schema（`project.db` v8、
 - **限制**：差异为逐行纯文本（无词内高亮、无相同区段折叠、不显示行号）；固定方向为当前版本 →
   历史版本，不支持任意两历史版本互比；故事医生批量动作（批量应用/拒绝/取消）仍推迟。
 - **M18+ 推迟**：故事医生批量动作、评测 harness、规划结构编辑与影响、自动模型路由/故障切换/L1
-  token 预算/调用前成本预估、字体子集化与版式设置、导入时 AI 抽取、备份锁定与定时备份、系列/
-  多窗口、LLM 语义影响、批量收件箱其它动作、导出取消、自动 L2、userData 迁移清理等（同 §4.23
-  M17+ 列表中未在 M17 落地者）。
+  token 预算/调用前成本预估、字体子集化与版式设置、导入时 AI 抽取、独立后台定时备份与恢复审计、
+  系列/多窗口、LLM 语义影响、批量收件箱其它动作、导出取消、自动 L2、userData 迁移清理等（同
+  §4.23 M17+ 列表中未在 M17 落地者；备份锁定与预恢复自动快照已在 M18 落地，见 §4.25）。
+
+### 4.25 M18 备份锁定与恢复前自动快照
+
+M18 涉及 `library.db` v3 → v4 迁移，不改变 `project.db`（保持 v8）、不新增依赖，IPC 85 → 86。
+
+- **迁移（`packages/server/src/db/migrations/library/004_backup_pin_pre_restore.sql`）**：原地重建
+  `backups`（SQLite 无法修改 CHECK 约束）：列 `id`、`project_id`（NOT NULL，FK `projects(id)
+  ON DELETE CASCADE`）、`path`、`reason`（NOT NULL，CHECK `auto_open`/`auto_close`/`daily`/
+  `manual`/`pre_migration`/`pre_restore`）、`schema_version`、`size_bytes`、`created_at`、
+  `pinned`（`INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))`）；既有行全部保留且
+  `pinned = 0`；`backups` 无索引。Drizzle `librarySchema.backups` 同步新增 `pinned` 列。
+- **枚举/契约（core）**：`BACKUP_REASONS` 追加 `'pre_restore'`；`BackupView` 新增 `pinned:
+  boolean`；新增 `SetBackupPinnedInput { backupId: string; pinned: boolean }` 与严格 schema
+  `SetBackupPinnedInputSchema`（`backupId: z.string().min(1)`、`pinned: z.boolean()`）；新增通道
+  `backups:setPinned`（`SetBackupPinnedInput` → `BackupListView`）。`backupProjectDatabase` 新增
+  备份时 `pinned` 使用列默认值 0。
+- **仓储/注册表（`ProjectRegistry`）**：
+  - `BackupDbRow`/`toBackupView` 映射 `pinned = row.pinned === 1`。
+  - `setBackupPinned(backupId, pinned)`：未知 id → `NOT_FOUND('备份不存在')`；已存在则
+    `UPDATE backups SET pinned = ? WHERE id = ?`（1/0）。
+  - `pruneBackups(projectId)`：仅对 `pinned = 0` 的行按 `created_at DESC, rowid DESC` 应用保留数量
+    并删除更旧行与文件；锁定行永不自动清理且不计入保留数量；返回删除的未锁定行数。
+  - `deleteBackup` 不区分是否锁定（手动删除锁定备份会同时删除文件与行）。
+  - `restoreBackup(backupId)`：在目标备份校验通过（临时副本打开、迁移、`project.id` 匹配）之后、
+    关闭/替换活动数据库之前调用 `backupProjectDatabase(folderPath, 'pre_restore', { library,
+    projectId, now })` 并 `pruneBackups(projectId)`；快照创建失败抛
+    `AppError('INTERNAL', '恢复前自动备份失败，已取消恢复', error)`，不进入替换流程；校验阶段失败
+    （损坏/版本过新/项目不匹配/文件缺失/项目不存在/备份不存在）不创建快照。恢复成功后可继续恢复
+    新生成的 `pre_restore` 备份以撤销本次恢复。
+- **IPC（`backups:setPinned`）**：要求活动项目（否则 `NO_ACTIVE_PROJECT`）；备份必须属于活动项目
+  （否则 `NOT_FOUND('备份不存在')`）；非法载荷 → `INVALID_INPUT('输入参数无效')`；成功调用
+  `registry.setBackupPinned` 后返回刷新后的 `BackupListView`。
+- **界面（`BackupPage`）**：`REASON_LABELS.pre_restore = '恢复前备份'`；锁定行显示 `已锁定`
+  Badge（tone ok）；每条备份提供 `锁定`/`解锁` 按钮（`aria-pressed={backup.pinned}`），在任一
+  行操作进行中禁用，或在文件缺失且未锁定时禁用；点击调用
+  `api.backups.setPinned({ backupId, pinned: !backup.pinned })` 并采纳返回列表，成功提示
+  `已锁定备份` / `已取消锁定备份`，失败在列表操作告警区显示 `操作失败` + 错误信息。恢复确认
+  文案为 `确认恢复到此备份？当前项目数据会被覆盖，恢复前会自动创建一份备份。`；保留策略与
+  列表提示说明锁定备份不计入保留数量且不会被自动清理。`REASON_LABELS` 覆盖全部六种原因。
+- **限制**：锁定仅防自动保留清理（不阻止手动删除/恢复、不额外复制文件，随项目文件夹移动）；
+  `pre_restore` 快照与普通备份共用保留数量，保留数量过小时可能被后续创建清理；源 `project.db`
+  缺失/损坏或磁盘不可写会导致恢复被中止；不提供恢复审计日志、后台定时备份、自动备份开关、K 天
+  保留策略或备份备注/重命名。
+- **M19+ 推迟**：独立后台定时备份、自动备份开关与每 K 天保留策略、恢复审计；其余同 §4.24 中
+  未在 M18 落地者。
 
 ---
 
