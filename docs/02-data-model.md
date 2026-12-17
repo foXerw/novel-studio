@@ -2368,6 +2368,51 @@ M13 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v3�
   批量收件箱动作、自动 L2、实体进展线、评测 harness、规划/锚点编辑、故事医生批量 UI、userData
   迁移清理等）。
 
+### 4.21 M14 审阅收件箱批量驳回实现说明
+
+M14 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v3）、不新增依赖，IPC 从 82 增至
+83 个通道；批量驳回复用既有 `review_issues` 行的 `status`/`resolution_reason`/`updated_at`。
+
+- **核心契约**：`DismissInboxManyInput { issueIds: string[]; reason: string }`；
+  `DismissInboxManyInputSchema` 为严格对象：`issueIds: z.array(z.string().min(1)).min(1).max(500)`、
+  `reason: z.string().max(1000)`（不 trim，以便服务层空理由文案透出）；IPC 通道
+  `reviewsInboxDismissMany: 'reviews:inboxDismissMany'` → `IpcMethod<DismissInboxManyInput,
+  ReviewInboxView>`。非法载荷（空数组、>500 个 ID、空 ID、超长理由、缺字段/多余字段、非数组等）
+  在 IPC 层返回通用 `INVALID_INPUT('输入参数无效')`。
+- **仓库（`ReviewInboxRepository.dismissIssues(issueIds, reason)`）**：在 `db.transaction` 内逐个
+  更新 `review_issues`：`status='dismissed'`、`resolution_reason=reason`、`updated_at=nowIso()`；
+  单条 `dismissIssue` 保持原有单行更新实现与行为。
+- **服务（`LongReviewService.dismissIssues(issueIds, reason)`）**：`reason.trim()` 为空 →
+  `INVALID_INPUT('驳回理由不能为空')`；对 `issueIds` 按首次出现顺序去重，结果为空 →
+  `INVALID_INPUT('请选择要驳回的问题')`；对每个唯一 ID 在写入前依次校验：`getIssue` 为 null →
+  `NOT_FOUND('问题不存在')`，`status !== 'open'` → `INVALID_INPUT('只能驳回未处理的问题')`，
+  `layer === 'L0' && severity === 'blocker'` → `INVALID_INPUT('L0 硬冲突不能驳回，请修复或标为
+  例外')`；任一校验失败均不写入任何行（全有或全无）。全部通过后调用仓库 `dismissIssues(uniqueIds,
+  trimmed)` 并返回 `getInbox()`。既有单条 `dismissIssue` 行为与错误文案不变。
+- **IPC handler**：`reviews:inboxDismissMany` 使用 `DismissInboxManyInputSchema` 与
+  `ReviewInboxViewSchema`，调用当前项目 runtime 的 `longReviews.dismissIssues(input.issueIds,
+  input.reason)`；无活动项目时由 runtime 构建抛 `NO_ACTIVE_PROJECT`（既有机制）。UI 客户端
+  `UiApi.reviews.inboxDismissMany` 与 `mockApi` 默认实现同步。
+- **界面（`ReviewInboxPage`）**：仅 `status === 'open'` 且非 L0 硬冲突的问题卡片头部渲染复选框
+  （`aria-label="选择问题：<标题>"`）；当当前筛选结果包含可驳回问题或已选集合非空时在筛选区下方
+  渲染 `role="group" aria-label="批量驳回"` 操作条：`全选可驳回问题` 复选框（仅勾选/取消当前
+  `filteredIssues` 中的可驳回问题；无候选时禁用；仅当全部候选已选时为选中态）、`已选 N 项`
+  计数、`批量驳回原因` 输入框、`批量驳回` 按钮（批量中显示 `批量驳回中…`）。空/全空白理由点击
+  显示 `请填写批量驳回原因。`（role status）且不调用 API；成功（`api.reviews.inboxDismissMany`
+  返回刷新后的 `ReviewInboxView`）采纳收件箱、清空选择与理由并显示 `已批量驳回 N 个问题`
+  （N 为提交的选择数，role status）；失败显示 `role="alert"` 告警（`<strong>批量驳回失败</strong>`
+  + 错误信息）并保留选择与理由。批量请求进行中禁用批量操作条控件、所有问题复选框与单条驳回控件；
+  单条驳回进行中禁用批量操作条控件。切换层级/状态/严重度筛选清空选择与批量提示/错误/成功信息；
+  单条驳回成功、任务完成刷新收件箱等采纳新收件箱的路径按新收件箱中仍可驳回的 ID 裁剪已选集合。
+  新增 `.reviews-bulk*` 与 `.reviews-issue-select` 样式，复用既有设计 token。
+- **M14 明确未实现 / M15+ 推迟**：仅支持批量“驳回”单一动作（批量标为例外/修复/转候选/批量撤销
+  未实现）；共享同一驳回理由；单次最多 500 项；选择为页面本地状态（刷新/重进清空）；无并发乐观锁
+  （单进程单写约束下后写覆盖）；以及 §4.20 中其余 M15+ 推迟项（导入时 AI 抽取/Bible 生成、DOCX
+  富文本/图片与旧版 .doc 转换、自动模型路由、故障切换、按项目模型覆盖、L1 token 预算、调用前
+  成本预估、多币种、告警报表、字体子集化与版式设置、备份锁定/定时备份、ZIP 加密、系列/多窗口、
+  Bible/规划/锚点影响、LLM 语义影响、导出取消、自动 L2、实体进展线、评测 harness、规划/锚点编辑、
+  故事医生批量 UI、userData 迁移清理等）。
+
 ---
 
 ## 5. 关键查询
