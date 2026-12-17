@@ -70,6 +70,7 @@ export const MAX_BACKUP_RETENTION = 50
 export const BACKUP_RETENTION_SETTING_KEY = 'backup_retention'
 export const BACKUP_RETENTION_INVALID_MESSAGE = '备份保留数量必须是 1 到 50 之间的整数'
 const RESTORE_FAILURE_MESSAGE = '恢复备份失败，请稍后重试'
+const PRE_RESTORE_FAILED_MESSAGE = '恢复前自动备份失败，已取消恢复'
 
 export interface ProjectRegistryDeps {
   /** Already-migrated library DB; bundled migrations are re-applied idempotently. */
@@ -108,6 +109,7 @@ interface BackupDbRow {
   schema_version: number
   size_bytes: number
   created_at: string
+  pinned: number
 }
 
 interface ActiveProject {
@@ -1170,7 +1172,10 @@ export class ProjectRegistry {
     return retention
   }
 
-  /** Deletes backups older than the retention limit for one project. */
+  /**
+   * Deletes unpinned backups older than the retention limit for one project.
+   * Pinned backups are never auto-pruned and do not count toward the limit.
+   */
   pruneBackups(projectId: string): number {
     const project = this.findProject(projectId)
     const retention = this.getBackupRetention()
@@ -1179,10 +1184,11 @@ export class ProjectRegistry {
         'SELECT * FROM backups WHERE project_id = ? ORDER BY created_at DESC, rowid DESC'
       )
       .all(projectId)
-    if (rows.length <= retention) {
+    const unpinned = rows.filter((row) => row.pinned === 0)
+    if (unpinned.length <= retention) {
       return 0
     }
-    const staleRows = rows.slice(retention)
+    const staleRows = unpinned.slice(retention)
     for (const row of staleRows) {
       if (project !== null) {
         this.removeBackupFileIfOwned(project.folder_path, row.path)
@@ -1190,6 +1196,19 @@ export class ProjectRegistry {
       this.library.prepare<[string]>('DELETE FROM backups WHERE id = ?').run(row.id)
     }
     return staleRows.length
+  }
+
+  /** Pins or unpins a backup so automatic retention pruning skips it. */
+  setBackupPinned(backupId: string, pinned: boolean): void {
+    const row = this.library
+      .prepare<[string], BackupDbRow>('SELECT * FROM backups WHERE id = ?')
+      .get(backupId)
+    if (row === undefined) {
+      throw new AppError('NOT_FOUND', '备份不存在')
+    }
+    this.library
+      .prepare<[number, string]>('UPDATE backups SET pinned = ? WHERE id = ?')
+      .run(pinned ? 1 : 0, backupId)
   }
 
   /** Deletes one backup row and its file when the file lives in the project's backups dir. */
@@ -1287,6 +1306,19 @@ export class ProjectRegistry {
         }
       }
 
+      // Snapshot the current database before overwriting it so the restore
+      // itself can be undone from the backup list.
+      try {
+        backupProjectDatabase(folderPath, 'pre_restore', {
+          library: this.library,
+          projectId,
+          now: this.now
+        })
+      } catch (error) {
+        throw new AppError('INTERNAL', PRE_RESTORE_FAILED_MESSAGE, error)
+      }
+      this.pruneBackups(projectId)
+
       const wasActive = this.active?.projectId === projectId
       if (wasActive) {
         this.closeActive(false)
@@ -1373,7 +1405,8 @@ export class ProjectRegistry {
       schemaVersion: row.schema_version,
       sizeBytes: row.size_bytes,
       createdAt: row.created_at,
-      exists
+      exists,
+      pinned: row.pinned === 1
     }
   }
 

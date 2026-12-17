@@ -919,7 +919,7 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
   it('saves a style profile, injects it into preview and L1 review, and leaves absent-profile flows unchanged', async () => {
     const flow = createM6Flow()
     try {
-      expect(flow.librarySchemaVersion()).toBe(3)
+      expect(flow.librarySchemaVersion()).toBe(4)
       expect(flow.projectSchemaVersion()).toBe(8)
 
       const ch1 = flow.chapterIds.c1

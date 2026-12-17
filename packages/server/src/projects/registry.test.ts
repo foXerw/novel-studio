@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -74,6 +75,14 @@ interface Fixture {
 }
 
 const START = '2026-12-13T00:00:00.000Z'
+
+function chapterCount(database: SqliteDatabase): number {
+  return (
+    database
+      .prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM chapters')
+      .get()?.count ?? 0
+  )
+}
 
 function createFixture(): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'novel-studio-registry-'))
@@ -2649,7 +2658,13 @@ describe('ProjectRegistry backup lifecycle', () => {
           .all()
       ).toEqual([{ id: 'ch-1' }])
       expect(reopened.db.prepare<[], { id: string }>('SELECT id FROM entities').all()).toEqual([])
-      expect(fixture.registry.listBackups(created.id)).toHaveLength(backupsBefore)
+      const backupsAfterRestore = fixture.registry.listBackups(created.id)
+      expect(backupsAfterRestore).toHaveLength(backupsBefore + 1)
+      expect(backupsAfterRestore[0]).toMatchObject({
+        reason: 'pre_restore',
+        pinned: false,
+        exists: true
+      })
       expect(libraryRow(fixture.library, created.id)).toMatchObject({
         chapter_count: 1,
         word_count: 12,
@@ -2890,4 +2905,190 @@ describe('ProjectRegistry backup lifecycle', () => {
       dispose(fixture)
     }
   })
+
+  it('pins backups against retention pruning and unpins them again', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '锁定书' }))
+      fixture.registry.setBackupRetention(1)
+      fixture.nowRef.value = '2026-12-15T00:00:01.000Z'
+      const pinnedPath = fixture.registry.backup(created.id, 'manual')
+      const pinned = fixture.registry.listBackups(created.id)[0]
+      if (pinned === undefined) throw new Error('expected pinned backup')
+      expect(pinned.pinned).toBe(false)
+
+      fixture.registry.setBackupPinned(pinned.id, true)
+      expect(fixture.registry.listBackups(created.id)[0]?.pinned).toBe(true)
+      expect(newRegistry(fixture).listBackups(created.id)[0]?.pinned).toBe(true)
+
+      // Unpinned backups still follow retention; the pinned one is never pruned.
+      fixture.nowRef.value = '2026-12-15T00:00:02.000Z'
+      const secondPath = fixture.registry.backup(created.id, 'manual')
+      fixture.nowRef.value = '2026-12-15T00:00:03.000Z'
+      const thirdPath = fixture.registry.backup(created.id, 'manual')
+      let backups = fixture.registry.listBackups(created.id)
+      expect(backups.map((backup) => ({ path: backup.path, pinned: backup.pinned }))).toEqual([
+        { path: thirdPath, pinned: false },
+        { path: pinnedPath, pinned: true }
+      ])
+      expect(existsSync(secondPath)).toBe(false)
+      expect(existsSync(pinnedPath)).toBe(true)
+      expect(existsSync(thirdPath)).toBe(true)
+      expect(
+        readdirSync(join(created.folderPath, 'backups')).filter((name) => name.endsWith('.db'))
+      ).toHaveLength(2)
+
+      // Unpinning makes the backup eligible for the next prune again.
+      fixture.registry.setBackupPinned(pinned.id, false)
+      fixture.nowRef.value = '2026-12-15T00:00:04.000Z'
+      const fourthPath = fixture.registry.backup(created.id, 'manual')
+      backups = fixture.registry.listBackups(created.id)
+      expect(backups.map((backup) => backup.path)).toEqual([fourthPath])
+      expect(backups[0]?.pinned).toBe(false)
+      expect(existsSync(pinnedPath)).toBe(false)
+      expect(existsSync(thirdPath)).toBe(false)
+
+      // Manual delete still removes a pinned backup.
+      const fourth = backups[0]
+      if (fourth === undefined) throw new Error('expected fourth backup')
+      fixture.registry.setBackupPinned(fourth.id, true)
+      expect(fixture.registry.listBackups(created.id)[0]?.pinned).toBe(true)
+      fixture.registry.deleteBackup(fourth.id)
+      expect(existsSync(fourthPath)).toBe(false)
+      expect(fixture.registry.listBackups(created.id)).toEqual([])
+
+      expectRegistryError(
+        () => fixture.registry.setBackupPinned('missing-backup', true),
+        'NOT_FOUND',
+        '备份不存在'
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('snapshots the current database before restoring so a restore can be undone', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '恢复前快照书' }))
+      fixture.registry.open(created.id)
+      const active = fixture.registry.getActive()
+      if (active === null) throw new Error('expected active project')
+      insertChapter(active.db, {
+        id: 'ch-1',
+        title: '第一章',
+        wordCount: 4,
+        order: 1,
+        status: 'canon',
+        content: '最初正文'
+      })
+      fixture.nowRef.value = '2026-12-15T01:00:00.000Z'
+      fixture.registry.backup(created.id, 'manual')
+      const manual = fixture.registry.listBackups(created.id).find((b) => b.reason === 'manual')
+      if (manual === undefined) throw new Error('expected manual backup')
+
+      insertChapter(active.db, {
+        id: 'ch-2',
+        title: '第二章',
+        wordCount: 4,
+        order: 2,
+        status: 'drafting',
+        content: '后来正文'
+      })
+      expect(chapterCount(active.db)).toBe(2)
+
+      fixture.nowRef.value = '2026-12-15T01:05:00.000Z'
+      fixture.registry.restoreBackup(manual.id)
+      const afterRestore = fixture.registry.listBackups(created.id)
+      expect(afterRestore.map((backup) => backup.reason)).toEqual([
+        'pre_restore',
+        'manual',
+        'daily'
+      ])
+      const snapshot = afterRestore[0]
+      if (snapshot === undefined) throw new Error('expected pre-restore snapshot')
+      expect(snapshot).toMatchObject({ pinned: false, exists: true })
+      expect(existsSync(snapshot.path)).toBe(true)
+      const restoredActive = fixture.registry.getActive()
+      if (restoredActive === null) throw new Error('expected active project after restore')
+      expect(chapterCount(restoredActive.db)).toBe(1)
+
+      // Restoring the pre-restore snapshot brings the overwritten state back.
+      fixture.nowRef.value = '2026-12-15T01:10:00.000Z'
+      fixture.registry.restoreBackup(snapshot.id)
+      const afterUndo = fixture.registry.getActive()
+      if (afterUndo === null) throw new Error('expected active project after undo')
+      expect(chapterCount(afterUndo.db)).toBe(2)
+      expect(fixture.registry.listBackups(created.id).map((backup) => backup.reason)).toEqual([
+        'pre_restore',
+        'pre_restore',
+        'manual',
+        'daily'
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('aborts a restore when the pre-restore snapshot cannot be written', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '快照失败书' }))
+      fixture.registry.open(created.id)
+      const active = fixture.registry.getActive()
+      if (active === null) throw new Error('expected active project')
+      insertChapter(active.db, {
+        id: 'ch-1',
+        title: '第一章',
+        wordCount: 4,
+        order: 1,
+        status: 'canon',
+        content: '保留正文'
+      })
+      fixture.nowRef.value = '2026-12-15T02:00:00.000Z'
+      fixture.registry.backup(created.id, 'manual')
+      const manual = fixture.registry.listBackups(created.id).find((b) => b.reason === 'manual')
+      if (manual === undefined) throw new Error('expected manual backup')
+      fixture.registry.close()
+
+      // Relocate the backup outside the backups directory and replace the
+      // directory with a regular file so `pre_restore` snapshot creation fails.
+      const backupsDir = join(created.folderPath, 'backups')
+      const relocatedDir = join(created.folderPath, 'backups-relocated')
+      renameSync(backupsDir, relocatedDir)
+      const relocatedPath = join(relocatedDir, manual.fileName)
+      fixture.library
+        .prepare<[string, string]>('UPDATE backups SET path = ? WHERE id = ?')
+        .run(relocatedPath, manual.id)
+      writeFileSync(backupsDir, 'not a directory')
+
+      let error: unknown
+      try {
+        fixture.registry.restoreBackup(manual.id)
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('INTERNAL')
+      expect((error as AppError).message).toBe('恢复前自动备份失败，已取消恢复')
+
+      // The current database was not touched and no row or temp file was left.
+      expect(fixture.registry.listBackups(created.id)).toHaveLength(3)
+      expect(readdirSync(created.folderPath).some((name) => name.startsWith('.restore-'))).toBe(
+        false
+      )
+      fixture.registry.open(created.id)
+      const reopened = fixture.registry.getActive()
+      if (reopened === null) throw new Error('expected project to stay intact')
+      expect(chapterCount(reopened.db)).toBe(1)
+      expect(
+        reopened.db
+          .prepare<[], { id: string }>('SELECT id FROM chapters ORDER BY "order"')
+          .all()
+      ).toEqual([{ id: 'ch-1' }])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })

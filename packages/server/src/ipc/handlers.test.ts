@@ -141,6 +141,7 @@ function makeBackupView(overrides: Partial<BackupView> = {}): BackupView {
     sizeBytes: 4096,
     createdAt: '2026-01-02T12:00:00.000Z',
     exists: true,
+    pinned: false,
     ...overrides
   }
 }
@@ -173,6 +174,7 @@ class FakeProjectRegistry implements ProjectRegistryLike {
     restoreBackup: 0,
     deleteBackup: 0,
     setBackupRetention: 0,
+    setBackupPinned: 0,
     getBackupListView: 0
   }
   readonly importedFolders: string[] = []
@@ -183,6 +185,7 @@ class FakeProjectRegistry implements ProjectRegistryLike {
   readonly backupRequests: Array<{ projectId: string; reason: string }> = []
   readonly restoredBackupIds: string[] = []
   readonly deletedBackupIds: string[] = []
+  readonly pinnedRequests: Array<{ backupId: string; pinned: boolean }> = []
   retention = 5
   readonly backupViews = new Map<string, BackupListView>()
 
@@ -319,6 +322,21 @@ class FakeProjectRegistry implements ProjectRegistryLike {
         this.backupViews.set(projectId, {
           ...view,
           backups: view.backups.filter((backup) => backup.id !== backupId)
+        })
+      }
+    }
+  }
+
+  setBackupPinned(backupId: string, pinned: boolean): void {
+    this.calls.setBackupPinned += 1
+    this.pinnedRequests.push({ backupId, pinned })
+    for (const [projectId, view] of this.backupViews) {
+      if (view.backups.some((backup) => backup.id === backupId)) {
+        this.backupViews.set(projectId, {
+          ...view,
+          backups: view.backups.map((backup) =>
+            backup.id === backupId ? { ...backup, pinned } : backup
+          )
         })
       }
     }
@@ -1259,7 +1277,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(85)
+    expect(channels).toHaveLength(86)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -4717,6 +4735,51 @@ describe('createIpcHandlers', () => {
     }
   })
 
+  it('pins and unpins backups of the active project through the IPC envelope', async () => {
+    const own = makeBackupView({ id: 'backup-1', projectId: fixture.project.id })
+    fixture.registry.backupViews.set(
+      fixture.project.id,
+      makeBackupListView({ backups: [own], retention: 5 })
+    )
+
+    expect(
+      await fixture.handlers[IpcChannels.backupsSetPinned]({ backupId: own.id, pinned: true })
+    ).toEqual({
+      ok: true,
+      data: { backups: [{ ...own, pinned: true }], retention: 5 }
+    })
+    expect(fixture.registry.pinnedRequests).toEqual([{ backupId: own.id, pinned: true }])
+
+    expect(
+      await fixture.handlers[IpcChannels.backupsSetPinned]({ backupId: own.id, pinned: false })
+    ).toEqual({
+      ok: true,
+      data: { backups: [{ ...own, pinned: false }], retention: 5 }
+    })
+    expect(fixture.registry.pinnedRequests).toEqual([
+      { backupId: own.id, pinned: true },
+      { backupId: own.id, pinned: false }
+    ])
+
+    expect(
+      await fixture.handlers[IpcChannels.backupsSetPinned]({ backupId: 'foreign-backup', pinned: true })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '备份不存在' } })
+    expect(fixture.registry.pinnedRequests).toHaveLength(2)
+
+    for (const payload of [
+      undefined,
+      {},
+      { backupId: 'backup-1' },
+      { backupId: '', pinned: true },
+      { backupId: 42, pinned: true },
+      { backupId: 'backup-1', pinned: 'yes' },
+      { backupId: 'backup-1', pinned: true, extra: true }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.backupsSetPinned](payload)).toEqual(INVALID_INPUT)
+    }
+    expect(fixture.registry.pinnedRequests).toHaveLength(2)
+  })
+
   it('requires an active project for backup list, create, restore, delete, and retention', async () => {
     fixture.registry.activeProject = null
     expect(await fixture.handlers[IpcChannels.backupsList](undefined)).toEqual(NO_ACTIVE_PROJECT)
@@ -4730,6 +4793,9 @@ describe('createIpcHandlers', () => {
     expect(await fixture.handlers[IpcChannels.backupsSetRetention]({ retention: 3 })).toEqual(
       NO_ACTIVE_PROJECT
     )
+    expect(
+      await fixture.handlers[IpcChannels.backupsSetPinned]({ backupId: 'backup-1', pinned: true })
+    ).toEqual(NO_ACTIVE_PROJECT)
   })
 
   it('maps backup operation errors through the IPC envelope', async () => {

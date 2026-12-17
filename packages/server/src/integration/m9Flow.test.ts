@@ -277,7 +277,14 @@ describe('M9 backup, restore, and project archive flow', () => {
         '第一章 雨夜',
         '第二章 归途'
       ])
-      expect(env.registry.listBackups(project.id)).toHaveLength(backupsBeforeRestore)
+      expect(env.registry.listBackups(project.id)).toHaveLength(backupsBeforeRestore + 1)
+      expect(env.registry.listBackups(project.id).map((backup) => backup.reason)).toEqual([
+        'pre_restore',
+        'auto_open',
+        'auto_close',
+        'manual',
+        'daily'
+      ])
       const libraryRow = env.library
         .prepare<[string], { chapter_count: number; word_count: number; schema_version: number }>(
           'SELECT chapter_count, word_count, schema_version FROM projects WHERE id = ?'
@@ -302,7 +309,7 @@ describe('M9 backup, restore, and project archive flow', () => {
       const newestPath = env.registry.backup(project.id, 'manual')
       backups = env.registry.listBackups(project.id)
       expect(backups).toHaveLength(2)
-      expect(backups.map((backup) => backup.reason)).toEqual(['manual', 'auto_open'])
+      expect(backups.map((backup) => backup.reason)).toEqual(['manual', 'pre_restore'])
       expect(backups[0]?.path).toBe(newestPath)
       expect(backups.every((backup) => backup.exists)).toBe(true)
       expect(existsSync(dailyBackupPath)).toBe(false)

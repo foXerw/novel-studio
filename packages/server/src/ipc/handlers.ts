@@ -45,6 +45,7 @@ import {
   ReviewInboxViewSchema,
   SaveModelPriceInputSchema,
   SaveProjectBudgetInputSchema,
+  SetBackupPinnedInputSchema,
   SetBackupRetentionInputSchema,
   StoryDoctorRunDetailViewSchema,
   StoryDoctorRunSummaryViewSchema,
@@ -143,6 +144,7 @@ export interface ProjectRegistryLike {
   restoreBackup(backupId: string): ProjectSummary
   deleteBackup(backupId: string): void
   setBackupRetention(retention: number): number
+  setBackupPinned(backupId: string, pinned: boolean): void
 }
 
 export interface AiSettingsLike {
@@ -802,6 +804,20 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => {
         const active = requireActiveProject()
         deps.registry.setBackupRetention(input.retention)
+        return deps.registry.getBackupListView(active.summary.id)
+      }
+    ),
+
+    [IpcChannels.backupsSetPinned]: handle(
+      SetBackupPinnedInputSchema,
+      BackupListViewOutput,
+      (input) => {
+        const active = requireActiveProject()
+        const backups = deps.registry.getBackupListView(active.summary.id).backups
+        if (!backups.some((backup) => backup.id === input.backupId)) {
+          throw new AppError('NOT_FOUND', '备份不存在')
+        }
+        deps.registry.setBackupPinned(input.backupId, input.pinned)
         return deps.registry.getBackupListView(active.summary.id)
       }
     ),
