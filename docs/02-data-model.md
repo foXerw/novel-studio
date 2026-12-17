@@ -2469,6 +2469,43 @@ M15 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v3�
   系列/多窗口、Bible/规划/锚点影响、LLM 语义影响、导出取消、自动 L2、实体进展线、评测 harness、
   规划/锚点编辑、故事医生批量 UI、userData 迁移清理等）。
 
+### 4.23 M16 蓝图内联编辑补全（界面层）
+
+M16 为纯界面里程碑：不新增表、不改变 schema（`project.db` v8、`library.db` v3）、不新增依赖、
+不修改 core/server/IPC（保持 85 个通道）；复用既有 `blueprint:updateEntity`（`{ id, patch: { name?,
+summary? } }` → `BlueprintView`）、`blueprint:updateBibleEntry`（`{ id, patch: { title?, content? } }`）
+与 `blueprint:updatePlanItem`（`{ id, patch: { title?, summary? } }`，章节已开始生成时服务端返回
+`INVALID_INPUT('章节已开始生成，不能直接修改规划')`）。
+
+- **组件（`packages/ui/src/components/`）**：`CharacterRow`、`BibleRow`、`PlanTree` 从只读卡片/占位
+  按钮改为带内联编辑表单（沿用 `AnchorRow` 的编辑模式与 `.anchor-edit`/`.anchor-field` 样式类）：
+  - `CharacterRow` 新增必填 props `disabled`、`busy`、`onSave(entityId, { name, summary }) =>
+    Promise<boolean>`；表单标签 `名称`/`摘要`，空名称字段错误 `实体名称不能为空`，标题 `编辑实体`，
+    按钮 `保存`/`取消`，Esc 取消，编辑按钮 `aria-label="编辑实体：<名称>"`。
+  - `BibleRow` 新增 `disabled`、`busy`、`onSave(entryId, { title, content })`；表单标签 `标题`/`内容`，
+    空标题错误 `设定标题不能为空`，标题 `编辑设定`，编辑按钮 `aria-label="编辑设定：<标题>"`。
+  - `PlanTree` props 扩展为 `{ items, disabled?: boolean; busy?: boolean; onSave?(itemId,
+    { title, summary }): Promise<boolean> }`，递归节点共享 props；表单标签 `标题`/`摘要`，空标题
+    错误 `规划标题不能为空`，标题 `编辑规划`，编辑按钮 `aria-label="编辑规划：<标题>"`；`onSave`
+    缺失时编辑按钮禁用。所有组件在 `disabled` 变为 true 时自动关闭已打开表单；保存提交 trim 后
+    字段，`onSave` 返回 `true` 才关闭表单，`false` 保留表单与输入；保存中输入/按钮禁用。
+- **页面（`BlueprintPage`）**：新增 `saveEntity`/`saveBibleEntry`/`savePlanItem`，在
+  `view === null || view.approved || busy` 时直接返回 false；`pending` 使用 `entity-edit:<id>`/
+  `bible-edit:<id>`/`plan-edit:<id>` 串行互斥；成功采纳返回的 `BlueprintView`，失败在既有操作告警
+  中显示 `保存实体失败：<msg>` / `保存设定失败：<msg>` / `保存规划失败：<msg>`。渲染时将
+  `disabled={view.approved}`、`busy` 与对应 `onSave` 传给三类行/树；分块“重新生成（M2）”占位按钮
+  保持禁用；既有锚点批准/编辑行为不变。
+- **锁定与限制**：批准后的编辑锁定仅在界面层（与锚点一致），服务端 update 通道未校验蓝图批准
+  状态，直接 IPC 调用仍可修改；实体不可改类型/别名/状态，Bible 不可改 `kind`/关联实体，规划项不可
+  增删/重排/编辑 beats 与状态；一句话核心与故事契约仍只读；编辑仅更新 `updated_at`，无编辑历史、
+  无乐观并发（页面内 `busy` 互斥，后写覆盖）；无分块重新生成与规划/锚点/Bible 变更影响/提案流程；
+  无批量编辑。
+- **M17+ 推迟**：规划结构编辑（增删节点、重排、beats/状态）、规划/锚点/Bible 变更影响与提案、分块
+  重新生成、实体类型/别名编辑与合并；以及 §4.22 中其余 M17+ 推迟项（自动模型路由、故障切换、
+  按功能/按项目选择不同服务商、L1 token 预算、调用前成本预估、多币种、告警报表、字体子集化与
+  版式设置、备份锁定/定时备份、ZIP 加密、系列/多窗口、Bible/规划/锚点影响、LLM 语义影响、批量
+  收件箱例外、导出取消、自动 L2、实体进展线、评测 harness、故事医生批量 UI、userData 迁移清理等）。
+
 ---
 
 ## 5. 关键查询
