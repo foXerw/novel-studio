@@ -434,4 +434,69 @@ describe('BackupPage', () => {
     expect(setPinned).toHaveBeenCalledTimes(2)
   })
 
+
+  it('loads the automatic backup switch, saves a toggled value, and shows busy and success states', async () => {
+    const pending = deferred<{ autoBackup: boolean }>()
+    const getAutoBackup = vi.fn<UiApi['backups']['getAutoBackup']>(async () => ({
+      autoBackup: true
+    }))
+    const setAutoBackup = vi.fn<UiApi['backups']['setAutoBackup']>(() => pending.promise)
+    renderBackup({
+      backups: {
+        list: async () => makeBackupListView({ backups: [sampleBackup()], retention: 5 }),
+        getAutoBackup,
+        setAutoBackup
+      }
+    })
+
+    expect(await screen.findByText('手动备份')).toBeInTheDocument()
+    expect(getAutoBackup).toHaveBeenCalledTimes(1)
+    const checkbox = screen.getByRole('checkbox', { name: '启用自动备份' })
+    expect(checkbox).toBeChecked()
+    const saveButton = screen.getByRole('button', { name: '保存自动备份设置' })
+    expect(saveButton).toBeEnabled()
+
+    fireEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(saveButton)
+
+    expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: false })
+    expect(saveButton).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '立即备份' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: '启用自动备份' })).toBeDisabled()
+
+    pending.resolve({ autoBackup: false })
+    expect(await screen.findByText('自动备份设置已保存')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '启用自动备份' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '启用自动备份' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '保存自动备份设置' })).toBeEnabled()
+  })
+
+  it('shows an automatic backup save error and keeps the chosen value for retry', async () => {
+    const setAutoBackup = vi
+      .fn<UiApi['backups']['setAutoBackup']>()
+      .mockRejectedValue(new UiError('INTERNAL', '磁盘已满'))
+    renderBackup({
+      backups: {
+        list: async () => makeBackupListView({ backups: [sampleBackup()], retention: 5 }),
+        getAutoBackup: async () => ({ autoBackup: false }),
+        setAutoBackup
+      }
+    })
+
+    expect(await screen.findByText('手动备份')).toBeInTheDocument()
+    const checkbox = screen.getByRole('checkbox', { name: '启用自动备份' })
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByRole('button', { name: '保存自动备份设置' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存失败')
+    expect(alert).toHaveTextContent('磁盘已满')
+    expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: true })
+    expect(screen.getByRole('checkbox', { name: '启用自动备份' })).toBeChecked()
+    expect(screen.getByRole('button', { name: '保存自动备份设置' })).toBeEnabled()
+  })
+
 })

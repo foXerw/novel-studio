@@ -193,6 +193,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { backupId: 'backup-1', pinned: true }
   },
   {
+    name: 'backups.getAutoBackup',
+    run: (api) => api.backups.getAutoBackup(),
+    channel: 'backups:getAutoBackup',
+    payload: undefined
+  },
+  {
+    name: 'backups.setAutoBackup',
+    run: (api) => api.backups.setAutoBackup({ autoBackup: false }),
+    channel: 'backups:setAutoBackup',
+    payload: { autoBackup: false }
+  },
+  {
     name: 'ai.getSettings',
     run: (api) => api.ai.getSettings(),
     channel: 'ai:getSettings',

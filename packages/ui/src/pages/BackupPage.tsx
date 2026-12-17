@@ -59,6 +59,11 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
   const [listActionSuccess, setListActionSuccess] = useState<string | null>(null)
   const [listActionError, setListActionError] = useState<string | null>(null)
 
+  const [autoBackupInput, setAutoBackupInput] = useState(true)
+  const [autoSaving, setAutoSaving] = useState(false)
+  const [autoSuccess, setAutoSuccess] = useState<string | null>(null)
+  const [autoError, setAutoError] = useState<string | null>(null)
+
   const [exporting, setExporting] = useState(false)
   const [exportSuccess, setExportSuccess] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
@@ -68,12 +73,14 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
     let active = true
     setState({ status: 'loading' })
 
-    api.backups
-      .list()
-      .then((view) => {
+    Promise.all([api.backups.list(), api.backups.getAutoBackup()])
+      .then(([view, autoBackup]) => {
         if (!active) return
         setState({ status: 'ready', view })
         setRetentionInput(String(view.retention))
+        setAutoBackupInput(autoBackup.autoBackup)
+        setAutoSuccess(null)
+        setAutoError(null)
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -86,7 +93,8 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
   }, [api, attempt])
 
   const readyView = state.status === 'ready' ? state.view : null
-  const anyBusy = backingUp || savingRetention || actionBusyId !== null || exporting
+  const anyBusy =
+    backingUp || savingRetention || autoSaving || actionBusyId !== null || exporting
 
   async function handleCreateBackup() {
     if (backingUp || anyBusy) return
@@ -130,6 +138,22 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
       setRetentionError(errorMessage(error))
     } finally {
       setSavingRetention(false)
+    }
+  }
+
+  async function handleSaveAutoBackup() {
+    if (autoSaving || anyBusy) return
+    setAutoSuccess(null)
+    setAutoError(null)
+    setAutoSaving(true)
+    try {
+      const view = await api.backups.setAutoBackup({ autoBackup: autoBackupInput })
+      setAutoBackupInput(view.autoBackup)
+      setAutoSuccess('自动备份设置已保存')
+    } catch (error) {
+      setAutoError(errorMessage(error))
+    } finally {
+      setAutoSaving(false)
     }
   }
 
@@ -352,6 +376,48 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
                     <div className="alert-body">
                       <strong>保存失败</strong>
                       <p>{retentionError}</p>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="import-field">
+                <label className="backup-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={autoBackupInput}
+                    disabled={anyBusy}
+                    onChange={(event) => {
+                      setAutoBackupInput(event.target.checked)
+                      setAutoSuccess(null)
+                      setAutoError(null)
+                    }}
+                  />
+                  <span>启用自动备份</span>
+                </label>
+                <p className="import-hint-text">
+                  开启后，打开项目、关闭项目以及每日首次打开时会自动创建备份；手动备份、迁移前备份与恢复前备份不受影响。
+                </p>
+                <div className="import-actions">
+                  <Button
+                    onClick={() => {
+                      void handleSaveAutoBackup()
+                    }}
+                    disabled={autoSaving || anyBusy}
+                  >
+                    {autoSaving ? '保存中…' : '保存自动备份设置'}
+                  </Button>
+                  {autoSuccess !== null ? (
+                    <p className="backup-success" role="status">
+                      {autoSuccess}
+                    </p>
+                  ) : null}
+                </div>
+                {autoError !== null ? (
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-body">
+                      <strong>保存失败</strong>
+                      <p>{autoError}</p>
                     </div>
                   </div>
                 ) : null}

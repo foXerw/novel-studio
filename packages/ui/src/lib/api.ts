@@ -55,6 +55,10 @@ export interface UiApi {
       input: IpcInput<'backups:setRetention'>
     ): Promise<IpcOutput<'backups:setRetention'>>
     setPinned(input: IpcInput<'backups:setPinned'>): Promise<IpcOutput<'backups:setPinned'>>
+    getAutoBackup(): Promise<IpcOutput<'backups:getAutoBackup'>>
+    setAutoBackup(
+      input: IpcInput<'backups:setAutoBackup'>
+    ): Promise<IpcOutput<'backups:setAutoBackup'>>
   }
   ai: {
     getSettings(): Promise<IpcOutput<'ai:getSettings'>>
@@ -235,7 +239,9 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       restore: (input) => call('backups:restore', input),
       delete: (input) => call('backups:delete', input),
       setRetention: (input) => call('backups:setRetention', input),
-      setPinned: (input) => call('backups:setPinned', input)
+      setPinned: (input) => call('backups:setPinned', input),
+      getAutoBackup: () => call('backups:getAutoBackup', undefined),
+      setAutoBackup: (input) => call('backups:setAutoBackup', input)
     },
     ai: {
       getSettings: () => call('ai:getSettings', undefined),
