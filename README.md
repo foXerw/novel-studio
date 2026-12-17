@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M14 审阅收件箱批量驳回**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M15 项目级模型覆盖**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -43,13 +43,18 @@ A4 排版与分页，沿用 canon-only 快照、阻断门禁与导出账本，�
 L0 硬冲突均整批拒绝且不产生部分更新）后在一个事务内全部置为已驳回并返回刷新后的收件箱；审阅
 收件箱页为可驳回的待处理问题增加复选框与“批量驳回”操作条（仅对当前筛选下的可驳回问题全选、
 已选计数、共享理由、本地空理由校验、成功/失败/进行中状态，筛选变化清空选择，单条/刷新后裁剪
-选择）。
+选择）之上，M15 再加入项目级按功能模型覆盖：每个项目可在“成本与预算”页为 8 个可路由 AI 功能
+单独覆盖模型（存于 `project.ai_settings_json.modelOverrides`，与项目预算 `budget` 共存互不覆盖），
+调用解析优先级为“项目覆盖 → 全局按功能覆盖 → 服务商默认模型”，项目 runtime 每次调用按活动项目
+数据库解析并仍经过预算守卫；新增 `ai:getProjectFeatureModels`/`ai:setProjectFeatureModel` 通道
+（IPC 83 → 85，需要活动项目），“成本与预算”页新增“项目模型覆盖”区块显示全局模型、生效模型与
+价格档位提示并支持保存/清除。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/重试、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、评测 harness、规划/锚点编辑、系列/多窗口、备份锁定/独立于打开的后台定时备份、
-userData 路径迁移/清理留待 M15+。
+userData 路径迁移/清理留待 M16+。
 
 ## 环境要求
 
@@ -367,7 +372,20 @@ npm run typecheck && npm test && npm run lint && npm run build
     的问题（不含 L0 硬冲突）；对一条问题使用单条“驳回 → 确认驳回”，确认成功后剩余的批量选择被
     保留且计数减少；后端若返回错误（例如并发下问题已被处理）确认显示 `批量驳回失败` 告警并保留
     选择与理由。
-37. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+37. M15 项目级模型覆盖：保持设置页全局“按功能模型覆盖”为某功能（如蓝图）设置了全局模型；
+    打开一个项目并进入工作室“成本”页，确认新增“项目模型覆盖”卡片列出 8 个功能，每行显示
+    `全局模型：<全局覆盖或未设置>`、`生效模型：<项目覆盖 ?? 全局模型 ?? 默认服务商默认模型>` 与
+    对应价格档位提示（无价格档位显示 `未配置价格档位`）；为“蓝图”填写另一个已配置价格的模型
+    并点“保存”，确认提示 `项目模型已保存`、生效模型/价格提示更新且 `project.ai_settings_json`
+    同时保留项目预算与 `modelOverrides`；运行一次蓝图 intake 确认用量/成本记录使用项目模型与
+    其价格；点“清除”确认提示 `已恢复全局/默认模型`、生效模型回退到全局模型（若全局未设置则回退
+    到服务商默认模型）；关闭并重新打开项目后确认项目覆盖仍在；空白/超过 100 字保存分别提示
+    `请输入模型名称` / `模型名称不能超过 100 字`。
+38. M15 路由与预算组合：在项目模型覆盖生效时把全局预算设为“阻断”且设为 0（并确保项目预算覆盖
+    已清空或为 0），触发 AI 任务确认仍提示 `本月 AI 预算已用尽（已用 ¥x.xx / 预算 ¥0.00），
+    本次调用已阻止` 且不新增用量行；未打开项目时直接调用项目模型接口返回
+    `请先打开一个项目`。
+39. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -1389,7 +1407,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   无批量操作审计新增（仅沿用问题行 `resolution_reason` 与 `updated_at`）。
 - **M15+ 推迟**：批量收件箱例外/修复/转候选与批量撤销、导出取消；导入时 AI 抽取/Bible 生成、
   DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；自动模型路由（启发式/按复杂度）、服务商级
-  故障切换/重试/降级、按功能选择不同服务商、按项目模型覆盖、L1 审阅上下文 token 预算、调用前
+  故障切换/重试/降级、按功能选择不同服务商、L1 审阅上下文 token 预算、调用前
   成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化与字体/
   版式设置（UI 字体选择、自定义页边距/字号/纸张/竖排/PDF/A）、封面/插图/目录页/书签/页眉页脚、
   PDF 加密；备份锁定/置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与
@@ -1400,8 +1418,75 @@ npm run typecheck && npm test && npm run lint && npm run build
   手动冒烟（不启动 Electron 且无真实 provider/key），M14 批量驳回不依赖 AI，行为由
   `m14Flow.test.ts`、服务/IPC/UI 自动化测试与构建覆盖。
 
+## M15 范围与限制
+
+- **已实现（M15）**：项目级按功能模型覆盖。`AiSettingsService` 新增
+  `getProjectFeatureModels(projectDb)`、`setProjectFeatureModel(projectDb, input)` 与
+  `resolveForFeature(feature, projectDb?)`：项目覆盖存于 `project.ai_settings_json.modelOverrides`
+  的稀疏 `{ feature: trimmedModel }`，与 `budget` 及其它键合并保留，清空后移除空 `modelOverrides`
+  并更新 `project.updated_at`；调用解析优先级为项目覆盖 → 全局 `ai.featureModels` 覆盖 → 服务商
+  `defaultModel`，显式 `resolve(providerId?, modelOverride?)` 与无 `projectDb` 的
+  `resolveForFeature(feature)` 行为不变。新增 2 个 IPC 通道（83 → 85）：
+  `ai:getProjectFeatureModels`（`void` → `ProjectFeatureModelView[]`）与
+  `ai:setProjectFeatureModel`（`SetAiFeatureModelInput` → `ProjectFeatureModelView[]`），均需活动
+  项目（否则 `NO_ACTIVE_PROJECT`），非法载荷返回通用 `INVALID_INPUT('输入参数无效')`。项目
+  runtime 的 `resolveAi(feature)` 传入活动项目数据库 `activeDb`，再经预算守卫包装；“成本与预算”
+  页新增“项目模型覆盖”卡片（8 个功能行的全局模型、项目输入、生效模型、价格档位提示、保存/清除、
+  本地校验与成功/失败/进行中状态）。无 schema 迁移、无新依赖（`project.db` 保持 v8、`library.db`
+  保持 v3）。
+- **存储、校验与解析**：`getProjectFeatureModels(projectDb)` 返回按 `AI_ROUTING_FEATURES` 顺序的
+  `ProjectFeatureModelView { feature, globalModel, projectModel }`；项目设置 JSON 损坏/非对象/
+  `modelOverrides` 非对象/未知功能键/空白或超长值均视为未设置（合法值读取时 trim）；项目行缺失时
+  读取返回全部 `projectModel: null` 的 8 行，写入为无效果 UPDATE 仍返回当前行。`setProjectFeatureModel`
+  校验规则与全局 `setFeatureModel` 一致：非法功能 → `INVALID_INPUT('AI 功能无效')`；`model` 为
+  `null` 清除该覆盖，字符串 trim 后须 1–100 字否则 → `INVALID_INPUT('模型名称不能为空且不超过
+  100 字')`；失败不修改 `project.ai_settings_json`。`resolveForFeature(feature, projectDb?)` 先查
+  项目覆盖，再查全局覆盖，均无则回退服务商默认模型；服务商不存在/未配置 Key/已停用错误路径与
+  M12 一致。
+- **IPC 与界面**：`ProjectFeatureModelViewSchema` 为严格对象（功能枚举、`globalModel`/`projectModel`
+  为 `trim().min(1).max(100).nullable()`）；`AiSettingsLike` 新增三个项目感知方法，IPC handler
+  `ai:getProjectFeatureModels`/`ai:setProjectFeatureModel` 通过 `requireActiveProject()` 传入
+  `active.db`；`UiApi.ai.getProjectFeatureModels`/`setProjectFeatureModel`、`mockApi` 工厂
+  `makeProjectFeatureModelView`/`makeProjectFeatureModelList` 与默认实现同步；`api.test` 86→88
+  （+2）。`BudgetPage` 并行加载概览、项目功能模型、设置与价格档位，
+  新增“项目模型覆盖”卡片：每行功能中文标签、输入框标签 `<功能>项目模型`（placeholder `留空跟随
+  全局/默认模型`）、`全局模型：<覆盖或未设置>`、`生效模型：<project ?? global ?? defaultModel ??
+  未配置>`、生效模型价格提示（找到价格档位时 `输入 ¥x / 百万 · 输出 ¥y / 百万` 并可选追加
+  ` · 缓存输入 ¥z / 百万`；否则 `未配置价格档位`；无生效模型时不显示价格行）、`保存`/`清除`
+  按钮（无项目覆盖时清除禁用；请求中所有行输入与按钮禁用、该行保存按钮显示 `保存中…`）。本地
+  校验 `请输入模型名称` / `模型名称不能超过 100 字`；成功提示 `项目模型已保存` / `已恢复全局/默认
+  模型`；API 失败显示 `操作失败` 告警（`保存模型失败：<msg>` / `清除模型失败：<msg>`）。既有
+  月度概览、按功能花费与项目预算覆盖行为/文案保持不变。无新依赖、无 Tailwind。
+- **测试**：`schemas` +2（`ProjectFeatureModelViewSchema` 接受/拒绝）与 `ipc` 通道数 85；
+  `settings` 31→39（+8：默认 8 行、全局覆盖反映、稀疏项目覆盖持久化/保留预算与其它键/清除、损坏
+  与非法条目回退、非法功能/模型拒绝不写入、三级优先级与显式 resolve 不受影响、服务商错误保持、
+  项目行缺失）；`handlers` 97→99（+2：项目覆盖通道列表/设置/清除/严格校验/无活动项目门禁；
+  项目覆盖→全局覆盖→默认模型路由往返且预算阻断仍生效）；`api.test` 86→88（+2）；`BudgetPage`
+  14→21（+7：8 行渲染与全局/生效/价格提示、保存更新、清除回退、本地校验、保存/清除错误、进行中
+  禁用、无默认模型时未配置）；新增 `packages/server/src/integration/m15Flow.test.ts` 1 个端到端
+  场景。
+- **限制与边界**：项目覆盖只替换模型名，服务商/Base URL/Key 仍使用默认服务商；模型名仍为不透明
+  字符串，不校验服务商模型列表；无项目级 provider 选择、无按功能选择不同服务商、无自动模型路由
+  或故障切换；项目覆盖只影响之后的调用，不追溯修改历史运行/用量/草稿元数据；`plan`/`summary`/
+  `import`/`other` 不在可路由列表；`testConnection` 不受路由/预算影响；项目预算与项目模型共享
+  `project.ai_settings_json`，所有写入都基于当前 JSON 合并并更新 `updated_at`（并发窗口下后写
+  覆盖，遵循单进程约束）；关闭项目后项目覆盖接口返回 `NO_ACTIVE_PROJECT`；设置页“按功能模型覆盖”
+  仅管理全局层，项目覆盖仅在已打开项目的“成本与预算”页编辑。
+- **M16+ 推迟**：自动模型路由（启发式/按复杂度）、服务商级故障切换/重试/降级、按功能选择不同
+  服务商、L1 审阅上下文 token 预算、调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/
+  自动拉取、服务商级独立预算/多级预算与告警、成本报表/图表导出；字体子集化与字体/版式设置
+  （UI 字体选择、自定义页边距/字号/纸张/竖排/PDF/A）、封面/插图/目录页/书签/页眉页脚、PDF 加密；
+  导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；备份锁定/置顶、
+  独立后台定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/
+  其它压缩算法；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；批量收件箱例外/
+  修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；
+  规划/锚点编辑；故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+- **手动冒烟（M15，可选）**：见上方“手动冒烟（Electron）”步骤 37–38；本环境未执行 Electron
+  手动冒烟（不启动 Electron 且无真实 provider/key），M15 项目模型覆盖不依赖真实网络，行为由
+  `m15Flow.test.ts`、服务/IPC/UI 自动化测试与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M14 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M15 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

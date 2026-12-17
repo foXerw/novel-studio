@@ -2312,7 +2312,7 @@ IPC 从 80 增至 82 个通道。
   显示 `操作失败` + `保存模型失败：<msg>` / `清除模型失败：<msg>`；请求进行中禁用整组功能行输入与
   按钮，该行保存按钮显示 `保存中…`。
 - **M12 明确未实现 / M13+ 推迟**：自动模型路由（按复杂度/成本启发式）、服务商级故障切换/重试/
-  降级、按功能选择不同服务商、按项目模型覆盖（`project.ai_settings_json.modelOverrides` 未启用）、
+  降级、按功能选择不同服务商、按项目模型覆盖（已在 M15 落地，见 §4.22）、
   L1 审阅上下文 token 预算、调用前成本预估与 Token 上限、多币种/汇率、价格预设/自动拉取、成本
   告警/报表；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份
   开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
@@ -2412,6 +2412,62 @@ M14 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v3�
   成本预估、多币种、告警报表、字体子集化与版式设置、备份锁定/定时备份、ZIP 加密、系列/多窗口、
   Bible/规划/锚点影响、LLM 语义影响、导出取消、自动 L2、实体进展线、评测 harness、规划/锚点编辑、
   故事医生批量 UI、userData 迁移清理等）。
+
+### 4.22 M15 项目级按功能模型覆盖实现说明
+
+M15 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v3）、不新增依赖，IPC 从 83 增至
+85 个通道；项目级覆盖复用 `project.ai_settings_json` 中 M11 预留的 `modelOverrides` 键，与项目
+`budget` 共存。
+
+- **核心契约**：`ProjectFeatureModelView { feature: AiRoutingFeature; globalModel: string | null;
+  projectModel: string | null }`；`ProjectFeatureModelViewSchema` 为严格对象（`feature` 使用
+  `AiRoutingFeatureSchema`，`globalModel`/`projectModel` 为 `z.string().trim().min(1).max(100)
+  .nullable()`）；输入复用 `SetAiFeatureModelInput`/`SetAiFeatureModelInputSchema`。IPC 新增
+  `aiGetProjectFeatureModels: 'ai:getProjectFeatureModels'`（`void` → `ProjectFeatureModelView[]`）
+  与 `aiSetProjectFeatureModel: 'ai:setProjectFeatureModel'`（`SetAiFeatureModelInput` →
+  `ProjectFeatureModelView[]`）。
+- **存储与解析（`AiSettingsService`）**：`project.ai_settings_json` 中 `modelOverrides` 为稀疏
+  `{ feature: trimmedModel }` JSON 对象；读取时损坏 JSON/非对象/`modelOverrides` 非对象/未知功能
+  键/空白或超长值均视为未设置，合法值 trim 后采用；`budget` 等其它键在写入时合并保留。
+  `getProjectFeatureModels(projectDb)` 返回按 `AI_ROUTING_FEATURES` 顺序的 8 行，组合全局
+  `ai.featureModels`（`globalModel`）与项目 `modelOverrides`（`projectModel`）；项目行缺失时
+  `projectModel` 全为 null。`setProjectFeatureModel(projectDb, input)` 与全局 `setFeatureModel`
+  使用同一校验：非法功能 → `INVALID_INPUT('AI 功能无效')`，`model` 为 `null` 清除，字符串 trim 后
+  须 1–100 字否则 → `INVALID_INPUT('模型名称不能为空且不超过 100 字')`，失败不改动项目设置；成功
+  时若覆盖非空写入 `modelOverrides`，全空删除 `modelOverrides` 键，执行
+  `UPDATE project SET ai_settings_json = ?, updated_at = nowIso()` 并返回刷新后列表。项目行不存在
+  时 UPDATE 无效果、返回的 `projectModel` 仍为 null。`resolveForFeature(feature, projectDb?)` 取
+  `项目覆盖 ?? 全局覆盖 ?? undefined` 作为 `modelOverride` 调用既有 `resolve(undefined, override)`
+  （最终回退服务商 `defaultModel`）；未传 `projectDb` 时保持 M12 全局行为；显式
+  `resolve(providerId?, modelOverride?)` 不受影响；服务商不存在/无 Key/已停用错误路径不变。
+- **IPC 与运行时**：`AiSettingsLike` 新增 `getProjectFeatureModels(projectDb)`、
+  `setProjectFeatureModel(projectDb, input)` 与 `resolveForFeature(feature, projectDb?)`；IPC
+  handler `ai:getProjectFeatureModels`/`ai:setProjectFeatureModel` 通过 `requireActiveProject()` 取得
+  活动项目数据库（无活动项目返回 `NO_ACTIVE_PROJECT`），非法输入返回通用
+  `INVALID_INPUT('输入参数无效')`。项目 runtime 的 `resolveAi(feature)` 调用
+  `deps.aiSettings.resolveForFeature(feature, active.db)` 后用 `guardAiProvider` 包装，故路由与
+  M11 预算守卫继续组合；全部 7 个 AI 任务服务保持按调用功能解析。
+- **界面（`BudgetPage`）**：并行加载 `budget.getOverview`、`ai.getProjectFeatureModels`、
+  `ai.getSettings` 与 `cost.getPricing`（任一失败沿用 `成本载入失败` 重试）；新增“项目模型覆盖”
+  卡片（提示 `项目覆盖优先于全局按功能覆盖与服务商默认模型；清除后回退到全局/默认模型。`）：
+  每行功能中文标签、输入框标签 `<功能>项目模型`（placeholder `留空跟随全局/默认模型`）、
+  `全局模型：<globalModel ?? 未设置>`、`生效模型：<projectModel ?? globalModel ?? 默认服务商
+  defaultModel ?? 未配置>`、生效模型的价格档位提示（`输入 ¥x / 百万 · 输出 ¥y / 百万`，有缓存
+  输入价追加 ` · 缓存输入 ¥z / 百万`；无价格档位为 `未配置价格档位`；无生效模型时不显示价格行）、
+  `保存`/`清除` 按钮（无项目覆盖时清除禁用；请求进行中所有行输入与按钮禁用，该行保存按钮显示
+  `保存中…`）。本地校验 `请输入模型名称` / `模型名称不能超过 100 字`；保存调用
+  `ai:setProjectFeatureModel`（成功 `项目模型已保存`），清除调用 `model: null`（成功
+  `已恢复全局/默认模型`）；API 失败显示 `操作失败` 告警（`保存模型失败：<msg>` /
+  `清除模型失败：<msg>`）。既有月度概览、按功能花费与项目预算覆盖卡片及其文案保持不变；UI
+  `api.ts`/`mockApi` 新增项目方法、`makeProjectFeatureModelView`/`makeProjectFeatureModelList`
+  工厂与默认实现。
+- **M15 明确未实现 / M16+ 推迟**：按项目选择不同服务商、按功能选择不同服务商、自动模型路由
+  （启发式/按复杂度）、服务商级故障切换/重试/降级、L1 审阅上下文 token 预算、调用前成本预估与
+  Token 上限、多币种/汇率、价格档位预设/自动拉取、服务商级独立预算/多级预算与告警、成本报表/
+  图表导出；以及 §4.21 中其余 M16+ 推迟项（批量收件箱例外/修复/转候选与撤销、导入时 AI 抽取/
+  Bible 生成、DOCX 富文本/图片与旧版转换、字体子集化与版式设置、备份锁定/定时备份、ZIP 加密、
+  系列/多窗口、Bible/规划/锚点影响、LLM 语义影响、导出取消、自动 L2、实体进展线、评测 harness、
+  规划/锚点编辑、故事医生批量 UI、userData 迁移清理等）。
 
 ---
 
