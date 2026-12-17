@@ -1,5 +1,7 @@
 import {
+  AiFeatureModelViewSchema,
   AiProviderIdInputSchema,
+  SetAiFeatureModelInputSchema,
   AiSetProviderEnabledInputSchema,
   AiSettingsInputSchema,
   AiSettingsViewSchema,
@@ -47,6 +49,8 @@ import {
   StyleProfileInputSchema,
   StyleProfileViewSchema,
   type AiConnectionTestResult,
+  type AiFeatureModelView,
+  type AiRoutingFeature,
   type AiSettingsInput,
   type AiSettingsView,
   type AppInfo,
@@ -76,6 +80,7 @@ import {
   type ReviewInboxView,
   type StoryDoctorRunDetailView,
   type StoryDoctorRunSummaryView,
+  type SetAiFeatureModelInput,
   type StyleProfileView
 } from '@novel-studio/core'
 import { z, ZodError } from 'zod'
@@ -145,7 +150,10 @@ export interface AiSettingsLike {
   deleteProvider(providerId: string): Promise<AiSettingsView>
   setDefaultProvider(providerId: string): Promise<AiSettingsView>
   setProviderEnabled(providerId: string, enabled: boolean): Promise<AiSettingsView>
+  getFeatureModels(): Promise<AiFeatureModelView[]>
+  setFeatureModel(input: SetAiFeatureModelInput): Promise<AiFeatureModelView[]>
   resolve(providerId?: string, modelOverride?: string): Promise<AiResolvedProvider>
+  resolveForFeature(feature: AiRoutingFeature): Promise<AiResolvedProvider>
 }
 
 export interface IpcHandlerDeps {
@@ -344,6 +352,7 @@ const NullablePickPathOutput: z.ZodType<string | null> = z.string().nullable()
 const BackupListViewOutput: z.ZodType<BackupListView> = BackupListViewSchema
 const ProjectArchiveViewOutput: z.ZodType<ProjectArchiveView> = ProjectArchiveViewSchema
 const ModelPriceListOutput: z.ZodType<ModelPriceView[]> = z.array(ModelPriceViewSchema)
+const FeatureModelListOutput: z.ZodType<AiFeatureModelView[]> = z.array(AiFeatureModelViewSchema)
 const GlobalBudgetViewOutput: z.ZodType<GlobalBudgetView> = GlobalBudgetViewSchema
 const BudgetOverviewViewOutput: z.ZodType<BudgetOverviewView> = BudgetOverviewViewSchema
 const VoidOutput = z.void()
@@ -481,10 +490,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     jobs.failOrphaned()
     const activeDb = active.db
     const activeProjectId = active.summary.id
-    // Every AI job resolves through the budget guard, so a project at or over
-    // its effective monthly limit in `block` mode fails before any token is spent.
-    const resolveAi = async (): Promise<AiResolvedProvider> => {
-      const resolved = await deps.aiSettings.resolve()
+    // Every AI job call resolves its feature-specific model and then passes
+    // through the budget guard, so routing composes with the monthly limit.
+    const resolveAi = async (feature: AiRoutingFeature): Promise<AiResolvedProvider> => {
+      const resolved = await deps.aiSettings.resolveForFeature(feature)
       return {
         ...resolved,
         provider: guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId)
@@ -819,6 +828,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       AiSetProviderEnabledInputSchema,
       AiSettingsViewSchema,
       (input) => deps.aiSettings.setProviderEnabled(input.providerId, input.enabled)
+    ),
+
+    [IpcChannels.aiGetFeatureModels]: handle(VoidInput, FeatureModelListOutput, () =>
+      deps.aiSettings.getFeatureModels()
+    ),
+
+    [IpcChannels.aiSetFeatureModel]: handle(
+      SetAiFeatureModelInputSchema,
+      FeatureModelListOutput,
+      (input) => deps.aiSettings.setFeatureModel(input)
     ),
 
     [IpcChannels.costGetPricing]: handle(VoidInput, ModelPriceListOutput, () =>

@@ -9,14 +9,18 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
+  AI_ROUTING_FEATURES,
   AppError,
   IpcChannels,
   countCharacters,
   newId,
   nowIso,
   type AiConnectionTestResult,
+  type AiFeatureModelView,
+  type AiRoutingFeature,
   type AiSettingsInput,
   type AiSettingsView,
+  type SetAiFeatureModelInput,
   type BackupListView,
   type BackupReason,
   type BackupView,
@@ -57,6 +61,7 @@ import type {
   AiGenerationRequest,
   AiGenerationResult,
   AiProvider,
+  AiProviderConfig,
   AiResolvedProvider
 } from '../ai/types'
 import { UsageRepository } from '../ai/usage'
@@ -409,6 +414,22 @@ class StubAiSettings implements AiSettingsLike {
   async resolve(): Promise<AiResolvedProvider> {
     return { provider: this.provider, model: 'stub-model', providerId: 'stub-provider' }
   }
+
+  async getFeatureModels(): Promise<AiFeatureModelView[]> {
+    return AI_ROUTING_FEATURES.map((feature) => ({ feature, model: null }))
+  }
+
+  async setFeatureModel(input: SetAiFeatureModelInput): Promise<AiFeatureModelView[]> {
+    return AI_ROUTING_FEATURES.map((feature) => ({
+      feature,
+      model: feature === input.feature ? input.model : null
+    }))
+  }
+
+  async resolveForFeature(feature: AiRoutingFeature): Promise<AiResolvedProvider> {
+    void feature
+    return this.resolve()
+  }
 }
 
 const DRAFT_META = {
@@ -487,6 +508,7 @@ interface FixtureOptions {
   aiSettings?: AiSettingsLike
   pickPath?: (input: PickPathInput) => Promise<string | null>
   loadPdfFont?: () => TrueTypeFont
+  providerFactory?: (config: AiProviderConfig, secret: string) => AiProvider
 }
 
 const TEST_PDF_FONT: TrueTypeFont = parseTrueTypeFont(buildTestTrueTypeFont())
@@ -500,7 +522,8 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     options.aiSettings ??
     new AiSettingsService({
       library,
-      secretStore: new MemorySecretStore()
+      secretStore: new MemorySecretStore(),
+      ...(options.providerFactory === undefined ? {} : { providerFactory: options.providerFactory })
     })
   const usage = new UsageRepository(library)
   const pricing = new PricingService(library)
@@ -1211,9 +1234,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 80 contracted channels', () => {
+  it('registers exactly the 82 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(80)
+    expect(channels).toHaveLength(82)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -4991,6 +5014,175 @@ describe('createIpcHandlers', () => {
       const done = await waitForJob(fixture.jobRepo, (started.data as JobRecord).id, 'done')
       expect(done.status).toBe('done')
       expect(provider.calls).toHaveLength(1)
+    })
+  })
+
+  describe('M12 feature model routing channels', () => {
+    const INTAKE_AI = {
+      premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
+      anchors: [
+        {
+          title: '雨夜初遇',
+          description: '少年第一次听见影子说话',
+          type: 'event',
+          hardness: 'must'
+        }
+      ],
+      gaps: ['影子的真实身份'],
+      directions: [
+        {
+          id: 'd1',
+          title: '光与影的平衡',
+          tone: '温暖而神秘',
+          summary: '少年学会与影子共存。'
+        }
+      ]
+    }
+    const providerA = {
+      id: 'pa',
+      name: '路由服务',
+      protocol: 'openai_compatible' as const,
+      baseUrl: 'https://a.example.com/v1',
+      apiKey: RAW_KEY,
+      defaultModel: 'default-model'
+    }
+
+    it('lists, sets, clears, and validates per-feature model overrides through IPC', async () => {
+      const initial = await fixture.handlers[IpcChannels.aiGetFeatureModels](undefined)
+      expect(initial).toEqual({
+        ok: true,
+        data: AI_ROUTING_FEATURES.map((feature) => ({ feature, model: null }))
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+          feature: 'blueprint',
+          model: '  bp-model  '
+        })
+      ).toEqual({
+        ok: true,
+        data: AI_ROUTING_FEATURES.map((feature) => ({
+          feature,
+          model: feature === 'blueprint' ? 'bp-model' : null
+        }))
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+          feature: 'generation',
+          model: 'gen-model'
+        })
+      ).toMatchObject({ ok: true })
+      const expectedWith = (
+        overrides: Partial<Record<(typeof AI_ROUTING_FEATURES)[number], string>>
+      ): Array<{ feature: string; model: string | null }> =>
+        AI_ROUTING_FEATURES.map((feature) => ({
+          feature,
+          model: overrides[feature] ?? null
+        }))
+
+      const both = await fixture.handlers[IpcChannels.aiGetFeatureModels](undefined)
+      expect(both).toEqual({
+        ok: true,
+        data: expectedWith({ blueprint: 'bp-model', generation: 'gen-model' })
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+          feature: 'blueprint',
+          model: null
+        })
+      ).toEqual({
+        ok: true,
+        data: expectedWith({ generation: 'gen-model' })
+      })
+
+      const invalidInputs: unknown[] = [
+        { feature: 'plan', model: 'm' },
+        { feature: 'unknown', model: null },
+        { feature: 'blueprint', model: '   ' },
+        { feature: 'blueprint', model: 'x'.repeat(101) },
+        { feature: 'blueprint' },
+        { model: 'm' },
+        { feature: 'blueprint', model: 'm', extra: true },
+        null,
+        undefined
+      ]
+      for (const input of invalidInputs) {
+        expect(await fixture.handlers[IpcChannels.aiSetFeatureModel](input)).toEqual(
+          INVALID_INPUT
+        )
+      }
+      expect(
+        await fixture.handlers[IpcChannels.aiGetFeatureModels]({ extra: true })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.aiGetFeatureModels](undefined)
+      ).toEqual({
+        ok: true,
+        data: expectedWith({ generation: 'gen-model' })
+      })
+    })
+
+    it('routes AI jobs to the override model, falls back after clearing, and keeps budget blocking', async () => {
+      const provider = new FakeAiProvider()
+      replaceFixture({ providerFactory: () => provider })
+      expect(
+        await fixture.handlers[IpcChannels.aiSaveSettings]({ provider: providerA })
+      ).toMatchObject({ ok: true, data: { defaultProviderId: 'pa' } })
+      expect(
+        await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+          feature: 'blueprint',
+          model: 'bp-model'
+        })
+      ).toMatchObject({ ok: true })
+
+      provider.enqueue(INTAKE_AI, { inputTokens: 10, outputTokens: 5 })
+      const firstStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+      if (!firstStart.ok) throw new Error('expected intake job to start')
+      await waitForJob(fixture.jobRepo, (firstStart.data as JobRecord).id, 'done')
+      expect(provider.calls).toHaveLength(1)
+      expect(provider.calls[0]?.model).toBe('bp-model')
+      expect(fixture.usage.list(fixture.project.id)).toContainEqual(
+        expect.objectContaining({ feature: 'blueprint', model: 'bp-model', providerId: 'pa' })
+      )
+
+      await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+        feature: 'blueprint',
+        model: null
+      })
+      provider.enqueue(INTAKE_AI, { inputTokens: 10, outputTokens: 5 })
+      const secondStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜续' })
+      if (!secondStart.ok) throw new Error('expected intake job to start')
+      await waitForJob(fixture.jobRepo, (secondStart.data as JobRecord).id, 'done')
+      expect(provider.calls).toHaveLength(2)
+      expect(provider.calls[1]?.model).toBe('default-model')
+      expect(fixture.usage.list(fixture.project.id)).toContainEqual(
+        expect.objectContaining({
+          feature: 'blueprint',
+          model: 'default-model',
+          providerId: 'pa'
+        })
+      )
+
+      // Budget blocking still applies to the feature-routed provider.
+      await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+        feature: 'blueprint',
+        model: 'bp-model'
+      })
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: 0,
+        enforcement: 'block'
+      })
+      const blockedStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+      if (!blockedStart.ok) throw new Error('expected intake job to start')
+      const blocked = await waitForJob(
+        fixture.jobRepo,
+        (blockedStart.data as JobRecord).id,
+        'error'
+      )
+      expect(blocked.error).toBe('本月 AI 预算已用尽（已用 ¥0.00 / 预算 ¥0.00），本次调用已阻止')
+      expect(provider.calls).toHaveLength(2)
     })
   })
 

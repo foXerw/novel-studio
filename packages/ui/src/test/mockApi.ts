@@ -1,4 +1,6 @@
+import { AI_ROUTING_FEATURES } from '@novel-studio/core'
 import type {
+  AiFeatureModelView,
   AiProviderView,
   AiSettingsInput,
   AiSettingsView,
@@ -142,6 +144,22 @@ export function makeProviderView(overrides: Partial<AiProviderView> = {}): AiPro
 
 export function makeSettingsView(overrides: Partial<AiSettingsView> = {}): AiSettingsView {
   return { providers: [], defaultProviderId: null, ...overrides }
+}
+
+export function makeFeatureModelView(
+  overrides: Partial<AiFeatureModelView> = {}
+): AiFeatureModelView {
+  return { feature: 'blueprint', model: null, ...overrides }
+}
+
+/** One row per routing feature in canonical order; pass overrides as a feature map. */
+export function makeFeatureModelList(
+  models: Partial<Record<AiFeatureModelView['feature'], string | null>> = {}
+): AiFeatureModelView[] {
+  return AI_ROUTING_FEATURES.map((feature) => ({
+    feature,
+    model: models[feature] ?? null
+  }))
 }
 
 function viewFromInput(input: AiSettingsInput): AiSettingsView {
@@ -895,6 +913,8 @@ export interface MockAiOverrides {
   deleteProvider?: UiApi['ai']['deleteProvider']
   setDefaultProvider?: UiApi['ai']['setDefaultProvider']
   setProviderEnabled?: UiApi['ai']['setProviderEnabled']
+  getFeatureModels?: UiApi['ai']['getFeatureModels']
+  setFeatureModel?: UiApi['ai']['setFeatureModel']
 }
 
 export interface MockCostOverrides {
@@ -1102,7 +1122,14 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     testConnection: ai.testConnection ?? (async () => ({ ok: true, message: '连接成功' })),
     deleteProvider: ai.deleteProvider ?? (async () => makeSettingsView()),
     setDefaultProvider: ai.setDefaultProvider ?? (async () => makeSettingsView()),
-    setProviderEnabled: ai.setProviderEnabled ?? (async () => makeSettingsView())
+    setProviderEnabled: ai.setProviderEnabled ?? (async () => makeSettingsView()),
+    getFeatureModels: ai.getFeatureModels ?? (async () => makeFeatureModelList()),
+    setFeatureModel:
+      ai.setFeatureModel ??
+      (async (input) =>
+        makeFeatureModelList({
+          [input.feature]: input.model === null ? null : input.model.trim()
+        }))
   }
 
   const costApi: UiApi['cost'] = {

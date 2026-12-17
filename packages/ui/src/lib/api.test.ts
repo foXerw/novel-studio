@@ -522,6 +522,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { providerId: 'p1', enabled: false }
   },
   {
+    name: 'ai.getFeatureModels',
+    run: (api) => api.ai.getFeatureModels(),
+    channel: 'ai:getFeatureModels',
+    payload: undefined
+  },
+  {
+    name: 'ai.setFeatureModel',
+    run: (api) => api.ai.setFeatureModel({ feature: 'generation', model: 'gen-model' }),
+    channel: 'ai:setFeatureModel',
+    payload: { feature: 'generation', model: 'gen-model' }
+  },
+  {
     name: 'cost.getPricing',
     run: (api) => api.cost.getPricing(),
     channel: 'cost:getPricing',
