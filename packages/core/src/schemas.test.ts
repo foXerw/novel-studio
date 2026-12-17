@@ -23,6 +23,7 @@ import type {
   ChapterRevisionView,
   ChapterView,
   ConsistencyOverview,
+  DismissInboxManyInput,
   ExtractionCandidate,
   ExportRecordView,
   ExportResultView,
@@ -99,6 +100,7 @@ import {
   ChapterViewSchema,
   ConsistencyOverviewSchema,
   DeleteModelPriceInputSchema,
+  DismissInboxManyInputSchema,
   DraftPlanItemSchema,
   ExportArchiveInputSchema,
   ExportRecordViewSchema,
@@ -3183,6 +3185,45 @@ describe('SetAiFeatureModelInputSchema', () => {
       []
     ]) {
       expect(SetAiFeatureModelInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// M14 bulk inbox dismissal
+// ---------------------------------------------------------------------------
+
+describe('DismissInboxManyInputSchema', () => {
+  const validInput: DismissInboxManyInput = { issueIds: ['issue-1', 'issue-2'], reason: '误报' }
+
+  it('accepts one to 500 issue ids and a reason string (including empty for service copy)', () => {
+    expect(DismissInboxManyInputSchema.parse(validInput)).toEqual(validInput)
+    expect(DismissInboxManyInputSchema.parse({ issueIds: ['issue-1'], reason: '' })).toEqual({
+      issueIds: ['issue-1'],
+      reason: ''
+    })
+    const maxIds = Array.from({ length: 500 }, (_, index) => `issue-${index}`)
+    expect(DismissInboxManyInputSchema.safeParse({ issueIds: maxIds, reason: 'x'.repeat(1000) }).success).toBe(true)
+  })
+
+  it('rejects empty/oversized id lists, blank ids, long reasons, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      { issueIds: [], reason: '误报' },
+      { issueIds: Array.from({ length: 501 }, (_, index) => `issue-${index}`), reason: '误报' },
+      { issueIds: [''], reason: '误报' },
+      { issueIds: ['ok', ''], reason: '误报' },
+      { issueIds: ['ok', 1], reason: '误报' },
+      { issueIds: 'issue-1', reason: '误报' },
+      { issueIds: ['issue-1'], reason: 'x'.repeat(1001) },
+      { issueIds: ['issue-1'], reason: 5 },
+      { issueIds: ['issue-1'] },
+      { reason: '误报' },
+      { ...validInput, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(DismissInboxManyInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

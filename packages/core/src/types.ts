@@ -1120,6 +1120,12 @@ export interface SetAiFeatureModelInput {
   model: string | null
 }
 
+/** Input for bulk-dismissing open inbox issues with one shared reason. */
+export interface DismissInboxManyInput {
+  issueIds: string[]
+  reason: string
+}
+
 /** Monthly spend and budget status for the active project. */
 export interface BudgetOverviewView {
   currency: 'CNY'

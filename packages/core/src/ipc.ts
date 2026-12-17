@@ -29,6 +29,7 @@ import type {
   ChapterView,
   ConsistencyOverview,
   DeleteModelPriceInput,
+  DismissInboxManyInput,
   ExportArchiveInput,
   ExportResultView,
   FactCorrectionRequest,
@@ -137,6 +138,7 @@ export const IpcChannels = {
   reviewsRunVolume: 'reviews:runVolume',
   reviewsRunBook: 'reviews:runBook',
   reviewsInboxDismiss: 'reviews:inboxDismiss',
+  reviewsInboxDismissMany: 'reviews:inboxDismissMany',
   candidatesAccept: 'candidates:accept',
   candidatesReject: 'candidates:reject',
   exportsSnapshot: 'exports:snapshot',
@@ -264,6 +266,7 @@ export type IpcContract = {
     { issueId: string; reason: string },
     ReviewInboxView
   >
+  [IpcChannels.reviewsInboxDismissMany]: IpcMethod<DismissInboxManyInput, ReviewInboxView>
   [IpcChannels.candidatesAccept]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.candidatesReject]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.exportsSnapshot]: IpcMethod<{ format: ExportFormat }, ExportResultView>

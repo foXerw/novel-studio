@@ -75,6 +75,7 @@ import type {
   BudgetFeatureCost,
   BudgetOverviewView,
   DeleteModelPriceInput,
+  DismissInboxManyInput,
   GlobalBudgetInput,
   GlobalBudgetView,
   ModelPriceView,
@@ -1644,5 +1645,16 @@ export const BudgetOverviewViewSchema: z.ZodType<BudgetOverviewView> = z
     overBudget: z.boolean(),
     unpricedCalls: z.number().int().nonnegative(),
     byFeature: z.array(BudgetFeatureCostSchema)
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// M14 bulk inbox dismissal
+// ---------------------------------------------------------------------------
+
+export const DismissInboxManyInputSchema: z.ZodType<DismissInboxManyInput> = z
+  .object({
+    issueIds: z.array(z.string().min(1)).min(1).max(500),
+    reason: z.string().max(1000)
   })
   .strict()

@@ -79,6 +79,7 @@ const EXPECTED_CHANNELS = [
   'reviews:runVolume',
   'reviews:runBook',
   'reviews:inboxDismiss',
+  'reviews:inboxDismissMany',
   'candidates:accept',
   'candidates:reject',
   'exports:snapshot',
@@ -109,9 +110,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 82-channel contract', () => {
-    expect(values).toHaveLength(82)
-    expect(EXPECTED_CHANNELS).toHaveLength(82)
+  it('exposes exactly the 83-channel contract', () => {
+    expect(values).toHaveLength(83)
+    expect(EXPECTED_CHANNELS).toHaveLength(83)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })
