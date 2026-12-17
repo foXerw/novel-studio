@@ -68,6 +68,8 @@ export const DEFAULT_BACKUP_RETENTION = 5
 export const MIN_BACKUP_RETENTION = 1
 export const MAX_BACKUP_RETENTION = 50
 export const BACKUP_RETENTION_SETTING_KEY = 'backup_retention'
+export const BACKUP_AUTO_SETTING_KEY = 'backup.autoEnabled'
+export const BACKUP_AUTO_INVALID_MESSAGE = '自动备份设置无效'
 export const BACKUP_RETENTION_INVALID_MESSAGE = '备份保留数量必须是 1 到 50 之间的整数'
 const RESTORE_FAILURE_MESSAGE = '恢复备份失败，请稍后重试'
 const PRE_RESTORE_FAILED_MESSAGE = '恢复前自动备份失败，已取消恢复'
@@ -780,7 +782,10 @@ export class ProjectRegistry {
             now: this.now
           })
           this.pruneBackups(projectId)
-        } else if (appliedVersion === LATEST_PROJECT_SCHEMA_VERSION) {
+        } else if (
+          appliedVersion === LATEST_PROJECT_SCHEMA_VERSION &&
+          this.getBackupAutoBackup()
+        ) {
           const today = this.now().slice(0, 10)
           const existingDaily = this.library
             .prepare<[string, string], { count: number }>(
@@ -850,7 +855,7 @@ export class ProjectRegistry {
     try {
       active.db.close()
     } finally {
-      if (autoBackup) {
+      if (autoBackup && this.getBackupAutoBackup()) {
         this.tryCreateAutoBackup(active.projectId, active.folderPath, 'auto_close')
       }
       releaseProjectLock(active.folderPath)
@@ -1170,6 +1175,46 @@ export class ProjectRegistry {
       )
       .run(BACKUP_RETENTION_SETTING_KEY, JSON.stringify(retention), this.now())
     return retention
+  }
+
+  /**
+   * Whether automatic open/close/daily backups are enabled. Missing or
+   * malformed stored values fall back to enabled (the M9–M19 behavior).
+   */
+  getBackupAutoBackup(): boolean {
+    const row = this.library
+      .prepare<[string], { value_json: string }>(
+        'SELECT value_json FROM app_settings WHERE key = ?'
+      )
+      .get(BACKUP_AUTO_SETTING_KEY)
+    if (row === undefined) {
+      return true
+    }
+    try {
+      const parsed: unknown = JSON.parse(row.value_json)
+      if (typeof parsed === 'boolean') {
+        return parsed
+      }
+    } catch {
+      // Fall through to the default for malformed stored values.
+    }
+    return true
+  }
+
+  /** Validates and persists the automatic open/close/daily backup switch. */
+  setBackupAutoBackup(enabled: boolean): boolean {
+    if (typeof enabled !== 'boolean') {
+      throw new AppError('INVALID_INPUT', BACKUP_AUTO_INVALID_MESSAGE)
+    }
+    this.library
+      .prepare<[string, string, string]>(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(BACKUP_AUTO_SETTING_KEY, JSON.stringify(enabled), this.now())
+    return enabled
   }
 
   /**

@@ -3091,4 +3091,90 @@ describe('ProjectRegistry backup lifecycle', () => {
     }
   })
 
+
+  it('toggles automatic open/close/daily backups while keeping manual, pre-restore, and migration backups', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '自动备份开关书' }))
+      expect(fixture.registry.getBackupAutoBackup()).toBe(true)
+      for (const invalid of ['no', 1, null, undefined]) {
+        expectRegistryError(
+          () => fixture.registry.setBackupAutoBackup(invalid as unknown as boolean),
+          'INVALID_INPUT',
+          '自动备份设置无效'
+        )
+      }
+
+      fixture.nowRef.value = '2026-12-15T03:00:00.000Z'
+      fixture.registry.open(created.id)
+      expect(fixture.registry.listBackups(created.id).map((b) => b.reason)).toEqual(['daily'])
+      fixture.registry.close()
+      expect(fixture.registry.listBackups(created.id).map((b) => b.reason)).toEqual([
+        'auto_close',
+        'daily'
+      ])
+
+      // Disabling stops automatic backups on open and close.
+      expect(fixture.registry.setBackupAutoBackup(false)).toBe(false)
+      expect(
+        fixture.library
+          .prepare<[], { value_json: string }>(
+            "SELECT value_json FROM app_settings WHERE key = 'backup.autoEnabled'"
+          )
+          .get()
+      ).toEqual({ value_json: 'false' })
+      expect(newRegistry(fixture).getBackupAutoBackup()).toBe(false)
+
+      fixture.nowRef.value = '2026-12-16T03:00:00.000Z'
+      fixture.registry.open(created.id)
+      fixture.registry.close()
+      expect(fixture.registry.listBackups(created.id).map((b) => b.reason)).toEqual([
+        'auto_close',
+        'daily'
+      ])
+
+      // Manual backups and the pre-restore snapshot still work while disabled.
+      fixture.nowRef.value = '2026-12-16T04:00:00.000Z'
+      fixture.registry.backup(created.id, 'manual')
+      const manual = fixture.registry.listBackups(created.id).find((b) => b.reason === 'manual')
+      if (manual === undefined) throw new Error('expected manual backup')
+      fixture.nowRef.value = '2026-12-16T05:00:00.000Z'
+      fixture.registry.restoreBackup(manual.id)
+      expect(fixture.registry.listBackups(created.id).map((b) => b.reason)).toEqual([
+        'pre_restore',
+        'manual',
+        'auto_close',
+        'daily'
+      ])
+
+      // The strict pre-migration backup is taken even while auto backups are off.
+      createLegacyProject(fixture, { id: 'legacy-auto-off', title: '关闭自动旧书', version: 6 })
+      fixture.registry.open('legacy-auto-off')
+      expect(fixture.registry.listBackups('legacy-auto-off').map((b) => b.reason)).toEqual([
+        'pre_migration'
+      ])
+      fixture.registry.close()
+
+      // Re-enabling resumes automatic backups on the next open.
+      fixture.registry.setBackupAutoBackup(true)
+      fixture.nowRef.value = '2026-12-17T03:00:00.000Z'
+      fixture.registry.open(created.id)
+      const reasons = fixture.registry.listBackups(created.id).map((b) => b.reason)
+      expect(reasons[0]).toBe('daily')
+      expect(reasons).toHaveLength(5)
+
+      // Malformed stored values fall back to enabled.
+      for (const raw of ['"oops"', '0', 'null', '{}']) {
+        fixture.library
+          .prepare<[string]>(
+            "UPDATE app_settings SET value_json = ? WHERE key = 'backup.autoEnabled'"
+          )
+          .run(raw)
+        expect(fixture.registry.getBackupAutoBackup()).toBe(true)
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })
