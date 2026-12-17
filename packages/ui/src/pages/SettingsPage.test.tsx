@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { AiSettingsView } from '@novel-studio/core'
 import { describe, expect, it, vi } from 'vitest'
-import type { UiApi } from '../lib/api'
+import { UiError, type UiApi } from '../lib/api'
 import {
   makeFeatureModelList,
   makeGlobalBudgetView,
@@ -43,6 +43,8 @@ interface RenderSettingsOptions {
   deletePrice?: UiApi['cost']['deletePrice']
   getGlobal?: UiApi['budget']['getGlobal']
   setGlobal?: UiApi['budget']['setGlobal']
+  getRetryPolicy?: UiApi['ai']['getRetryPolicy']
+  setRetryPolicy?: UiApi['ai']['setRetryPolicy']
 }
 
 function renderSettings(options: RenderSettingsOptions = {}) {
@@ -56,7 +58,9 @@ function renderSettings(options: RenderSettingsOptions = {}) {
       setDefaultProvider: options.setDefaultProvider,
       setProviderEnabled: options.setProviderEnabled,
       getFeatureModels: options.getFeatureModels,
-      setFeatureModel: options.setFeatureModel
+      setFeatureModel: options.setFeatureModel,
+      getRetryPolicy: options.getRetryPolicy,
+      setRetryPolicy: options.setRetryPolicy
     },
     cost: {
       getPricing: options.getPricing,
@@ -1045,5 +1049,58 @@ describe('SettingsPage M12 feature model routing', () => {
     )
     expect(within(busyRow).getByRole('button', { name: '清除' })).toBeDisabled()
     expect(within(busyRow).getByLabelText('生成模型')).toBeDisabled()
+  })
+})
+
+describe('SettingsPage M19 AI retry policy', () => {
+  it('loads the retry policy, validates locally, and saves a valid retry count', async () => {
+    let resolveSave!: (value: { maxRetries: number }) => void
+    const pending = new Promise<{ maxRetries: number }>((resolve) => {
+      resolveSave = resolve
+    })
+    const getRetryPolicy = vi.fn<UiApi['ai']['getRetryPolicy']>(async () => ({ maxRetries: 2 }))
+    const setRetryPolicy = vi.fn<UiApi['ai']['setRetryPolicy']>(() => pending)
+    renderSettings({ getRetryPolicy, setRetryPolicy })
+
+    expect(await screen.findByRole('heading', { name: 'AI 调用重试' })).toBeInTheDocument()
+    const input = screen.getByLabelText('失败重试次数')
+    expect(input).toHaveValue('2')
+    const saveButton = screen.getByRole('button', { name: '保存重试策略' })
+
+    for (const invalid of ['-1', '6', '1.5', 'abc', '']) {
+      fireEvent.change(input, { target: { value: invalid } })
+      fireEvent.click(saveButton)
+      expect(await screen.findByRole('alert')).toHaveTextContent('请输入 0 到 5 之间的整数')
+    }
+    expect(setRetryPolicy).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: ' 4 ' } })
+    fireEvent.click(saveButton)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
+    )
+    expect(setRetryPolicy).toHaveBeenCalledWith({ maxRetries: 4 })
+
+    resolveSave({ maxRetries: 4 })
+    expect(await screen.findByText('重试策略已保存')).toBeInTheDocument()
+    expect(input).toHaveValue('4')
+    expect(screen.getByRole('button', { name: '保存重试策略' })).toBeEnabled()
+    expect(getRetryPolicy).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows retry policy save errors through the shared alert', async () => {
+    const setRetryPolicy = vi.fn<UiApi['ai']['setRetryPolicy']>(async () => {
+      throw new UiError('INTERNAL', '存储不可写')
+    })
+    renderSettings({ setRetryPolicy })
+    await screen.findByRole('heading', { name: 'AI 调用重试' })
+    fireEvent.change(screen.getByLabelText('失败重试次数'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存重试策略' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存失败')
+    expect(alert).toHaveTextContent('存储不可写')
+    expect(screen.getByRole('button', { name: '保存重试策略' })).toBeEnabled()
+    expect(screen.getByLabelText('失败重试次数')).toHaveValue('1')
   })
 })

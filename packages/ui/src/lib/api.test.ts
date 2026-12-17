@@ -547,6 +547,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { feature: 'generation', model: 'gen-model' }
   },
   {
+    name: 'ai.getRetryPolicy',
+    run: (api) => api.ai.getRetryPolicy(),
+    channel: 'ai:getRetryPolicy',
+    payload: undefined
+  },
+  {
+    name: 'ai.setRetryPolicy',
+    run: (api) => api.ai.setRetryPolicy({ maxRetries: 3 }),
+    channel: 'ai:setRetryPolicy',
+    payload: { maxRetries: 3 }
+  },
+  {
     name: 'ai.getProjectFeatureModels',
     run: (api) => api.ai.getProjectFeatureModels(),
     channel: 'ai:getProjectFeatureModels',

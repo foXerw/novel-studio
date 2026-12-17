@@ -4,6 +4,7 @@ import {
   type AiFeatureModelView,
   type AiProtocol,
   type AiProviderView,
+  type AiRetryPolicyView,
   type AiSettingsInput,
   type AiSettingsView,
   type BudgetEnforcement,
@@ -40,6 +41,7 @@ type SettingsLoad =
       prices: ModelPriceView[]
       globalBudget: GlobalBudgetView
       featureModels: AiFeatureModelView[]
+      retryPolicy: AiRetryPolicyView
     }
 
 type ReadyLoad = Extract<SettingsLoad, { status: 'ready' }>
@@ -69,6 +71,7 @@ const MAX_MODEL_PRICE = 1_000_000
 const MAX_BUDGET_AMOUNT = 1_000_000_000
 const PRICE_INVALID_MESSAGE = '价格无效：请输入 0 到 1000000 之间的数字'
 const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的数字'
+const RETRY_INPUT_INVALID_MESSAGE = '请输入 0 到 5 之间的整数'
 const PROTOCOL_LABELS: Record<AiProtocol, string> = {
   openai_compatible: 'OpenAI 兼容',
   anthropic: 'Anthropic'
@@ -208,6 +211,9 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const [globalEnforcement, setGlobalEnforcement] = useState<BudgetEnforcement>('warn')
   const [globalSaving, setGlobalSaving] = useState(false)
 
+  const [retryInput, setRetryInput] = useState('')
+  const [retrySaving, setRetrySaving] = useState(false)
+
   useEffect(() => {
     let active = true
     setLoad({ status: 'loading' })
@@ -216,9 +222,10 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       api.ai.getSettings(),
       api.cost.getPricing(),
       api.budget.getGlobal(),
-      api.ai.getFeatureModels()
+      api.ai.getFeatureModels(),
+      api.ai.getRetryPolicy()
     ])
-      .then(([settings, prices, globalBudget, featureModels]) => {
+      .then(([settings, prices, globalBudget, featureModels, retryPolicy]) => {
         if (!active) return
         const picked = pickProvider(settings)
         setForm(picked ? formFromProvider(picked) : createDefaultForm())
@@ -238,7 +245,8 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
           globalBudget.monthlyLimit === null ? '' : String(globalBudget.monthlyLimit)
         )
         setGlobalEnforcement(globalBudget.enforcement)
-        setLoad({ status: 'ready', settings, prices, globalBudget, featureModels })
+        setRetryInput(String(retryPolicy.maxRetries))
+        setLoad({ status: 'ready', settings, prices, globalBudget, featureModels, retryPolicy })
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -708,6 +716,38 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       })
   }
 
+  function handleSaveRetryPolicy() {
+    if (load.status !== 'ready' || retrySaving) return
+    const trimmed = retryInput.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      setSuccess(null)
+      setActionError({ title: '保存失败', message: RETRY_INPUT_INVALID_MESSAGE })
+      return
+    }
+    const value = Number.parseInt(trimmed, 10)
+    if (!Number.isInteger(value) || value < 0 || value > 5) {
+      setSuccess(null)
+      setActionError({ title: '保存失败', message: RETRY_INPUT_INVALID_MESSAGE })
+      return
+    }
+    setSuccess(null)
+    setActionError(null)
+    setRetrySaving(true)
+    api.ai
+      .setRetryPolicy({ maxRetries: value })
+      .then((nextPolicy) => {
+        updateReady((current) => ({ ...current, retryPolicy: nextPolicy }))
+        setRetryInput(String(nextPolicy.maxRetries))
+        setSuccess('重试策略已保存')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '保存失败', message: errorMessage(error) })
+      })
+      .finally(() => {
+        setRetrySaving(false)
+      })
+  }
+
   const isEmpty = settings !== null && settings.providers.length === 0
   const defaultProvider =
     settings === null
@@ -726,6 +766,8 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const priceCachedId = `${baseId}-price-cached`
   const globalLimitId = `${baseId}-global-limit`
   const globalEnforcementId = `${baseId}-global-enforcement`
+  const retryTitleId = `${baseId}-retry`
+  const retryInputId = `${baseId}-retry-input`
 
   return (
     <AppShell
@@ -1238,6 +1280,43 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
                   disabled={globalSaving}
                 >
                   {globalSaving ? '保存中…' : '保存预算'}
+                </Button>
+              </div>
+            </section>
+
+            <section className="settings-card" aria-labelledby={retryTitleId}>
+              <h2 id={retryTitleId} className="settings-card-title">
+                AI 调用重试
+              </h2>
+              <p className="settings-hint">
+                AI 请求超时、被限流（HTTP 429）或服务暂时不可用（HTTP 5xx）时自动重试，每次重试之间按指数退避等待；0 表示不重试。
+              </p>
+              <div className="settings-fields">
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor={retryInputId}>
+                    失败重试次数
+                  </label>
+                  <input
+                    id={retryInputId}
+                    className="settings-input"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={retryInput}
+                    onChange={(event) => {
+                      setRetryInput(event.target.value)
+                      setSuccess(null)
+                      setActionError(null)
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="settings-actions">
+                <Button
+                  variant="primary"
+                  onClick={handleSaveRetryPolicy}
+                  disabled={retrySaving}
+                >
+                  {retrySaving ? '保存中…' : '保存重试策略'}
                 </Button>
               </div>
             </section>
