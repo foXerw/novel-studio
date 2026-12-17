@@ -303,7 +303,7 @@ function failPdfTest(message: string): never {
   throw new Error(`decodePdfTextForTest: ${message}`)
 }
 
-function parsePdfObjects(pdf: Buffer): Map<number, Buffer> {
+function parsePdfXref(pdf: Buffer): { size: number; offsets: number[]; xrefOffset: number } {
   const startxrefIndex = pdf.lastIndexOf(Buffer.from('startxref', 'latin1'))
   if (startxrefIndex < 0) failPdfTest('missing startxref')
   const tail = pdf.subarray(startxrefIndex).toString('latin1')
@@ -323,9 +323,14 @@ function parsePdfObjects(pdf: Buffer): Map<number, Buffer> {
       .toString('latin1')
     const match = /^(\d{10}) (\d{5}) ([nf])/.exec(entry)
     if (match === null) failPdfTest(`invalid xref entry ${index}`)
+    if (index > 0 && match[3] !== 'n') failPdfTest(`object ${index} is not in use`)
     offsets[index] = Number(match[1])
   }
+  return { size, offsets, xrefOffset }
+}
 
+function parsePdfObjects(pdf: Buffer): Map<number, Buffer> {
+  const { size, offsets, xrefOffset } = parsePdfXref(pdf)
   const ordered = offsets
     .map((offset, objectNumber) => ({ offset, objectNumber }))
     .filter((item) => item.objectNumber > 0)
@@ -334,8 +339,31 @@ function parsePdfObjects(pdf: Buffer): Map<number, Buffer> {
   ordered.forEach((item, index) => {
     const end = ordered[index + 1]?.offset ?? xrefOffset
     objects.set(item.objectNumber, pdf.subarray(item.offset, end))
+    if (objects.size > size) failPdfTest('too many objects')
   })
   return objects
+}
+
+/** Test helper: parsed xref offsets and size. */
+export function pdfXrefForTest(pdf: Buffer): { size: number; offsets: number[]; xrefOffset: number } {
+  return parsePdfXref(pdf)
+}
+
+/** Test helper: object bodies without their `N 0 obj` / `endobj` framing. */
+export function pdfObjectBodiesForTest(pdf: Buffer): Map<number, Buffer> {
+  const objects = parsePdfObjects(pdf)
+  const bodies = new Map<number, Buffer>()
+  for (const [objectNumber, object] of objects) {
+    bodies.set(objectNumber, objectBody(object, objectNumber))
+  }
+  return bodies
+}
+
+/** Test helper: returns a decoded (Flate-inflated when needed) stream object payload. */
+export function readPdfStreamForTest(pdf: Buffer, objectNumber: number): Buffer {
+  const body = pdfObjectBodiesForTest(pdf).get(objectNumber)
+  if (body === undefined) failPdfTest(`missing object ${objectNumber}`)
+  return inflateStream(body)
 }
 
 function objectBody(object: Buffer, objectNumber: number): Buffer {
@@ -391,11 +419,7 @@ function parseToUnicode(cmapText: string): Map<string, string> {
 
 /** Extracts drawn text from a PDF produced by `buildPdfBuffer` (test helper). */
 export function decodePdfTextForTest(pdf: Buffer): string {
-  const objects = parsePdfObjects(pdf)
-  const bodies = new Map<number, Buffer>()
-  for (const [objectNumber, object] of objects) {
-    bodies.set(objectNumber, objectBody(object, objectNumber))
-  }
+  const bodies = pdfObjectBodiesForTest(pdf)
 
   let toUnicode: Map<string, string> | null = null
   let pagesRefNumber: number | null = null
