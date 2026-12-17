@@ -10,12 +10,19 @@ import {
   type AiRoutingFeature,
   type AiSettingsInput,
   type AiSettingsView,
-  type SetAiFeatureModelInput
+  type SetAiFeatureModelInput,
+  type AiRetryPolicyView,
+  type SetAiRetryPolicyInput
 } from '@novel-studio/core'
 import type { SqliteDatabase } from '../db/sqlite'
 import type { SecretStore } from '../secrets/secretStore'
 import { createAiProvider } from './providers/factory'
 import { errorMessage } from './providers/http'
+import {
+  MAX_AI_RETRIES,
+  RETRY_MAX_RETRIES_INVALID_MESSAGE,
+  RETRY_POLICY_SETTING_KEY
+} from './retry'
 import type { AiProviderConfig, AiResolvedProvider } from './types'
 
 const DEFAULT_PROVIDER_SETTING_KEY = 'ai.defaultProviderId'
@@ -532,6 +539,64 @@ export class AiSettingsService {
       }
     }
     return overrides
+  }
+
+  /**
+   * Reads the automatic retry policy for transient AI failures. Missing or
+   * malformed stored values fall back to zero retries (the M1–M18 behavior).
+   */
+  getRetryPolicy(): AiRetryPolicyView {
+    const row = this.library
+      .prepare<[string], SettingRow>('SELECT value_json FROM app_settings WHERE key = ?')
+      .get(RETRY_POLICY_SETTING_KEY)
+    if (row === undefined) {
+      return { maxRetries: 0 }
+    }
+    try {
+      const parsed: unknown = JSON.parse(row.value_json)
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const value = (parsed as { maxRetries?: unknown }).maxRetries
+        if (
+          typeof value === 'number' &&
+          Number.isInteger(value) &&
+          value >= 0 &&
+          value <= MAX_AI_RETRIES
+        ) {
+          return { maxRetries: value }
+        }
+      }
+    } catch {
+      // Fall through to the default for malformed stored values.
+    }
+    return { maxRetries: 0 }
+  }
+
+  /** Convenience accessor used by the runtime retry wrapper on every call. */
+  getMaxRetries(): number {
+    return this.getRetryPolicy().maxRetries
+  }
+
+  /** Validates and persists the automatic retry count (integer 0–5). */
+  setRetryPolicy(input: SetAiRetryPolicyInput): AiRetryPolicyView {
+    const value = input.maxRetries
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 0 ||
+      value > MAX_AI_RETRIES
+    ) {
+      throw new AppError('INVALID_INPUT', RETRY_MAX_RETRIES_INVALID_MESSAGE)
+    }
+    const policy: AiRetryPolicyView = { maxRetries: value }
+    this.library
+      .prepare<[string, string, string]>(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(RETRY_POLICY_SETTING_KEY, JSON.stringify(policy), nowIso())
+    return policy
   }
 
   private writeDefaultProviderId(providerId: string, updatedAt: string): void {

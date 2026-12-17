@@ -1034,3 +1034,68 @@ describe('AiSettingsService project feature model overrides', () => {
     ).resolves.toEqual(allNull({ impact: 'global-impact' }))
   })
 })
+
+describe('AiSettingsService retry policy', () => {
+  let fixture: SettingsFixture
+
+  beforeEach(() => {
+    fixture = createFixture()
+  })
+
+  afterEach(() => {
+    dispose(fixture)
+  })
+
+  it('defaults to zero retries and persists an integer policy in app_settings', () => {
+    expect(fixture.service.getRetryPolicy()).toEqual({ maxRetries: 0 })
+    expect(fixture.service.getMaxRetries()).toBe(0)
+
+    expect(fixture.service.setRetryPolicy({ maxRetries: 3 })).toEqual({ maxRetries: 3 })
+    expect(fixture.service.getRetryPolicy()).toEqual({ maxRetries: 3 })
+    expect(fixture.service.getMaxRetries()).toBe(3)
+    expect(
+      fixture.library
+        .prepare<[], { value_json: string }>(
+          "SELECT value_json FROM app_settings WHERE key = 'ai.retryPolicy'"
+        )
+        .get()
+    ).toEqual({ value_json: '{"maxRetries":3}' })
+
+    const fresh = new AiSettingsService({
+      library: fixture.library,
+      secretStore: fixture.secrets
+    })
+    expect(fresh.getRetryPolicy()).toEqual({ maxRetries: 3 })
+
+    expect(fixture.service.setRetryPolicy({ maxRetries: 0 })).toEqual({ maxRetries: 0 })
+    expect(fixture.service.setRetryPolicy({ maxRetries: 5 })).toEqual({ maxRetries: 5 })
+  })
+
+  it('rejects non-integer or out-of-range retry counts with a typed error', () => {
+    for (const invalid of [-1, 6, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      let error: unknown
+      try {
+        fixture.service.setRetryPolicy({ maxRetries: invalid })
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('INVALID_INPUT')
+      expect((error as AppError).message).toBe('重试次数必须是 0 到 5 之间的整数')
+    }
+    expect(fixture.service.getRetryPolicy()).toEqual({ maxRetries: 0 })
+  })
+
+  it('falls back to the default when the stored value is malformed', () => {
+    for (const raw of ['"oops"', '{"maxRetries":-1}', '{"maxRetries":6}', '{"maxRetries":2.5}', 'null', '{}']) {
+      fixture.library
+        .prepare<[string, string]>(
+          `INSERT INTO app_settings (key, value_json, updated_at) VALUES ('ai.retryPolicy', ?, '2026-12-18T00:00:00.000Z')
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+        )
+        .run(raw)
+      expect(fixture.service.getRetryPolicy()).toEqual({ maxRetries: 0 })
+      expect(fixture.service.getMaxRetries()).toBe(0)
+    }
+  })
+})
