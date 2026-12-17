@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M9 备份、恢复与项目分享**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M10 PDF 导出与字体嵌入**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -21,11 +21,13 @@ Canon 导出快照流程的 DOCX（最小 OOXML）与 ePub 3 出版导出（仅�
 高严重度阻断影响项门禁与 `running`→`done`/`error` 导出账本）之上，M9 再加入项目备份与恢复
 （列出/立即备份/恢复/删除、可配置保留数量 1–50、打开/关闭/每日首次打开/迁移前自动快照）
 以及项目压缩包 `.zip` 的导出与安全导入（`VACUUM INTO` 一致快照、新项目 id 克隆、排除锁/
-备份/导出快照、严格 ZIP 校验与失败清理）。影响分析仍只覆盖确定性事实依赖；PDF 导出/字体
-嵌入、导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与递归依赖闭包、货币成本估算/
-预算、批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体合并/实体进展线、评测 harness、
-规划/锚点编辑、多服务商管理、系列/多窗口、备份锁定/独立于打开的后台定时备份、userData 路径
-迁移/清理留待 M10+。
+备份/导出快照、严格 ZIP 校验与失败清理）之上，M10 再加入基于嵌入 TrueType 字体的 PDF 出版
+导出（Type0/Identity-H CID 字体、CIDToGIDMap、ToUnicode、完整字体程序 Flate FontFile2、
+A4 排版与分页，沿用 canon-only 快照、阻断门禁与导出账本，支持系统字体发现与环境变量覆盖）。
+影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
+递归依赖闭包、货币成本估算/预算、批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体
+合并/实体进展线、评测 harness、规划/锚点编辑、多服务商管理、系列/多窗口、备份锁定/独立于
+打开的后台定时备份、userData 路径迁移/清理留待 M11+。
 
 ## 环境要求
 
@@ -142,7 +144,9 @@ npm run typecheck && npm test && npm run lint && npm run build
   `packages/server/src/integration/m8Flow.test.ts`（手稿预览/导入 → 已批准最小蓝图、canon
   章节/摘要/审计与失败清理；独立项目文件夹克隆导入 → 新 id/清单与 DB id 改写/锁定文件排除/
   源不变/重复导入/错误源拒绝；DOCX/ePub 阻断门禁 → 解决 → ZIP 结构/清单/mimetype/章节内容与
-  草稿排除 → Markdown/JSON 仍可用 → PDF 拒绝与导出账本）作为等价验证。
+  草稿排除 → Markdown/JSON 仍可用 → PDF 导出与导出账本）与
+  `packages/server/src/integration/m10Flow.test.ts`（PDF 导出：字体嵌入/文本保真/草稿排除、
+  阻断门禁、未知格式与缺失字体账本语义、五种格式共存、IPC 端到端）作为等价验证。
 
 清单：
 
@@ -208,9 +212,9 @@ npm run typecheck && npm test && npm run lint && npm run build
     成功写出后 `library.db` 导出账本新增一条 `done` 行且 `path` 存在。每次导出调用都会先写
     `running` 行再转为 `done`/`error`：格式/门禁/无 canon 等前置拒绝写 `error` 行但不建目录；
     收集/写出/账本终态更新失败时清理目录、尽力写 `error` 行并返回 `导出失败，请稍后重试`。
-    界面提供 Markdown/JSON/DOCX/ePub 四个导出按钮，不提供 PDF 按钮；PDF 的
-    `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` 拒绝（同样写 `error` 行且不建目录）由
-    服务/IPC 自动化测试验证。
+    界面提供 Markdown/JSON/DOCX/ePub/PDF 五个导出按钮（PDF 由 M10 支持，见步骤 28）；
+    未知格式的直接调用在账本启动前以 `只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照`
+    拒绝（不写账本行、不建目录）。
 19. M6 孤儿任务（可选）：在任务运行期间直接退出应用后重新打开项目，确认遗留的
     queued/running/paused 任务被标记为 `error`（应用重启，任务已中断），不阻塞导航，也不会
     自动恢复。
@@ -256,9 +260,7 @@ npm run typecheck && npm test && npm run lint && npm run build
     “导出 ePub”，确认出现 `已导出：<项目文件夹>/exports/<id>` 与 `DOCX`/`ePub` 标记，并在
     该目录确认 `manifest.json` 与 `<书名>.docx`/`<书名>.epub` 存在；用 ZIP 工具确认 DOCX 的
     `word/document.xml` 与 ePub 的 `OEBPS/chapter-NNN.xhtml` 只含已定稿章节正文，不包含草稿
-    或 drafting 章节。PDF 导出无界面入口，服务端 `exports:snapshot({ format: 'pdf' })` 的
-    `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` typed 错误与 `error` 账本行由自动化测试
-    覆盖。
+    或 drafting 章节；PDF 导出见步骤 28。
 25. M9 备份页：在章节工作室左侧“项目导航”点“备份”进入“备份与分享”页；确认“备份记录”至少
     列出打开项目时自动生成的“每日备份”/“打开前自动备份”；点“立即备份”，确认出现“手动备份”
     与 `已创建备份`；把“保留备份数量”改为较小值（如 2）并点“保存保留策略”，确认出现
@@ -276,7 +278,15 @@ npm run typecheck && npm test && npm run lint && npm run build
     空白路径提示 `请选择项目压缩包`；非 `.zip`、损坏压缩包、缺少 `project.json`/`project.db`、
     无效清单、损坏数据库或 schema 过新（`SCHEMA_TOO_NEW`）以“导入失败”与 typed 文案拒绝且
     不新增项目或残留目录。
-28. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+28. M10 PDF 导出：在一致性页导出区点击“导出 PDF”（存在未处理 `blocker` 影响项时与其余
+    四个按钮一同禁用并显示 `存在未处理的高严重度影响项，暂不能导出。`），确认出现
+    `已导出：<项目文件夹>/exports/<id>` 与 `PDF` 标记，并在该目录确认 `manifest.json` 与
+    `<书名>.pdf` 存在；用 PDF 阅读器打开 `<书名>.pdf`，确认中文书名、各章标题 `第 N 章 <标题>`
+    与已定稿正文正常显示（字体已嵌入，不依赖阅读器本机字体），内容超出单页时自动分页，草稿或
+    drafting 章节不出现。若本机没有可用的中文 TrueType 字体且未设置 `NOVEL_STUDIO_PDF_FONT`，
+    导出失败提示 `导出失败，请稍后重试`，导出账本写入错误行且不留下导出目录（字体发现细节见
+    “M10 范围与限制”）。
+29. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -494,19 +504,21 @@ npm run typecheck && npm test && npm run lint && npm run build
   `blocker` 仍拒绝驳回（请修复或标为例外）。
 - **导出快照与门禁**：`exports:snapshot` 支持 `markdown`（`manifest.json` +
   `manuscript/NNN-标题.md`）、`json`（`bible.json`/`plan.json`/`facts.jsonl`/
-  `foreshadows.json`/`summaries.json` + `manifest.json`），以及 M8 扩展的 `docx` 与 `epub`
-  （最小 OOXML / ePub 3 ZIP 与各自 `manifest.json`，生成细节见“M8 范围与限制”与
-  `docs/02-data-model.md` §4.15）；写出到 `<项目文件夹>/exports/<exportId>/`
+  `foreshadows.json`/`summaries.json` + `manifest.json`），M8 扩展的 `docx` 与 `epub`（最小
+  OOXML / ePub 3 ZIP 与各自 `manifest.json`，生成细节见“M8 范围与限制”与
+  `docs/02-data-model.md` §4.15），以及 M10 扩展的 `pdf`（嵌入 TrueType 字体的 PDF 1.4，见
+  “M10 范围与限制”与 §4.17）；写出到 `<项目文件夹>/exports/<exportId>/`
   （`manifest.json` 记录 `schemaVersion`/`projectId`/`title`/`format`/`exportedAt`/
   章节或文件列表）。canon 章节正文、`active` 摘要与当前账本数据只包含已定稿内容；草稿章节
   正文/摘要与 superseded 内容不会进入导出，但 `plan.json`/`planItems` 仍包含全部已批准计划项
   （含未定稿章节的计划元数据）。存在任意 `pending` 的 `blocker` 影响项时以
   `存在未解决的高严重度一致性影响项，暂不能导出` 拒绝；无已定稿章节时以
-  `没有可导出的已定稿章节` 拒绝；`pdf` 等未支持格式以
-  `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` 拒绝。每次 `exportSnapshot` 调用都会先在
-  `library.db.exports` 写入一行 `running`，随后转为 `done` 或 `error`。上述前置拒绝
-  （未支持格式、pending blocker 门禁、无 canon 章节）会写入 `error` 账本行（保留原始
-  `INVALID_INPUT` 消息）、不创建快照目录，并抛出原 typed 错误。收集快照、写文件或把账本行
+  `没有可导出的已定稿章节` 拒绝；未知格式（仅直接调用/类型断言可到达）在写入账本前以
+  `只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照` 拒绝且不写账本行（M6 时未支持格式在
+  写账本后以旧文案拒绝，M8/M10 起 `docx`/`epub`/`pdf` 均已支持）。支持的每次 `exportSnapshot`
+  调用都会先在 `library.db.exports` 写入一行 `running`，随后转为 `done` 或 `error`。上述前置
+  拒绝（pending blocker 门禁、无 canon 章节，以及 M6 时的未支持格式）会写入 `error` 账本行
+  （保留原始 `INVALID_INPUT` 消息）、不创建快照目录，并抛出原 typed 错误。收集快照、写文件或把账本行
   更新为 `done` 失败时，尽力删除导出目录、尽力写入 `error` 账本行（保留原始错误文本或回退
   `导出失败`），并抛出 `INTERNAL('导出失败，请稍后重试')`。导出记录按项目列出；外键
   `ON DELETE CASCADE` 仅在物理删除项目行时生效，当前应用删除项目为软删除（移入回收站并
@@ -519,11 +531,12 @@ npm run typecheck && npm test && npm run lint && npm run build
   `exports`）。均为 forward-only，旧数据保留；更高版本仍以 `SCHEMA_TOO_NEW` 拒绝打开。
 - **限制与边界**：L2/L3 仅手动触发（无自动卷级/全书审阅，也无批量审阅/取消）；长线审阅
   上下文只来自摘要/规划/状态切片事实/伏笔/角色卡，不读取草稿正文；M6 时导出仅 Markdown/JSON，
-  M8 已扩展 DOCX/ePub 出版导出（仍不含 PDF 字体嵌入、封面/插图/排版，也不做导出取消）；文风
+  M8 已扩展 DOCX/ePub 出版导出、M10 已补齐 PDF 字体嵌入导出（仍不含封面/插图/排版，也不做导出取消）；文风
   档案仅项目级且不提供评分或质量门禁；L1 审阅仍使用完整上下文（无独立 token 预算）；影响
   引擎仍只覆盖确定性事实依赖；成本只记录 token，无货币估算/预算限额。
-- **M7+ 推迟（R8）**：M7 已落地故事医生与回滚 UI，M8 已落地手稿/文件夹导入与 DOCX/ePub 导出
-  （见“M8 范围与限制”）；PDF 导出/字体嵌入仍推迟。故事医生之外的 Bible/规划/锚点影响、评测
+- **M7+ 推迟（R8）**：M7 已落地故事医生与回滚 UI，M8 已落地手稿/文件夹导入与 DOCX/ePub 导出，
+  M9 已落地备份/恢复与项目压缩包，M10 已落地 PDF 导出与字体嵌入（见“M8/M9/M10 范围与限制”）。
+  故事医生之外的 Bible/规划/锚点影响、评测
   harness、批量收件箱动作与导出取消、货币成本估算/预算、L1 审阅上下文 token 预算、自动 L2
   触发、跨章并行/批量生成、人物级文风档案、多服务商管理、规划/锚点编辑、新实体抽取、实体
   合并与实体进展线、LLM 语义影响与递归依赖闭包、用户数据路径迁移/清理仍留待 M9+。
@@ -534,8 +547,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   无账本写入 → 驳回 → 重跑去重与替换 → L3 全书任务（全部伏笔含已回收）与实体名解析（R11）
   → 无事实/change set/影响项；`pending blocker` 影响项的导出门禁（写 `error` 行、不建目录）
   → 解决 → Markdown/JSON 快照（草稿排除、正文逐字节一致、manifest 清单与 `done` 账本行）
-  → 未支持格式拒绝（写 `error` 行、不建目录；M8 起 DOCX/ePub 已支持，仅 PDF 被拒绝，新文案见
-  “M8 范围与限制”）；全程无网络。
+  → 未支持格式拒绝（M8 起 DOCX/ePub、M10 起 PDF 均已支持；未知格式在账本启动前以
+  `只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照` 拒绝）；全程无网络。
 
 ## M7 范围与限制
 
@@ -627,9 +640,9 @@ npm run typecheck && npm test && npm run lint && npm run build
   查看器）；故事医生一次提案最多 8 条、完整渲染上下文 10k tokens（含标题与省略标记）/160 事实；
   成本仍只记 token，无货币
   预算/限额；不提供故事医生任务取消按钮或批量操作。
-- **M8+ 推迟**：M8 已落地手稿/文件夹导入与 DOCX/ePub 出版导出（见“M8 范围与限制”）；仍推迟的
-  包括 PDF 导出与字体嵌入、导入时 AI 抽取实体/事实/摘要候选、项目文件夹导出/压缩分享/备份分享、
-  Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算；批量收件箱动作与导出
+- **M8+ 推迟**：M8 已落地手稿/文件夹导入与 DOCX/ePub 出版导出，M9 已落地备份/恢复与项目压缩
+  包，M10 已落地 PDF 导出与字体嵌入（见“M8/M9/M10 范围与限制”）；仍推迟的包括导入时 AI 抽取
+  实体/事实/摘要候选、Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算；批量收件箱动作与导出
   取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；多服务商
   管理；系列/多窗口；userData 路径迁移/清理。M1–M7 已落地的约束（R17/R18 存活任务门禁、草稿/
   Canon 分离、L0 门禁、L2/L3 建议性、导出门禁与账本、故事医生只改账本、回滚草稿需正常分析+定稿等）
@@ -723,8 +736,9 @@ npm run typecheck && npm test && npm run lint && npm run build
   换行/回车保留。每次 DOCX/ePub 导出写出 `manifest.json`：
   `{schemaVersion:1, projectId, title, format, exportedAt, files}`，`files` 为
   `[<书名文件>, 'manifest.json']` 排序后的相对路径；成功行在
-  `library.db.exports` 为 `done` 且 `path` 存在。PDF 仍以 `INVALID_INPUT('只支持导出 Markdown、
-  JSON、DOCX 或 ePub 快照')` 拒绝（写 `error` 行、不建目录），不进行 PDF 生成或字体嵌入。
+  `library.db.exports` 为 `done` 且 `path` 存在。（M8 时 PDF 以 `INVALID_INPUT('只支持导出
+  Markdown、JSON、DOCX 或 ePub 快照')` 拒绝；M10 已实现 PDF 导出与字体嵌入，见“M10 范围与
+  限制”。）
 - **IPC 与界面**：新增 4 通道（共 63）：`app:pickPath`（主进程注入 `pickPath`，Electron 用
   `dialog.showOpenDialog` 选择文件/文件夹，取消返回 `null`；渲染进程不直接访问文件系统）、
   `projects:importFolder`、`projects:previewManuscript`、`projects:importManuscript`，均使用
@@ -744,9 +758,10 @@ npm run typecheck && npm test && npm run lint && npm run build
   （不递归），不调用 AI，不抽取实体/事实/摘要候选、不生成或推断 Bible 条目，也不转换 DOCX。
   文件夹导入始终复制而非移动，不覆盖已有项目，只排除源根目录 `project.lock`（嵌套同名文件
   保留）；源为工作区内部路径或包含工作区的祖先路径会被拒绝。DOCX/ePub 导出是
-  最小可用出版包，不包含封面/插图/目录页排版/字体嵌入/PDF；无导出取消、无下载 UI，文件写到
-  项目文件夹 `exports/<id>/`；也不提供项目文件夹导出/压缩分享/备份分享。
-- **M9+ 推迟**：PDF 导出与字体嵌入；导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible
+  最小可用出版包（M8 时不含 PDF；M10 已补齐 PDF 导出与字体嵌入，见“M10 范围与限制”），
+  不包含封面/插图/目录页排版；M8 时无导出取消、无下载 UI，文件写到项目文件夹 `exports/<id>/`；
+  项目文件夹导出/压缩分享/备份分享已在 M9 落地。
+- **M9+ 推迟**：导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible
   生成、DOCX 手稿转换；系列/多窗口；Bible/规划/锚点影响；
   LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出取消；
   自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；多服务商管理；
@@ -756,13 +771,14 @@ npm run typecheck && npm test && npm run lint && npm run build
   手动冒烟（按计划不启动 Electron，且无真实 provider/key），M8 导入与出版导出本身不需要 AI，
   行为由 `packages/server/src/integration/m8Flow.test.ts`、服务/仓储/IPC/UI 自动化测试与构建
   等价覆盖。步骤 22–24 覆盖库首页“导入” → 导入页两模式、路径选择与预览、成功打开新项目与
-  typed 错误，以及一致性页“导出 DOCX”/“导出 ePub”、门禁拦截与 PDF 服务端拒绝。
+  typed 错误，以及一致性页“导出 DOCX”/“导出 ePub”、门禁拦截（PDF 服务端拒绝在 M10 改为
+  成功导出，见 m10Flow）。
 - 没有真实 provider/key 时，以 `packages/server/src/integration/m8Flow.test.ts` 作为等价验证：
   临时工作区 + 真实 `library.db`（v3）/`project.db`（v8），覆盖手稿预览/导入（ATX 与中文标题、
   文件夹排序、标题/类型覆盖、无效输入、失败清理）、独立项目文件夹克隆导入（新 id、清单/DB
   id 改写、锁定文件排除、源不变、重复导入、工作区内/缺失/无效/损坏/schema 过新拒绝且无残留），
   以及发布导出（pending blocker 门禁与解决、DOCX/ePub ZIP 结构与 manifest、仅 canon 章节、
-  Markdown/JSON 仍可用、PDF 新文案拒绝、导出账本 done/error 行与路径）。全程无网络。
+  Markdown/JSON 仍可用、PDF 导出（M10 更新）、导出账本 done/error 行与路径）。全程无网络。
 
 ## M9 范围与限制
 
@@ -899,13 +915,13 @@ npm run typecheck && npm test && npm run lint && npm run build
   （仅迁移前备份失败阻止打开）；`backups` 行只按项目维度清理，回收站项目的备份行保持但路径
   失效；压缩包导出/导入为同步操作，超大项目会占用内存与事件循环；导入不调用 AI，不做安全
   扫描或病毒检测。
-- **M10+ 推迟**：PDF 导出与字体嵌入；导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible
+- **M10+ 推迟**：导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible
   生成、DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；
   预恢复自动快照与恢复历史审计；zip 加密/分卷/压缩算法扩展；项目压缩包增量/断点导入；系列/
   多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；
   批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；
   规划/锚点编辑；多服务商管理；故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/
-  清理。
+  清理。（PDF 导出与字体嵌入已在 M10 落地，见“M10 范围与限制”。）
 - **手动冒烟（M9，可选）**：见上方“手动冒烟（Electron）”步骤 25–27；本环境未执行 Electron
   手动冒烟（不启动 Electron 且无真实 provider/key），M9 备份/恢复与项目压缩包不依赖 AI，
   行为由 `packages/server/src/integration/m9Flow.test.ts`、`zipReader`/`projectArchive`/
@@ -919,8 +935,109 @@ npm run typecheck && npm test && npm run lint && npm run build
   改动 → 恢复后 runtime 刷新（`style:get`/`chapters:list`）→ 导出/导入 → 删除/保留/非法输入/
   无活动项目门禁。全程无网络。
 
+## M10 范围与限制
+
+- **已实现（M10）**：PDF 出版导出（`format: 'pdf'`），补齐 Markdown/JSON/DOCX/ePub/PDF 全部
+  五种格式；纯 TrueType 字体解析与 TTC 提取、系统中文 TrueType 字体发现（环境变量
+  `NOVEL_STUDIO_PDF_FONT` 覆盖）、A4 排版/自动换行/自动分页、最小 PDF 1.4（Type0/Identity-H
+  CID 字体 + CIDToGIDMap + ToUnicode + 完整字体程序 Flate FontFile2 嵌入）与确定性输出；
+  `ExportService` 注入式 `loadPdfFont`（默认系统发现）与 `buildPdfFiles`；IPC `exports:snapshot`
+  支持 `pdf`（仍无新通道，保持 70 个；handlers 可选注入 `loadPdfFont` 供测试）；一致性页新增
+  “导出 PDF”按钮。无 schema 迁移、无新依赖（`project.db` 保持 v8、`library.db` 保持 v3）。
+- **TrueType 解析（`truetypeFont.ts`）**：支持普通 sfnt（版本 `0x00010000`/`true`）与 TTC
+  集合（`ttcf`，取第一张 face；将所选 face 的表重新打包为独立 sfnt，按 tag 排序、4 字节对齐、
+  重算表校验和与 `head.checkSumAdjustment` 使整字体校验和等于 `0xB1B0AFBA`）；拒绝
+  `OTTO`/含 `CFF `/`CFF2` 表的字体（`INVALID_INPUT('PDF 字体格式不受支持（仅支持 TrueType
+  轮廓字体）')`）与缺失必需表（`head`/`hhea`/`maxp`/`hmtx`/`cmap`/`loca`/`glyf`）、越界/截断、
+  非法 `unitsPerEm`（16–16384）、零字形、非法 `hmtx`/`loca`/`glyf` 长度、`locFormat` 非 0/1、
+  非法 `head` magic / bbox / ascent-descent、无受支持 cmap 子表
+  （`INVALID_INPUT('PDF 字体无效')`）。`cmap` 支持 format 12（Unicode 全平面，优先 platform
+  3/10 或 0/4/0/6）与 format 4（BMP，platform 3/1 或 0；支持 `idDelta` 与 `idRangeOffset`
+  字形数组），缺失码点映射到 glyph 0；`hmtx` 按 `numberOfHMetrics` 读取并重复最后宽度；
+  `postScriptName` 取 `name` nameID 6（平台 3 UTF-16BE 或平台 1 ASCII），净化到
+  `[A-Za-z0-9._-]` 并截断 63，缺失/空回退 `NovelStudioFont`。仅解析度量/映射，不解析字形轮廓
+  （整字体嵌入）。
+- **字体发现（`pdfFont.ts`）**：候选顺序为去空白后非空的 `NOVEL_STUDIO_PDF_FONT`，随后按平台：
+  Windows `%SystemRoot%`（否则 `windir`，否则 `C:\Windows`）下 `Fonts/` 的 `simhei.ttf`、
+  `Deng.ttf`、`Dengb.ttf`、`msyh.ttc`、`simsun.ttc`；macOS `/System/Library/Fonts/STHeiti
+  Medium.ttc`、`Hiragino Sans GB.ttc`、`Supplemental/Songti.ttc`、`/Library/Fonts/Arial
+  Unicode.ttf`；Linux wqy-zenhei / arphic uming / Noto CJK 路径；去重保序。逐一跳过不存在、
+  读取失败、解析失败（含 CFF）或缺少探针码点 `第`(U+7B2C)/`章`(U+7AE0)/`的`(U+7684)/
+  `一`(U+4E00) 的候选，返回第一个合格字体；全部失败抛
+  `INVALID_INPUT('未找到可嵌入的中文字体，无法导出 PDF（可设置环境变量 NOVEL_STUDIO_PDF_FONT 指向 TrueType 字体文件）')`。
+- **PDF 生成（`pdfExport.ts`）**：`buildPdfBuffer({ title, chapters, font, modifiedAt? })` 纯函数。
+  页面 A4 `595×842pt`，左右边距 64pt、上下 72pt；书名 20pt 居中（行高 28pt、后距 14pt）；
+  章节标题 `第 N 章 <标题>`（标题空时为 `第 N 章`）16pt（行高 24pt、前距 14pt、后距 8pt）；
+  正文 12pt、行高 19pt、段后 6pt；正文按 `\r?\n` 切段并跳过空白行；逐码点测量宽度
+  （`glyphWidth × 1000 / unitsPerEm`；缺失字形回退 1000、缺失空格回退 250），CJK 可任意换行、
+  ASCII 单词（字母/数字/下划线连续串）在换行点尽量整体移至下一行；放不下时自动换页（页首跳过
+  段前距），空内容仍生成 1 页有效 PDF。所有绘制字符按首次出现顺序分配从 1 开始的 CID
+  （0 保留 `.notdef`；超过 65535 种字符抛 `INVALID_INPUT('PDF 导出文本包含过多不同字符')`），
+  `CIDToGIDMap` 流逐 CID 写入 2 字节大端 glyph id（缺失字形为 0，CID 0 为 0）；`W` 为
+  `[1 [w1 ...]]` 1000 单位宽度；Type0 字体 `/Encoding /Identity-H`、`/DescendantFonts`
+  CIDFontType2（`/CIDSystemInfo Adobe/Identity/0`、`/DW 1000`）、FontDescriptor（`/Flags 4`、
+  `/FontBBox`、`/Ascent`、`/Descent`、`/CapHeight`、`/StemV 80`、`/FontFile2`）；`FontFile2`
+  为完整 `font.data` 的 Flate 压缩流（`/Length1` 为未压缩长度）；`ToUnicode` CMap
+  （`/Adobe-Identity-UCS`、`<0000> <FFFF>`、每个 `beginbfchar` 最多 100 条，补充平面输出
+  UTF-16BE 代理对）；内容流为每行 `BT /F1 <size> Tf 1 0 0 1 <x> <y> Tm <hex CIDs> Tj ET`
+  （Flate 压缩，坐标四舍五入 2 位）；Info 含 `/Producer (Novel Studio)`、`/CreationDate`
+  （UTC `D:YYYYMMDDHHmmSSZ`，来自 `modifiedAt`，缺失/非法回退 `D:19700101000000Z`）与 UTF-16BE
+  BOM 十六进制 `/Title`；字节准确的 xref 表/`trailer`/`startxref`/`%%EOF` 与二进制注释头。
+  相同输入与 `modifiedAt` 产生逐字节相同输出。
+- **导出集成（`exportService.ts` / `publishingExport.ts`）**：`safeBookFileName` 扩展
+  `'pdf'`（与 DOCX/ePub 相同净化/保留名/60 单元截断规则）；`ExportServiceDeps` 新增可选
+  `loadPdfFont?: () => TrueTypeFont`（默认 `discoverPdfFont`）。支持集合为
+  `markdown/json/docx/epub/pdf`；其它格式（仅可能经直接调用/类型断言到达）在写入账本行之前以
+  `INVALID_INPUT('只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照')` 拒绝，不写账本行也不建
+  目录（因为 `library.db.exports.format` 的 CHECK 仅允许这五种枚举值）。PDF 分支调用
+  `loadPdfFont()` 与 `buildPdfBuffer`，写出 `safeBookFileName(title, 'pdf')` 与 `manifest.json`
+  （`{ schemaVersion: 1, projectId, title, format: 'pdf', exportedAt, files: [pdfFile,
+  'manifest.json'].sort() }`，2 空格缩进带尾换行）。PDF 沿用所有格式的 canon-only 快照、
+  pending `blocker` 门禁、无 canon 拒绝与 `running`→`done`/`error` 生命周期：字体缺失/生成失败
+  删除导出目录、尽力写 `error` 行（原始字体错误文案）并抛
+  `INTERNAL('导出失败，请稍后重试')`。
+- **IPC 与界面**：不新增 IPC 通道（保持 70）。`exports:snapshot` 的 `format` 枚举已包含 `pdf`；
+  `IpcHandlerDeps` 新增可选 `loadPdfFont` 并透传给每个项目 runtime 的 `ExportService`（生产
+  省略 → 系统字体发现；测试注入合成字体）。一致性页导出区新增“导出 PDF”按钮：与其余四个按钮
+  一样在存在未处理 `blocker` 时全部禁用并显示 `存在未处理的高严重度影响项，暂不能导出。`，
+  导出进行中所有按钮禁用，点击调用 `exports:snapshot({ format: 'pdf' })`，成功显示
+  `已导出：<path>` 与 `PDF` 标记，失败显示 `导出失败` + 错误文案并保持页面可用。
+- **测试与冒烟**：`truetypeFont` 10 项（TTF/TTC/format 4&12/补充平面/校验和/错误文案）、
+  `pdfFont` 8 项（候选顺序/平台列表/注入式发现/跳过无效与 CFF/非 CJK）、`pdfExport` 7 项
+  （PDF 结构/嵌入字体字节/ToUnicode/缺失字形与代理对/分块/换行分页/坐标/ASCII 词/确定性/字符
+  上限）、`exportService` 21 项与 `publishingExport` 19 项、handlers 与 UI 测试及新增
+  `packages/server/src/integration/m10Flow.test.ts`（PDF 导出、草稿排除、阻断门禁、五种格式
+  共存、未知格式、字体失败账本、IPC 端到端）。本地另以真实 Windows 字体（`simhei.ttf`、
+  `msyh.ttc`、`simsun.ttc`）通过 `vite-node` 生成 PDF 并用测试提取器核对结构与文本（未提交
+  脚本/产物）；headless Edge 截图无法渲染 PDF 插件，未做人工 PDF 阅读器视觉验收。
+- **限制与边界**：仅支持 TrueType `glyf` 轮廓字体（CFF/OTTO 被拒绝；TTC 仅取第一张 face）；
+  嵌入完整字体程序而非子集化，PDF 体积随字体增大（真实系统字体约 5–12 MB/册）；无内置字体，
+  依赖系统装有受支持的中文字体或设置 `NOVEL_STUDIO_PDF_FONT`（不提供 UI 字体选择/设置项）；
+  版式为固定 A4 与内置字号/边距/行距，无封面、插图、目录页、书签、页眉页脚/页码绘制、分节、
+  竖排、PDF/A 或加密；布局在内存中同步完成，超长书稿占用内存与事件循环；`modifiedAt` 仅用于
+  文档信息日期与确定性（不写入正文）；未知格式拒绝不写导出账本行；导出前可选 L3 审计仍未
+  实现。
+- **M11+ 推迟**：字体子集化与内置/可配置字体设置（UI 字体选择、自定义页边距/字号/纸张/竖排/
+  PDF/A）、封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时的 AI 抽取（实体/事实/摘要候选与
+  人工确认）、Bible 生成、DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份开关与
+  每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
+  Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量
+  收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/
+  锚点编辑；多服务商管理；故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+- **手动冒烟（M10，可选）**：见上方“手动冒烟（Electron）”步骤 28；本环境未执行 Electron
+  手动冒烟（不启动 Electron 且无真实 provider/key），M10 PDF 导出不依赖 AI；行为由
+  `m10Flow.test.ts`、服务/IPC/UI 自动化测试与构建覆盖。
+- 没有真实 provider/key 时，以 `packages/server/src/integration/m10Flow.test.ts` 作为等价验证：
+  临时工作区 + 真实 `library.db`（v3）/`project.db`（v8）、手稿导入项目与注入式合成 TrueType
+  字体，覆盖 pending blocker 拒绝 PDF（`error` 行、无目录）→ 驳回后导出 `<书名>.pdf` +
+  `manifest.json`（manifest 精确形状与排序、PDF 头、FontFile2 解压等于字体数据、解码文本含
+  书名/章节标题/正文且排除 `归途`/草稿标记/第 2 章）→ Markdown/JSON/DOCX/ePub 同时可用与
+  账本计数 → 未知格式前置拒绝 → 字体发现失败记录原始字体文案、清理目录并抛
+  `INTERNAL('导出失败，请稍后重试')`；以及经真实 IPC handlers 的打开 → PDF 成功 → 阻断门禁
+  信封 → 非法格式输入 → 无字体 handler 失败账本。全程无网络。
+
 ## 设计与技术栈
 
-M1–M9 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M10 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

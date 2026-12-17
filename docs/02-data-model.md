@@ -38,7 +38,7 @@ Workspace/
 │  ├─ project.db            # SQLite 主库
 │  ├─ project.lock          # 单写实例锁（PID + 时间戳 + 主机名）
 │  ├─ assets/               # 封面、插图、地图
-│  ├─ exports/              # Markdown/JSON/DOCX/ePub 快照（PDF 待后续）
+│  ├─ exports/              # Markdown/JSON/DOCX/ePub/PDF 快照
 │  └─ backups/              # 自动/手动备份（时间戳命名）
 └─ Novel B/...
 ```
@@ -1442,14 +1442,17 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
   `feature='review_l3'`，记录 provider/model/输入/输出 token，`cachedTokens` 存在时一并
   记录（run 行只保存输入/输出 token）；任务进度 0.05 → 0.15 → 0.85 → 0.95 → 1。L2/L3 仅
   手动触发，无自动后台审阅。
-- **导出快照与门禁**：每次 `ExportService.exportSnapshot({ format })` 调用（接受完整
-  `ExportFormat` 枚举，包括 `docx`/`epub`/`pdf`）先计算 `exportId`/目录/`exportedAt`，并通过
+- **导出快照与门禁**：每次 `ExportService.exportSnapshot({ format })` 调用（接受 `ExportFormat`
+  枚举，包括 `docx`/`epub`/`pdf`；未知格式在 M10 起于账本启动前拒绝，见 §4.17）先计算
+  `exportId`/目录/`exportedAt`，并通过
   `ExportRecordRepository.start()` 向 `library.db.exports` 插入一行 `status='running'`、
   `error=NULL`（若插入本身失败则不创建目录并抛
   `INTERNAL('导出失败，请稍后重试')`）。随后按顺序前置校验：
-  1. 格式：`markdown`/`json`/`docx`/`epub` 受支持（`docx`/`epub` 为 M8 扩展，生成细节见
-     §4.15）；`pdf` 以 `INVALID_INPUT('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')`
-     拒绝且不查概览。
+  1. 格式：`markdown`/`json`/`docx`/`epub`/`pdf` 受支持（`docx`/`epub` 为 M8 扩展、`pdf` 为
+     M10 扩展，生成细节见 §4.15/§4.17；M6 时 `pdf` 以 `INVALID_INPUT('只支持导出 Markdown、
+     JSON、DOCX 或 ePub 快照')` 拒绝且不查概览；M8/M10 起五种枚举格式均支持，未知格式改为
+     在写入账本行之前以 `只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照` 拒绝、不写账本
+     行）。
   2. `ImpactRepository.getOverview()`：存在 `status='pending'` 且 `severity='blocker'` 的
      影响项即以 `INVALID_INPUT('存在未解决的高严重度一致性影响项，暂不能导出')` 拒绝；
      `high`/`medium`/`low` 或已 `applied`/`dismissed`/`exception` 的 blocker 不阻断。
@@ -1511,9 +1514,9 @@ M6 落地“文风档案 → 上下文/L1 审阅”“卷级（L2）/全书（L3
   参与 R17/R18 的项目打开/关闭/删除门禁，也不恢复；`recoverInterruptedAnalyses()` 保持
   现有行为（running 分析置 `error` + `应用重启，分析已中断`）。
 - **M6 明确未实现 / 后续里程碑**：故事医生自然语言修正提案（`fact_corrections`）与回滚 UI 已在
-  M7 落地（§4.14）；手稿/文件夹导入与 DOCX/ePub 出版导出已在 M8 落地（§4.15），**PDF 导出/
-  字体嵌入是唯一仍推迟的导出格式**；导入时的 AI 抽取候选（实体/事实/摘要）与 Bible 生成仍推迟。
-  以下继续留待 M9+：Bible/规划/锚点影响；评测 harness；批量收件箱动作与导出取消；货币成本
+  M7 落地（§4.14）；手稿/文件夹导入与 DOCX/ePub 出版导出已在 M8 落地（§4.15），备份/恢复与
+  项目压缩包分享已在 M9 落地（§4.16），PDF 导出与字体嵌入已在 M10 落地（§4.17）；导入时的 AI
+  抽取候选（实体/事实/摘要）与 Bible 生成仍推迟。以下继续留待 M11+：Bible/规划/锚点影响；评测 harness；批量收件箱动作与导出取消；货币成本
   估算/预算；L1 审阅上下文 token 预算；自动 L2 触发；人物级文风档案 UI；跨章并行/批量生成；
   多服务商管理；规划/锚点编辑；新实体抽取/合并/进展线；LLM 语义影响与递归依赖闭包；系列/
   多窗口；userData 路径迁移/清理。（备份/恢复与项目压缩包分享已在 M9 落地，见 §4.16。）
@@ -1736,9 +1739,9 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
       new=回滚版本；无下游影响时直接 `applied`）、替换账本事实、标记受影响下游 stale、重建规则依赖、
       `ledger_version + 1`、写 `chapter`/`approve` 审计；所有旧版本行永久保留。
 - **M7 明确未实现 / 后续里程碑**：项目文件夹导入与 Markdown/纯文本手稿导入、DOCX/ePub 出版导出
-  已在 M8 落地（§4.15）；备份/恢复与项目压缩包分享已在 M9 落地（§4.16）；**PDF 导出与字体
-  嵌入仍是唯一推迟的导出格式**，导入时的 AI 抽取（实体/事实/摘要候选）与 Bible 生成、系列/
-  多窗口仍推迟。以下继续留待 M10+：Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/
+  已在 M8 落地（§4.15）；备份/恢复与项目压缩包分享已在 M9 落地（§4.16）；PDF 导出与字体嵌入
+  已在 M10 落地（§4.17）；导入时的 AI 抽取（实体/事实/摘要候选）与 Bible 生成、系列/多窗口仍
+  推迟。以下继续留待 M11+：Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/
   强制限额；批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测
   harness；规划/锚点编辑；多服务商管理；userData 路径迁移/清理；故事医生批量/取消 UI；回滚
   diff 查看器与自动分析/定稿。
@@ -1917,9 +1920,9 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
     `存在未解决的高严重度一致性影响项，暂不能导出`、无 canon `没有可导出的已定稿章节` 以及
     `running`→`done`/`error` 账本生命周期：前置拒绝写 `error` 行且不建目录并抛出原
     `INVALID_INPUT`；收集/生成/写文件/终态账本失败删除导出目录、尽力写 `error` 行并抛出
-    `INTERNAL('导出失败，请稍后重试')`。`pdf`（及其它未支持格式）以
-    `INVALID_INPUT('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')` 拒绝（写 `error` 行、不建
-    目录）；不生成 PDF、不做字体嵌入。成功的 DOCX/ePub 账本行 `status='done'`、`error=NULL`、
+    `INTERNAL('导出失败，请稍后重试')`。M8 时 `pdf` 以 `INVALID_INPUT('只支持导出 Markdown、
+    JSON、DOCX 或 ePub 快照')` 拒绝（写 `error` 行、不建目录）；M10 起 PDF 已支持（§4.17），
+    仅未知格式在账本启动前拒绝。成功的 DOCX/ePub 账本行 `status='done'`、`error=NULL`、
     `path` 指向存在的快照目录。
 - **IPC 与界面**：通道 59→63：`app:pickPath`（输入 `{ kind: 'file' | 'folder' }`，返回
   `string | null`）、`projects:importFolder`（`{ sourcePath }` → `ProjectSummary`）、
@@ -1933,12 +1936,12 @@ M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/eP
   超过 4096 个字符`）在字段下方 `role="alert"` 提示且不调用 API，预览返回的超长 `suggestedTitle`
   预填时截断到 ≤100；导入成功后自动打开新项目；一致性页导出区提供 Markdown/JSON/DOCX/ePub 四个
   按钮，存在待处理 blocker 时全部禁用并显示 `存在未处理的高严重度影响项，暂不能导出。`。
-- **M8 明确未实现 / M9+ 推迟**：PDF 导出与字体嵌入（M8 唯一未支持的导出格式）；导入时的 AI
-  抽取（实体/事实/摘要候选与人工确认）、Bible 生成与 DOCX 手稿转换；系列/多窗口；
-  Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/
+- **M8 明确未实现 / M9+ 推迟**：导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、Bible 生成
+  与 DOCX 手稿转换；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/
   预算/强制限额；批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；
   评测 harness；规划/锚点编辑；多服务商管理；故事医生批量/取消 UI 与回滚 diff 查看器；userData
-  路径迁移/清理。（备份/恢复与项目压缩包分享已在 M9 落地，见 §4.16。）
+  路径迁移/清理。（备份/恢复与项目压缩包分享已在 M9 落地，见 §4.16；PDF 导出与字体嵌入已在
+  M10 落地，见 §4.17。）
 
 ---
 
@@ -2057,11 +2060,103 @@ IPC 通道（63→70）与“备份与分享”/导入压缩包界面。无 sche
   保留输入；三个标签页各自保留输入状态。`format.ts` 新增 `formatDateTime`/`formatFileSize`。
 - **M9 明确未实现 / M10+ 推迟**：ZIP 加密/分卷/Zip64/其它压缩算法；备份锁定/置顶、自动备份
   开关、每 K 天保留策略、独立于项目打开的后台定时备份；预恢复自动快照与恢复审计；恢复
-  `project.json`/书库元数据；PDF 导出与字体嵌入；导入 AI 抽取/Bible 生成/DOCX 手稿转换；
+  `project.json`/书库元数据；导入 AI 抽取/Bible 生成/DOCX 手稿转换；
   系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；货币成本估算/预算/强制限额；
   批量收件箱动作与导出取消；自动 L2 触发；新实体抽取/实体合并/实体进展线；评测 harness；
   规划/锚点编辑；多服务商管理；故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/
-  清理。
+  清理。（PDF 导出与字体嵌入已在 M10 落地，见 §4.17。）
+
+---
+
+### 4.17 M10 PDF 导出与字体嵌入实现说明
+
+M10 落地“基于嵌入 TrueType 字体的 PDF 出版导出”，补齐 Markdown/JSON/DOCX/ePub/PDF 五种
+导出格式；无 schema 迁移、无新依赖（`project.db` 保持 v8、`library.db` 保持 v3），IPC 保持
+70 个通道（`exports:snapshot` 的 `ExportFormat` 本已包含 `pdf`），以下为已实现约定：
+
+- **TrueType 解析（`truetypeFont.ts`）**：`parseTrueTypeFont(buffer)` 支持普通 sfnt
+  （`0x00010000` 或 `'true'`）与 TTC 集合（`ttcf` v1/v2，取第一张 face）；`OTTO`/含 `CFF `/
+  `CFF2` 表抛 `INVALID_INPUT('PDF 字体格式不受支持（仅支持 TrueType 轮廓字体）')`；其余损坏
+  （过短、未知版本、表目录越界、缺失必需表 `head`/`hhea`/`maxp`/`hmtx`/`cmap`/`loca`/`glyf`、
+  `head` magic 不符、`unitsPerEm` 不在 16–16384、bbox 反向、`locFormat` 非 0/1、零字形、
+  `numberOfHMetrics` 非法、`hmtx`/`loca`/`glyf` 长度不足、无受支持 cmap 子表或子表越界）抛
+  `INVALID_INPUT('PDF 字体无效')`。`cmap` 选择评分：format 12（platform 3/10 或 0/4/0/6）优先
+  于 format 4（platform 3/1 或 0）；format 4 支持 `idDelta` 与 `idRangeOffset` 字形数组，
+  format 12 二分查找分组；缺失码点返回 glyph 0。`hmtx` 对超过 `numberOfHMetrics` 的字形重复
+  最后一个 advanceWidth；`glyphWidth` 对越界字形返回 0。`postScriptName` 取 `name` nameID 6
+  （platform 3 UTF-16BE 或 platform 1 ASCII），字符净化到 `[A-Za-z0-9._-]` 并截断 63，缺失/
+  空回退 `NovelStudioFont`。TTC 的 `data` 为重新打包的独立 sfnt：表按 tag 排序、16 字节目录、
+  表数据 4 字节对齐填充、目录表校验和按对齐数据计算（`head` 的 `checkSumAdjustment` 置 0
+  计算），最后写入 `head.checkSumAdjustment = (0xB1B0AFBA - 整字体校验和) >>> 0`，使提取字体
+  整文件校验和为 `0xB1B0AFBA`；普通 TTF 的 `data` 为输入字节副本。
+- **字体发现（`pdfFont.ts`）**：`pdfFontCandidatePaths(options?)` 返回去重保序候选：首先为
+  trim 后非空的 `NOVEL_STUDIO_PDF_FONT`；平台为 `win32` 时依次为
+  `join(SystemRoot || windir || 'C:\\Windows', 'Fonts', <name>)` 的 `simhei.ttf`、`Deng.ttf`、
+  `Dengb.ttf`、`msyh.ttc`、`simsun.ttc`；`darwin` 为 `/System/Library/Fonts/STHeiti Medium.ttc`、
+  `/System/Library/Fonts/Hiragino Sans GB.ttc`、`/System/Library/Fonts/Supplemental/Songti.ttc`、
+  `/Library/Fonts/Arial Unicode.ttf`；`linux` 为 `/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc`、
+  `/usr/share/fonts/truetype/arphic/uming.ttc`、`/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc`、
+  `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`；其它平台仅 env 覆盖。
+  `discoverPdfFont(options?)`（可注入 `env`/`platform`/`exists`/`readFile`，默认
+  `process.env`/`process.platform`/`existsSync`/`readFileSync`）逐一跳过不存在、读取失败、
+  解析失败或缺少探针码点 `第`/`章`/`的`/`一` 的字体，返回第一个合格字体；全部失败抛
+  `INVALID_INPUT('未找到可嵌入的中文字体，无法导出 PDF（可设置环境变量 NOVEL_STUDIO_PDF_FONT 指向 TrueType 字体文件）')`。
+- **PDF 生成（`pdfExport.ts`）**：`buildPdfBuffer({ title, chapters, font, modifiedAt? })`。
+  版面为 A4 `595×842pt`、左右边距 64pt、上下 72pt；书名 20pt 居中（行高 28、后距 14）；
+  章节标题 16pt（`第 N 章 <trim 标题>`，空标题 `第 N 章`；行高 24、前距 14、后距 8）；正文
+  12pt（行高 19、段后 6）；正文按 `/\r?\n/` 切分并跳过 trim 为空的行；首行/后续行逐码点
+  测量（宽度单位 = `Math.round(glyphWidth × 1000 / unitsPerEm)`，缺失字形 1000、缺失空格 250），
+  超出内容宽度 `467pt` 时换行：CJK 任意断行，ASCII 单词字符（字母/数字/下划线）连续串在同一行
+  有前缀时整体带到下一行；行放不下（`cursorY - spaceBefore - leading < 72`）时换页，页首跳过
+  段前距，空文档也生成 1 页空内容流。所有绘制字符按页面/行/字符首次出现顺序分配 CID
+  1..N（0 保留），超过 65535 种不同码点抛 `INVALID_INPUT('PDF 导出文本包含过多不同字符')`；
+  `CIDToGIDMap` 为 `(N+1)×2` 字节大端流（CID 0 → 0，缺失字形 → 0）；`W` 为 `[1 [w1 ...]]`
+  （1000 单位宽度；空时 `[ ]`）。对象布局固定：1 Catalog、2 Pages（`/Kids` 页对象引用、
+  `/Count`）、3 Type0 字体（`/Subtype /Type0`、`/BaseFont /<postScriptName>`、
+  `/Encoding /Identity-H`、`/DescendantFonts [4 0 R]`、`/ToUnicode 8 0 R`）、4 CIDFontType2
+  （`/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>`、
+  `/FontDescriptor 5 0 R`、`/DW 1000`、`/W`、`/CIDToGIDMap 7 0 R`）、5 FontDescriptor
+  （`/Flags 4`、1000 单位 `/FontBBox`、`/ItalicAngle 0`、`/Ascent`、`/Descent`、`/CapHeight =
+  Ascent`、`/StemV 80`、`/FontFile2 6 0 R`）、6 FontFile2 流（`deflateSync(font.data)`，
+  `/Length1` 为未压缩长度、`/Filter /FlateDecode`）、7 CIDToGIDMap 流（Flate）、8 ToUnicode
+  CMap（无压缩；`/Adobe-Identity-UCS`、`<0000> <FFFF>`、每块最多 100 条 `beginbfchar`，
+  补充平面码点输出 UTF-16BE 代理对）、9 Info（`/Producer (Novel Studio)`、
+  `/CreationDate (D:YYYYMMDDHHmmSSZ)` 取 `modifiedAt` UTC，缺失/非法回退 `D:19700101000000Z`、
+  UTF-16BE BOM 十六进制 `/Title`）；第 10 起每页两个对象：Page（`/Parent 2 0 R`、
+  `/MediaBox [0 0 595 842]`、`/Resources << /Font << /F1 3 0 R >> >>`、`/Contents`）与 Flate
+  压缩内容流（每行 `BT /F1 <size> Tf 1 0 0 1 <x> <y> Tm <4 位大写十六进制 CID 串> Tj ET`，
+  坐标四舍五入 2 位；空页为空流）。文件头 `%PDF-1.4\n%<E2 E3 CF D3>\n`，对象按编号顺序写出，
+  xref 表 20 字节条目（10 位偏移 + ` 00000 n \n`，0 号自由项），`trailer` 含 `/Size`、`/Root
+  1 0 R`、`/Info 9 0 R`，`startxref` 与 `%%EOF\n`；同输入 + 同 `modifiedAt` 输出逐字节一致。
+- **导出集成**：`safeBookFileName(title, 'docx' | 'epub' | 'pdf')` 同样净化不安全字符/控制
+  字符、去尾点空格、回退 `book`、60 UTF-16 单元截断、Windows 保留名前加 `_`。
+  `ExportServiceDeps.loadPdfFont?: () => TrueTypeFont` 默认 `discoverPdfFont`；
+  `buildPdfFiles` 写出 `safeBookFileName(title,'pdf')` 与 `manifest.json`
+  （`{ schemaVersion: 1, projectId, title, format: 'pdf', exportedAt, files: [pdfFile,
+  'manifest.json'].sort() }`，2 空格缩进 + 尾换行）。`exportSnapshot` 在写入账本行之前检查
+  `SUPPORTED_FORMATS = markdown|json|docx|epub|pdf`：未知格式直接抛
+  `INVALID_INPUT('只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照')`，不写账本行、不建目录
+  （`library.db.exports.format` CHECK 也仅允许这五种值）；其余五种格式继续按既有顺序写
+  `running` 行 → 前置校验（pending `blocker` 门禁 `存在未解决的高严重度一致性影响项，暂不能
+  导出`、无 canon `没有可导出的已定稿章节`，错误行写 `error` 且不建目录）→ 生成/写文件 →
+  `done`。PDF 生成阶段 `loadPdfFont()`/`buildPdfBuffer`/写文件失败进入既有 `failInternal`：
+  删除导出目录、尽力写 `error` 行（错误文本为原始字体/生成错误，如
+  `未找到可嵌入的中文字体…`）并抛 `INTERNAL('导出失败，请稍后重试')`；canon-only 快照保证草稿/
+  superseded/drafting 内容不进入 PDF。
+- **IPC 与界面**：`IpcHandlerDeps.loadPdfFont?: () => TrueTypeFont` 可选并在构建项目 runtime
+  时传入 `ExportService`（生产主进程不设置 → 默认系统字体发现；测试注入合成字体）；
+  `exports:snapshot` 输入 schema 保持 `z.object({ format: z.enum(EXPORT_FORMATS) }).strict()`，
+  未知格式（如 `txt`）在 IPC 层返回通用 `INVALID_INPUT('输入参数无效')`。一致性页导出区新增
+  “导出 PDF”按钮（`ExportableFormat` 加入 `'pdf'`）：存在未处理 `blocker` 时五个按钮全部禁用
+  并显示 `存在未处理的高严重度一致性影响项，暂不能导出。`，导出中全部禁用，成功显示
+  `已导出：<path>` 与 `PDF` 标记，失败显示 `导出失败` + 文案并保持页面可用。
+- **M10 明确未实现 / M11+ 推迟**：字体子集化与内置/可配置字体（UI 字体选择、页边距/字号/
+  纸张/竖排/PDF/A）、封面/插图/目录页/书签/页眉页脚/页码绘制、PDF 加密；导入时 AI 抽取/Bible
+  生成/DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；预恢复
+  自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；系列/多窗口；Bible/规划/锚点影响；LLM
+  语义影响与递归依赖闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出取消；自动 L2
+  触发；新实体抽取/实体合并/实体进展线；评测 harness；规划/锚点编辑；多服务商管理；故事医生
+  批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
 
 ---
 
@@ -2373,8 +2468,9 @@ export/
 
 ### 9.2 发布格式
 
-- Markdown / JSON / DOCX / ePub 已实现（DOCX 最小 OOXML、ePub 3 最小出版包，见 §4.15）；PDF
-  导出与字体嵌入推迟，服务端以 `只支持导出 Markdown、JSON、DOCX 或 ePub 快照` 拒绝。
+- Markdown / JSON / DOCX / ePub / PDF 全部已实现（DOCX 最小 OOXML、ePub 3 最小出版包见 §4.15；
+  PDF 1.4 + 嵌入 TrueType 字体见 §4.17）。未知格式（仅直接调用）在账本启动前以
+  `只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照` 拒绝。
 - 导出前可选 L3 审计（尚未实现）；导出记录写 `library.db.exports`（`running`→`done`/`error`）。
 - 项目压缩包 `.zip`（M9，§4.16）是整项目克隆/分享格式，不属于 Canon 快照，不写 `exports`
   账本，也不进入 `exports/` 目录。
