@@ -49,6 +49,8 @@ import {
   type StyleProfileView
 } from '@novel-studio/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BudgetService } from '../ai/budget'
+import { PricingService } from '../ai/pricing'
 import { FakeAiProvider } from '../ai/providers/fake'
 import { AiSettingsService } from '../ai/settings'
 import type {
@@ -388,6 +390,18 @@ class StubAiSettings implements AiSettingsLike {
     throw new Error('stub settings: clearKey is not used')
   }
 
+  async deleteProvider(): Promise<AiSettingsView> {
+    throw new Error('stub settings: deleteProvider is not used')
+  }
+
+  async setDefaultProvider(): Promise<AiSettingsView> {
+    throw new Error('stub settings: setDefaultProvider is not used')
+  }
+
+  async setProviderEnabled(): Promise<AiSettingsView> {
+    throw new Error('stub settings: setProviderEnabled is not used')
+  }
+
   async testConnection(): Promise<AiConnectionTestResult> {
     return { ok: true, message: '连接成功' }
   }
@@ -489,6 +503,8 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
       secretStore: new MemorySecretStore()
     })
   const usage = new UsageRepository(library)
+  const pricing = new PricingService(library)
+  const budget = new BudgetService(library)
   const exportRecords = new ExportRecordRepository(library)
 
   const registry = new FakeProjectRegistry()
@@ -557,6 +573,8 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     registry,
     aiSettings,
     usage,
+    pricing,
+    budget,
     exportRecords,
     pickPath,
     loadPdfFont: options.loadPdfFont ?? (() => TEST_PDF_FONT)
@@ -1193,9 +1211,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 70 contracted channels', () => {
+  it('registers exactly the 80 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(70)
+    expect(channels).toHaveLength(80)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -2169,7 +2187,7 @@ describe('createIpcHandlers', () => {
         issues: [],
         candidates: [],
         context: null,
-        usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, byFeature: [] }
+        usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costEstimate: 0, byFeature: [] }
       }
     })
 
@@ -2216,7 +2234,8 @@ describe('createIpcHandlers', () => {
         inputTokens: 30,
         outputTokens: 10,
         cachedTokens: 0,
-        byFeature: [{ feature: 'review_l1', inputTokens: 30, outputTokens: 10 }]
+        costEstimate: 0,
+        byFeature: [{ feature: 'review_l1', inputTokens: 30, outputTokens: 10, costEstimate: 0 }]
       }
     })
     expect(view.runs.map((run) => run.id)).toContain(runId)
@@ -4556,6 +4575,422 @@ describe('createIpcHandlers', () => {
     expect(await fixture.handlers[IpcChannels.backupsSetRetention]({ retention: 3 })).toEqual({
       ok: false,
       error: { code: 'INVALID_INPUT', message: '备份保留数量必须是 1 到 50 之间的整数' }
+    })
+  })
+
+  describe('M11 provider lifecycle, pricing, and budget channels', () => {
+    const providerA: AiSettingsInput['provider'] = {
+      id: 'pa',
+      name: '服务商 A',
+      protocol: 'openai_compatible',
+      baseUrl: 'https://a.example.com/v1',
+      apiKey: RAW_KEY,
+      defaultModel: 'model-a'
+    }
+    const providerB: AiSettingsInput['provider'] = {
+      id: 'pb',
+      name: '服务商 B',
+      protocol: 'anthropic',
+      baseUrl: 'https://b.example.com',
+      apiKey: 'sk-second-secret-9999',
+      defaultModel: 'model-b'
+    }
+    const INTAKE_AI = {
+      premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
+      anchors: [
+        {
+          title: '雨夜初遇',
+          description: '少年第一次听见影子说话',
+          type: 'event',
+          hardness: 'must'
+        }
+      ],
+      gaps: ['影子的真实身份'],
+      directions: [
+        {
+          id: 'd1',
+          title: '光与影的平衡',
+          tone: '温暖而神秘',
+          summary: '少年学会与影子共存。'
+        }
+      ]
+    }
+
+    it('deletes, defaults, and toggles providers through IPC without leaking keys', async () => {
+      expect(
+        await fixture.handlers[IpcChannels.aiSaveSettings]({ provider: providerA })
+      ).toMatchObject({ ok: true, data: { defaultProviderId: 'pa' } })
+      expect(
+        await fixture.handlers[IpcChannels.aiSaveSettings]({
+          provider: providerB,
+          defaultProviderId: 'pa'
+        })
+      ).toMatchObject({ ok: true, data: { defaultProviderId: 'pa' } })
+
+      const switchDefault = await fixture.handlers[IpcChannels.aiSetDefaultProvider]({
+        providerId: 'pb'
+      })
+      expect(switchDefault).toMatchObject({ ok: true, data: { defaultProviderId: 'pb' } })
+      expect(JSON.stringify(switchDefault)).not.toContain(RAW_KEY)
+
+      const disabled = await fixture.handlers[IpcChannels.aiSetProviderEnabled]({
+        providerId: 'pa',
+        enabled: false
+      })
+      if (!disabled.ok) throw new Error('expected disable to succeed')
+      const disabledView = disabled.data as AiSettingsView
+      expect(disabledView.providers.find((p) => p.id === 'pa')).toMatchObject({ enabled: false })
+
+      expect(
+        await fixture.handlers[IpcChannels.aiSetDefaultProvider]({ providerId: 'pa' })
+      ).toEqual({
+        ok: false,
+        error: { code: 'INVALID_INPUT', message: '已停用的服务商不能设为默认' }
+      })
+      expect(
+        await fixture.handlers[IpcChannels.aiSetProviderEnabled]({
+          providerId: 'pb',
+          enabled: false
+        })
+      ).toEqual({
+        ok: false,
+        error: { code: 'INVALID_INPUT', message: '默认服务商不能停用，请先将其他服务商设为默认' }
+      })
+
+      const enabled = await fixture.handlers[IpcChannels.aiSetProviderEnabled]({
+        providerId: 'pa',
+        enabled: true
+      })
+      expect(enabled.ok).toBe(true)
+
+      const deleted = await fixture.handlers[IpcChannels.aiDeleteProvider]({ providerId: 'pb' })
+      if (!deleted.ok) throw new Error('expected delete to succeed')
+      const deletedView = deleted.data as AiSettingsView
+      expect(deletedView.defaultProviderId).toBe('pa')
+      expect(deletedView.providers.map((p) => p.id)).toEqual(['pa'])
+      expect(JSON.stringify(deleted)).not.toContain('sk-second-secret')
+
+      expect(await fixture.handlers[IpcChannels.aiDeleteProvider]({ providerId: 'pb' })).toEqual({
+        ok: false,
+        error: { code: 'NOT_FOUND', message: 'AI 服务商不存在' }
+      })
+      expect(await fixture.handlers[IpcChannels.aiDeleteProvider]({ providerId: '' })).toEqual(
+        INVALID_INPUT
+      )
+      expect(
+        await fixture.handlers[IpcChannels.aiSetDefaultProvider]({ providerId: '' })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.aiSetProviderEnabled]({ providerId: 'pa' })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.aiSetProviderEnabled]({
+          providerId: 'pa',
+          enabled: 'yes'
+        })
+      ).toEqual(INVALID_INPUT)
+    })
+
+    it('saves, lists, and deletes model prices through IPC', async () => {
+      expect(await fixture.handlers[IpcChannels.costGetPricing](undefined)).toEqual({
+        ok: true,
+        data: []
+      })
+
+      const saved = await fixture.handlers[IpcChannels.costSavePrice]({
+        model: '  qwen-max  ',
+        inputPerMillion: 2.4,
+        outputPerMillion: 9.6
+      })
+      expect(saved).toEqual({
+        ok: true,
+        data: [
+          {
+            model: 'qwen-max',
+            inputPerMillion: 2.4,
+            outputPerMillion: 9.6,
+            cachedInputPerMillion: null
+          }
+        ]
+      })
+
+      const savedSecond = await fixture.handlers[IpcChannels.costSavePrice]({
+        model: 'deepseek-chat',
+        inputPerMillion: 2,
+        outputPerMillion: 8,
+        cachedInputPerMillion: 1
+      })
+      expect(savedSecond).toEqual({
+        ok: true,
+        data: [
+          {
+            model: 'deepseek-chat',
+            inputPerMillion: 2,
+            outputPerMillion: 8,
+            cachedInputPerMillion: 1
+          },
+          {
+            model: 'qwen-max',
+            inputPerMillion: 2.4,
+            outputPerMillion: 9.6,
+            cachedInputPerMillion: null
+          }
+        ]
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.costDeletePrice]({ model: ' qwen-max ' })
+      ).toEqual({
+        ok: true,
+        data: [
+          {
+            model: 'deepseek-chat',
+            inputPerMillion: 2,
+            outputPerMillion: 8,
+            cachedInputPerMillion: 1
+          }
+        ]
+      })
+      expect(
+        await fixture.handlers[IpcChannels.costDeletePrice]({ model: 'missing' })
+      ).toMatchObject({ ok: true })
+
+      expect(
+        await fixture.handlers[IpcChannels.costSavePrice]({
+          model: '   ',
+          inputPerMillion: 1,
+          outputPerMillion: 1
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.costSavePrice]({
+          model: 'm',
+          inputPerMillion: -1,
+          outputPerMillion: 1
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.costSavePrice]({
+          model: 'm',
+          inputPerMillion: 1,
+          outputPerMillion: 1,
+          extra: true
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(await fixture.handlers[IpcChannels.costSavePrice](undefined)).toEqual(INVALID_INPUT)
+      expect(await fixture.handlers[IpcChannels.costDeletePrice]({ model: '' })).toEqual(
+        INVALID_INPUT
+      )
+      expect(await fixture.handlers[IpcChannels.costGetPricing]({ extra: true })).toEqual(
+        INVALID_INPUT
+      )
+    })
+
+    it('reads and writes the global budget and requires an active project for project budgets', async () => {
+      expect(await fixture.handlers[IpcChannels.budgetGetGlobal](undefined)).toEqual({
+        ok: true,
+        data: { monthlyLimit: null, enforcement: 'warn' }
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 100,
+          enforcement: 'block'
+        })
+      ).toEqual({
+        ok: true,
+        data: { monthlyLimit: 100, enforcement: 'block' }
+      })
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: -1,
+          enforcement: 'warn'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: null,
+          enforcement: 'ignore'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 10,
+          enforcement: 'warn',
+          extra: true
+        })
+      ).toEqual(INVALID_INPUT)
+
+      const overview = await fixture.handlers[IpcChannels.budgetGetOverview](undefined)
+      expect(overview).toMatchObject({
+        ok: true,
+        data: {
+          currency: 'CNY',
+          projectSpent: 0,
+          globalSpent: 0,
+          projectLimitOverride: null,
+          globalMonthlyLimit: 100,
+          effectiveLimit: 100,
+          enforcement: 'block',
+          overBudget: false,
+          unpricedCalls: 0,
+          byFeature: []
+        }
+      })
+      if (!overview.ok) throw new Error('expected overview')
+      expect((overview.data as { month: string }).month).toMatch(/^\d{4}-\d{2}$/)
+
+      const saved = await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 50 })
+      expect(saved).toMatchObject({
+        ok: true,
+        data: {
+          projectLimitOverride: 50,
+          globalMonthlyLimit: 100,
+          effectiveLimit: 50,
+          overBudget: false
+        }
+      })
+      const cleared = await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: null })
+      expect(cleared).toMatchObject({
+        ok: true,
+        data: { projectLimitOverride: null, effectiveLimit: 100 }
+      })
+      expect(
+        await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: -5 })
+      ).toEqual(INVALID_INPUT)
+      expect(await fixture.handlers[IpcChannels.budgetSaveProject]({ extra: true })).toEqual(
+        INVALID_INPUT
+      )
+
+      fixture.registry.activeProject = null
+      expect(await fixture.handlers[IpcChannels.budgetGetOverview](undefined)).toEqual(
+        NO_ACTIVE_PROJECT
+      )
+      expect(
+        await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 10 })
+      ).toEqual(NO_ACTIVE_PROJECT)
+    })
+
+    it('aggregates priced and unpriced usage in the budget overview', async () => {
+      await fixture.handlers[IpcChannels.costSavePrice]({
+        model: 'deepseek-chat',
+        inputPerMillion: 2,
+        outputPerMillion: 8,
+        cachedInputPerMillion: 1
+      })
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: 5,
+        enforcement: 'block'
+      })
+      fixture.usage.record({
+        projectId: fixture.project.id,
+        feature: 'generation',
+        model: 'deepseek-chat',
+        inputTokens: 1_000_000,
+        outputTokens: 500_000,
+        cachedTokens: 200_000
+      })
+      fixture.usage.record({
+        projectId: fixture.project.id,
+        feature: 'review_l1',
+        model: 'unknown-model',
+        inputTokens: 1000,
+        outputTokens: 500
+      })
+
+      const result = await fixture.handlers[IpcChannels.budgetGetOverview](undefined)
+      expect(result).toMatchObject({
+        ok: true,
+        data: {
+          projectSpent: 5.8,
+          globalSpent: 5.8,
+          effectiveLimit: 5,
+          overBudget: true,
+          unpricedCalls: 1,
+          byFeature: [
+            {
+              feature: 'generation',
+              inputTokens: 1_000_000,
+              outputTokens: 500_000,
+              cachedTokens: 200_000,
+              costEstimate: 5.8
+            },
+            {
+              feature: 'review_l1',
+              inputTokens: 1000,
+              outputTokens: 500,
+              cachedTokens: 0,
+              costEstimate: 0
+            }
+          ]
+        }
+      })
+    })
+
+    it('blocks AI jobs with BUDGET_EXCEEDED before calling the provider in block mode', async () => {
+      const provider = new FakeAiProvider()
+      replaceFixture({ aiSettings: new StubAiSettings(provider) })
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: 0,
+        enforcement: 'block'
+      })
+
+      const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+      if (!started.ok) throw new Error('expected intake job to start')
+      const job = started.data as JobRecord
+      const failed = await waitForJob(fixture.jobRepo, job.id, 'error')
+      expect(failed.error).toBe('本月 AI 预算已用尽（已用 ¥0.00 / 预算 ¥0.00），本次调用已阻止')
+      expect(provider.calls).toHaveLength(0)
+      expect(fixture.usage.list(fixture.project.id)).toEqual([])
+    })
+
+    it('allows AI calls over budget in warn mode and records priced usage', async () => {
+      const provider = new FakeAiProvider()
+      provider.enqueue(INTAKE_AI, { inputTokens: 1_000_000, outputTokens: 500_000, cachedTokens: 200_000 })
+      replaceFixture({ aiSettings: new StubAiSettings(provider) })
+      await fixture.handlers[IpcChannels.costSavePrice]({
+        model: 'stub-model',
+        inputPerMillion: 2,
+        outputPerMillion: 8,
+        cachedInputPerMillion: 1
+      })
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: 1,
+        enforcement: 'warn'
+      })
+
+      const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+      if (!started.ok) throw new Error('expected intake job to start')
+      const done = await waitForJob(fixture.jobRepo, (started.data as JobRecord).id, 'done')
+      expect(done.status).toBe('done')
+      expect(provider.calls).toHaveLength(1)
+
+      const overview = await fixture.handlers[IpcChannels.budgetGetOverview](undefined)
+      expect(overview).toMatchObject({
+        ok: true,
+        data: { projectSpent: 5.8, enforcement: 'warn', overBudget: true, unpricedCalls: 0 }
+      })
+    })
+
+    it('lets a project override lift a blocked budget', async () => {
+      const provider = new FakeAiProvider()
+      provider.enqueue(INTAKE_AI)
+      replaceFixture({ aiSettings: new StubAiSettings(provider) })
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: 0,
+        enforcement: 'block'
+      })
+      const saved = await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 100 })
+      expect(saved).toMatchObject({
+        ok: true,
+        data: { effectiveLimit: 100, overBudget: false }
+      })
+
+      const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+      if (!started.ok) throw new Error('expected intake job to start')
+      const done = await waitForJob(fixture.jobRepo, (started.data as JobRecord).id, 'done')
+      expect(done.status).toBe('done')
+      expect(provider.calls).toHaveLength(1)
     })
   })
 

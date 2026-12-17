@@ -502,6 +502,77 @@ const INVOCATIONS: Invocation[] = [
     run: (api) => api.storyDoctor.undo({ runId: 'run-1' }),
     channel: 'storyDoctor:undo',
     payload: { runId: 'run-1' }
+  },
+  {
+    name: 'ai.deleteProvider',
+    run: (api) => api.ai.deleteProvider({ providerId: 'p1' }),
+    channel: 'ai:deleteProvider',
+    payload: { providerId: 'p1' }
+  },
+  {
+    name: 'ai.setDefaultProvider',
+    run: (api) => api.ai.setDefaultProvider({ providerId: 'p1' }),
+    channel: 'ai:setDefaultProvider',
+    payload: { providerId: 'p1' }
+  },
+  {
+    name: 'ai.setProviderEnabled',
+    run: (api) => api.ai.setProviderEnabled({ providerId: 'p1', enabled: false }),
+    channel: 'ai:setProviderEnabled',
+    payload: { providerId: 'p1', enabled: false }
+  },
+  {
+    name: 'cost.getPricing',
+    run: (api) => api.cost.getPricing(),
+    channel: 'cost:getPricing',
+    payload: undefined
+  },
+  {
+    name: 'cost.savePrice',
+    run: (api) =>
+      api.cost.savePrice({
+        model: 'deepseek-chat',
+        inputPerMillion: 2,
+        outputPerMillion: 8,
+        cachedInputPerMillion: 1
+      }),
+    channel: 'cost:savePrice',
+    payload: {
+      model: 'deepseek-chat',
+      inputPerMillion: 2,
+      outputPerMillion: 8,
+      cachedInputPerMillion: 1
+    }
+  },
+  {
+    name: 'cost.deletePrice',
+    run: (api) => api.cost.deletePrice({ model: 'deepseek-chat' }),
+    channel: 'cost:deletePrice',
+    payload: { model: 'deepseek-chat' }
+  },
+  {
+    name: 'budget.getGlobal',
+    run: (api) => api.budget.getGlobal(),
+    channel: 'budget:getGlobal',
+    payload: undefined
+  },
+  {
+    name: 'budget.setGlobal',
+    run: (api) => api.budget.setGlobal({ monthlyLimit: 50, enforcement: 'block' }),
+    channel: 'budget:setGlobal',
+    payload: { monthlyLimit: 50, enforcement: 'block' }
+  },
+  {
+    name: 'budget.getOverview',
+    run: (api) => api.budget.getOverview(),
+    channel: 'budget:getOverview',
+    payload: undefined
+  },
+  {
+    name: 'budget.saveProject',
+    run: (api) => api.budget.saveProject({ monthlyLimit: 20 }),
+    channel: 'budget:saveProject',
+    payload: { monthlyLimit: 20 }
   }
 ]
 

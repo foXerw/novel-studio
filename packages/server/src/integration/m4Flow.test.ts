@@ -906,10 +906,11 @@ describe('M4 review end-to-end flow with a fake provider', () => {
         inputTokens: 290,
         outputTokens: 135,
         cachedTokens: 5,
+        costEstimate: 0,
         byFeature: [
-          { feature: 'generation', inputTokens: 120, outputTokens: 80 },
-          { feature: 'extraction', inputTokens: 70, outputTokens: 25 },
-          { feature: 'review_l1', inputTokens: 100, outputTokens: 30 }
+          { feature: 'generation', inputTokens: 120, outputTokens: 80, costEstimate: 0 },
+          { feature: 'extraction', inputTokens: 70, outputTokens: 25, costEstimate: 0 },
+          { feature: 'review_l1', inputTokens: 100, outputTokens: 30, costEstimate: 0 }
         ]
       })
     } finally {

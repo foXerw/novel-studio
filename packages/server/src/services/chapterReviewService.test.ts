@@ -1220,9 +1220,10 @@ describe('ChapterReviewService.getView', () => {
         inputTokens: 15,
         outputTokens: 26,
         cachedTokens: 3,
+        costEstimate: 0,
         byFeature: [
-          { feature: 'generation', inputTokens: 10, outputTokens: 20 },
-          { feature: 'review_l1', inputTokens: 5, outputTokens: 6 }
+          { feature: 'generation', inputTokens: 10, outputTokens: 20, costEstimate: 0 },
+          { feature: 'review_l1', inputTokens: 5, outputTokens: 6, costEstimate: 0 }
         ]
       })
     } finally {
@@ -1240,7 +1241,7 @@ describe('ChapterReviewService.getView', () => {
         issues: [],
         candidates: [],
         context: null,
-        usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, byFeature: [] }
+        usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costEstimate: 0, byFeature: [] }
       })
     } finally {
       dispose(fixture)

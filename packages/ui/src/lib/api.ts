@@ -62,6 +62,26 @@ export interface UiApi {
     testConnection(
       input: IpcInput<'ai:testConnection'>
     ): Promise<IpcOutput<'ai:testConnection'>>
+    deleteProvider(
+      input: IpcInput<'ai:deleteProvider'>
+    ): Promise<IpcOutput<'ai:deleteProvider'>>
+    setDefaultProvider(
+      input: IpcInput<'ai:setDefaultProvider'>
+    ): Promise<IpcOutput<'ai:setDefaultProvider'>>
+    setProviderEnabled(
+      input: IpcInput<'ai:setProviderEnabled'>
+    ): Promise<IpcOutput<'ai:setProviderEnabled'>>
+  }
+  cost: {
+    getPricing(): Promise<IpcOutput<'cost:getPricing'>>
+    savePrice(input: IpcInput<'cost:savePrice'>): Promise<IpcOutput<'cost:savePrice'>>
+    deletePrice(input: IpcInput<'cost:deletePrice'>): Promise<IpcOutput<'cost:deletePrice'>>
+  }
+  budget: {
+    getGlobal(): Promise<IpcOutput<'budget:getGlobal'>>
+    setGlobal(input: IpcInput<'budget:setGlobal'>): Promise<IpcOutput<'budget:setGlobal'>>
+    getOverview(): Promise<IpcOutput<'budget:getOverview'>>
+    saveProject(input: IpcInput<'budget:saveProject'>): Promise<IpcOutput<'budget:saveProject'>>
   }
   style: {
     get(): Promise<IpcOutput<'style:get'>>
@@ -204,7 +224,21 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       getSettings: () => call('ai:getSettings', undefined),
       saveSettings: (input) => call('ai:saveSettings', input),
       clearKey: (input) => call('ai:clearKey', input),
-      testConnection: (input) => call('ai:testConnection', input)
+      testConnection: (input) => call('ai:testConnection', input),
+      deleteProvider: (input) => call('ai:deleteProvider', input),
+      setDefaultProvider: (input) => call('ai:setDefaultProvider', input),
+      setProviderEnabled: (input) => call('ai:setProviderEnabled', input)
+    },
+    cost: {
+      getPricing: () => call('cost:getPricing', undefined),
+      savePrice: (input) => call('cost:savePrice', input),
+      deletePrice: (input) => call('cost:deletePrice', input)
+    },
+    budget: {
+      getGlobal: () => call('budget:getGlobal', undefined),
+      setGlobal: (input) => call('budget:setGlobal', input),
+      getOverview: () => call('budget:getOverview', undefined),
+      saveProject: (input) => call('budget:saveProject', input)
     },
     style: {
       get: () => call('style:get', undefined),

@@ -153,7 +153,7 @@ describe('BudgetService', () => {
         enforcement: 'warn'
       })
       const rows = library
-        .prepare<[], { key: string; value_json: string; updated_at: string }>(
+        .prepare<[string], { key: string; value_json: string; updated_at: string }>(
           'SELECT key, value_json, updated_at FROM app_settings WHERE key LIKE ?'
         )
         .all('budget.%')

@@ -649,7 +649,7 @@ describe('StoryDoctorJobService.startProposal', () => {
     expect(fixture.usage.list('other-project')).toEqual([])
     expect(fixture.usage.list()).toHaveLength(2)
     expect(fixture.usage.summary(fixture.projectId).byFeature).toEqual([
-      { feature: 'story_doctor', inputTokens: 60, outputTokens: 20 }
+      { feature: 'story_doctor', inputTokens: 60, outputTokens: 20, costEstimate: 0 }
     ])
 
     const prompt = provider.calls[0]?.prompt ?? ''

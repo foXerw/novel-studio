@@ -715,8 +715,8 @@ describe('ChapterReviewPanel', () => {
           outputTokens: 6789,
           cachedTokens: 456,
           byFeature: [
-            { feature: 'generation', inputTokens: 1000, outputTokens: 500 },
-            { feature: 'review_l1', inputTokens: 200, outputTokens: 100 }
+            { feature: 'generation', inputTokens: 1000, outputTokens: 500, costEstimate: 0 },
+            { feature: 'review_l1', inputTokens: 200, outputTokens: 100, costEstimate: 0 }
           ]
         }),
         runs: [

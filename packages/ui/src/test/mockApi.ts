@@ -7,6 +7,8 @@ import type {
   BackupView,
   BibleEntryRow,
   BlueprintView,
+  BudgetFeatureCost,
+  BudgetOverviewView,
   CandidateView,
   ChangeSetView,
   ChapterAnalysisView,
@@ -24,11 +26,13 @@ import type {
   ExportResultView,
   ExtractionCandidate,
   FactOverrideView,
+  GlobalBudgetView,
   ImpactItemView,
   ImpactPreview,
   ImpactPreviewItem,
   JobRecord,
   ManuscriptPreviewView,
+  ModelPriceView,
   PlanItemRow,
   ProjectArchiveView,
   ProjectReviewIssueView,
@@ -156,6 +160,56 @@ function viewFromInput(input: AiSettingsInput): AiSettingsView {
       })
     ],
     defaultProviderId: input.defaultProviderId ?? provider.id
+  }
+}
+
+/** One model price tier (CNY per million tokens). */
+export function makeModelPriceView(overrides: Partial<ModelPriceView> = {}): ModelPriceView {
+  return {
+    model: 'deepseek-chat',
+    inputPerMillion: 2,
+    outputPerMillion: 8,
+    cachedInputPerMillion: 1,
+    ...overrides
+  }
+}
+
+/** Global monthly budget view; unlimited with warn enforcement by default. */
+export function makeGlobalBudgetView(overrides: Partial<GlobalBudgetView> = {}): GlobalBudgetView {
+  return { monthlyLimit: null, enforcement: 'warn', ...overrides }
+}
+
+/** One feature row inside a monthly budget overview. */
+export function makeBudgetFeatureCost(
+  overrides: Partial<BudgetFeatureCost> = {}
+): BudgetFeatureCost {
+  return {
+    feature: 'generation',
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    costEstimate: 0,
+    ...overrides
+  }
+}
+
+/** Monthly spend and budget status for the active project. */
+export function makeBudgetOverviewView(
+  overrides: Partial<BudgetOverviewView> = {}
+): BudgetOverviewView {
+  return {
+    currency: 'CNY',
+    month: '2026-12',
+    projectSpent: 0,
+    globalSpent: 0,
+    projectLimitOverride: null,
+    globalMonthlyLimit: null,
+    effectiveLimit: null,
+    enforcement: 'warn',
+    overBudget: false,
+    unpricedCalls: 0,
+    byFeature: [],
+    ...overrides
   }
 }
 
@@ -404,6 +458,7 @@ export function makeUsageSummary(overrides: Partial<UsageSummary> = {}): UsageSu
     inputTokens: 0,
     outputTokens: 0,
     cachedTokens: 0,
+    costEstimate: 0,
     byFeature: [],
     ...overrides
   }
@@ -837,6 +892,22 @@ export interface MockAiOverrides {
   saveSettings?: UiApi['ai']['saveSettings']
   clearKey?: UiApi['ai']['clearKey']
   testConnection?: UiApi['ai']['testConnection']
+  deleteProvider?: UiApi['ai']['deleteProvider']
+  setDefaultProvider?: UiApi['ai']['setDefaultProvider']
+  setProviderEnabled?: UiApi['ai']['setProviderEnabled']
+}
+
+export interface MockCostOverrides {
+  getPricing?: UiApi['cost']['getPricing']
+  savePrice?: UiApi['cost']['savePrice']
+  deletePrice?: UiApi['cost']['deletePrice']
+}
+
+export interface MockBudgetOverrides {
+  getGlobal?: UiApi['budget']['getGlobal']
+  setGlobal?: UiApi['budget']['setGlobal']
+  getOverview?: UiApi['budget']['getOverview']
+  saveProject?: UiApi['budget']['saveProject']
 }
 
 export interface MockStyleOverrides {
@@ -934,6 +1005,8 @@ export interface MockApiOverrides {
   projects?: MockProjectsOverrides
   backups?: MockBackupsOverrides
   ai?: MockAiOverrides
+  cost?: MockCostOverrides
+  budget?: MockBudgetOverrides
   style?: MockStyleOverrides
   blueprint?: MockBlueprintOverrides
   chapters?: MockChaptersOverrides
@@ -958,6 +1031,8 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const projectOverrides = overrides.projects ?? {}
   const backups = overrides.backups ?? {}
   const ai = overrides.ai ?? {}
+  const costOverrides = overrides.cost ?? {}
+  const budgetOverrides = overrides.budget ?? {}
   const style = overrides.style ?? {}
   const blueprint = overrides.blueprint ?? {}
   const chapters = overrides.chapters ?? {}
@@ -1024,7 +1099,44 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     getSettings: ai.getSettings ?? (async () => makeSettingsView()),
     saveSettings: ai.saveSettings ?? (async (input) => viewFromInput(input)),
     clearKey: ai.clearKey ?? (async () => makeSettingsView()),
-    testConnection: ai.testConnection ?? (async () => ({ ok: true, message: '连接成功' }))
+    testConnection: ai.testConnection ?? (async () => ({ ok: true, message: '连接成功' })),
+    deleteProvider: ai.deleteProvider ?? (async () => makeSettingsView()),
+    setDefaultProvider: ai.setDefaultProvider ?? (async () => makeSettingsView()),
+    setProviderEnabled: ai.setProviderEnabled ?? (async () => makeSettingsView())
+  }
+
+  const costApi: UiApi['cost'] = {
+    getPricing: costOverrides.getPricing ?? (async () => []),
+    savePrice:
+      costOverrides.savePrice ??
+      (async (input) => [
+        makeModelPriceView({
+          model: input.model.trim(),
+          inputPerMillion: input.inputPerMillion,
+          outputPerMillion: input.outputPerMillion,
+          cachedInputPerMillion: input.cachedInputPerMillion ?? null
+        })
+      ]),
+    deletePrice: costOverrides.deletePrice ?? (async () => [])
+  }
+
+  const budgetApi: UiApi['budget'] = {
+    getGlobal: budgetOverrides.getGlobal ?? (async () => makeGlobalBudgetView()),
+    setGlobal:
+      budgetOverrides.setGlobal ??
+      (async (input) =>
+        makeGlobalBudgetView({
+          monthlyLimit: input.monthlyLimit,
+          enforcement: input.enforcement
+        })),
+    getOverview: budgetOverrides.getOverview ?? (async () => makeBudgetOverviewView()),
+    saveProject:
+      budgetOverrides.saveProject ??
+      (async (input) =>
+        makeBudgetOverviewView({
+          projectLimitOverride: input.monthlyLimit,
+          effectiveLimit: input.monthlyLimit
+        }))
   }
 
   const styleApi: UiApi['style'] = {
@@ -1233,6 +1345,8 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     projects,
     backups: backupsApi,
     ai: aiApi,
+    cost: costApi,
+    budget: budgetApi,
     style: styleApi,
     blueprint: blueprintApi,
     chapters: chaptersApi,

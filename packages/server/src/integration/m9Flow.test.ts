@@ -20,6 +20,8 @@ import {
   type StyleProfileInput
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
+import { BudgetService } from '../ai/budget'
+import { PricingService } from '../ai/pricing'
 import { AiSettingsService } from '../ai/settings'
 import { UsageRepository } from '../ai/usage'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
@@ -603,6 +605,8 @@ describe('M9 backup, restore, and project archive flow', () => {
           secretStore: new MemorySecretStore()
         }),
         usage: new UsageRepository(env.library),
+        pricing: new PricingService(env.library),
+        budget: new BudgetService(env.library),
         exportRecords: new ExportRecordRepository(env.library),
         pickPath: async (input) => {
           pickerCalls.push(input)

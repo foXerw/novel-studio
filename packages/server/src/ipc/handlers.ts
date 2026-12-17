@@ -1,4 +1,6 @@
 import {
+  AiProviderIdInputSchema,
+  AiSetProviderEnabledInputSchema,
   AiSettingsInputSchema,
   AiSettingsViewSchema,
   AnchorHardnessSchema,
@@ -7,6 +9,7 @@ import {
   BlueprintDirectionSchema,
   BlueprintIntakeSchema,
   BlueprintViewSchema,
+  BudgetOverviewViewSchema,
   ChapterAnalysisViewSchema,
   ChapterContextPreviewSchema,
   ChapterFactsViewSchema,
@@ -16,10 +19,13 @@ import {
   ChapterViewSchema,
   ConsistencyExceptionScopeSchema,
   ConsistencyOverviewSchema,
+  DeleteModelPriceInputSchema,
   EXPORT_FORMATS,
   ExportArchiveInputSchema,
   ExportResultViewSchema,
   FactCorrectionRequestSchema,
+  GlobalBudgetInputSchema,
+  GlobalBudgetViewSchema,
   ImpactPreviewSchema,
   ImportArchiveInputSchema,
   ImportFolderInputSchema,
@@ -27,11 +33,14 @@ import {
   IpcChannels,
   JobRecordSchema,
   ManuscriptPreviewViewSchema,
+  ModelPriceViewSchema,
   PickPathInputSchema,
   ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
   ProjectSummarySchema,
   ReviewInboxViewSchema,
+  SaveModelPriceInputSchema,
+  SaveProjectBudgetInputSchema,
   SetBackupRetentionInputSchema,
   StoryDoctorRunDetailViewSchema,
   StoryDoctorRunSummaryViewSchema,
@@ -44,6 +53,7 @@ import {
   type BackupListView,
   type BackupReason,
   type BlueprintView,
+  type BudgetOverviewView,
   type ChapterAnalysisView,
   type ChapterContextPreview,
   type ChapterFactsView,
@@ -53,10 +63,12 @@ import {
   type ChapterView,
   type ConsistencyOverview,
   type ExportResultView,
+  type GlobalBudgetView,
   type ImpactPreview,
   type IpcChannel,
   type IpcResult,
   type JobRecord,
+  type ModelPriceView,
   type PickPathInput,
   type ProjectArchiveView,
   type ProjectCreateInput,
@@ -67,6 +79,9 @@ import {
   type StyleProfileView
 } from '@novel-studio/core'
 import { z, ZodError } from 'zod'
+import type { BudgetService } from '../ai/budget'
+import { guardAiProvider } from '../ai/budgetGuard'
+import type { PricingService } from '../ai/pricing'
 import type { AiResolvedProvider } from '../ai/types'
 import type { UsageRepository } from '../ai/usage'
 import type { SqliteDatabase } from '../db/sqlite'
@@ -127,6 +142,9 @@ export interface AiSettingsLike {
   save(input: AiSettingsInput): Promise<AiSettingsView>
   clearKey(providerId: string): Promise<AiSettingsView>
   testConnection(providerId: string): Promise<AiConnectionTestResult>
+  deleteProvider(providerId: string): Promise<AiSettingsView>
+  setDefaultProvider(providerId: string): Promise<AiSettingsView>
+  setProviderEnabled(providerId: string, enabled: boolean): Promise<AiSettingsView>
   resolve(providerId?: string, modelOverride?: string): Promise<AiResolvedProvider>
 }
 
@@ -136,6 +154,10 @@ export interface IpcHandlerDeps {
   registry: ProjectRegistryLike
   aiSettings: AiSettingsLike
   usage: UsageRepository
+  /** Model price tiers used to estimate CNY spend on the usage ledger. */
+  pricing: PricingService
+  /** Global/project monthly budget rules enforced before AI calls. */
+  budget: BudgetService
   /** Library-level export ledger shared across projects. */
   exportRecords: ExportRecordRepository
   /** Native folder/file picker injected by the main process. */
@@ -321,6 +343,9 @@ const StoryDoctorRunDetailOutput: z.ZodType<StoryDoctorRunDetailView> =
 const NullablePickPathOutput: z.ZodType<string | null> = z.string().nullable()
 const BackupListViewOutput: z.ZodType<BackupListView> = BackupListViewSchema
 const ProjectArchiveViewOutput: z.ZodType<ProjectArchiveView> = ProjectArchiveViewSchema
+const ModelPriceListOutput: z.ZodType<ModelPriceView[]> = z.array(ModelPriceViewSchema)
+const GlobalBudgetViewOutput: z.ZodType<GlobalBudgetView> = GlobalBudgetViewSchema
+const BudgetOverviewViewOutput: z.ZodType<BudgetOverviewView> = BudgetOverviewViewSchema
 const VoidOutput = z.void()
 
 // ---------------------------------------------------------------------------
@@ -454,11 +479,22 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     // R6: the runtime is only built when no live job exists in this process, so
     // persisted `queued`/`running`/`paused` rows belong to a previous process.
     jobs.failOrphaned()
+    const activeDb = active.db
+    const activeProjectId = active.summary.id
+    // Every AI job resolves through the budget guard, so a project at or over
+    // its effective monthly limit in `block` mode fails before any token is spent.
+    const resolveAi = async (): Promise<AiResolvedProvider> => {
+      const resolved = await deps.aiSettings.resolve()
+      return {
+        ...resolved,
+        provider: guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId)
+      }
+    }
     const blueprintJobs = new BlueprintJobService({
       repo,
       jobs,
       usage: deps.usage,
-      resolveAi: () => deps.aiSettings.resolve()
+      resolveAi
     })
     const chapterContext = new ChapterContextService({
       blueprint: repo,
@@ -484,7 +520,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       analysis,
       jobs,
       usage: deps.usage,
-      resolveAi: () => deps.aiSettings.resolve()
+      resolveAi
     })
     const analysisJobs = new ChapterAnalysisJobService({
       projectId: active.summary.id,
@@ -492,7 +528,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       chapters: chapterService,
       jobs,
       usage: deps.usage,
-      resolveAi: () => deps.aiSettings.resolve()
+      resolveAi
     })
     const chapterFacts = new ChapterFactsService({ chapters, overrides: factOverrides })
     const impactService = new ImpactService({ chapters, impact })
@@ -504,7 +540,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       analysis,
       jobs,
       usage: deps.usage,
-      resolveAi: () => deps.aiSettings.resolve()
+      resolveAi
     })
     const review = new ChapterReviewService({
       projectId: active.summary.id,
@@ -520,7 +556,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       chapters: chapterService,
       jobs,
       usage: deps.usage,
-      resolveAi: () => deps.aiSettings.resolve()
+      resolveAi
     })
     const longReviews = new LongReviewService({
       projectId: active.summary.id,
@@ -534,7 +570,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       reviews: longReviews,
       jobs,
       usage: deps.usage,
-      resolveAi: () => deps.aiSettings.resolve()
+      resolveAi
     })
     const exportsService = new ExportService({
       projectId: active.summary.id,
@@ -556,7 +592,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       doctorService,
       jobs,
       usage: deps.usage,
-      resolveAi: () => deps.aiSettings.resolve()
+      resolveAi
     })
     runtime = {
       projectId: active.summary.id,
@@ -765,6 +801,65 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       ProviderIdInput,
       ConnectionResultSchema,
       (input) => deps.aiSettings.testConnection(input.providerId)
+    ),
+
+    [IpcChannels.aiDeleteProvider]: handle(
+      AiProviderIdInputSchema,
+      AiSettingsViewSchema,
+      (input) => deps.aiSettings.deleteProvider(input.providerId)
+    ),
+
+    [IpcChannels.aiSetDefaultProvider]: handle(
+      AiProviderIdInputSchema,
+      AiSettingsViewSchema,
+      (input) => deps.aiSettings.setDefaultProvider(input.providerId)
+    ),
+
+    [IpcChannels.aiSetProviderEnabled]: handle(
+      AiSetProviderEnabledInputSchema,
+      AiSettingsViewSchema,
+      (input) => deps.aiSettings.setProviderEnabled(input.providerId, input.enabled)
+    ),
+
+    [IpcChannels.costGetPricing]: handle(VoidInput, ModelPriceListOutput, () =>
+      deps.pricing.list()
+    ),
+
+    [IpcChannels.costSavePrice]: handle(
+      SaveModelPriceInputSchema,
+      ModelPriceListOutput,
+      (input) => deps.pricing.save(input)
+    ),
+
+    [IpcChannels.costDeletePrice]: handle(
+      DeleteModelPriceInputSchema,
+      ModelPriceListOutput,
+      (input) => deps.pricing.delete(input.model)
+    ),
+
+    [IpcChannels.budgetGetGlobal]: handle(VoidInput, GlobalBudgetViewOutput, () =>
+      deps.budget.getGlobal()
+    ),
+
+    [IpcChannels.budgetSetGlobal]: handle(
+      GlobalBudgetInputSchema,
+      GlobalBudgetViewOutput,
+      (input) => deps.budget.setGlobal(input)
+    ),
+
+    [IpcChannels.budgetGetOverview]: handle(VoidInput, BudgetOverviewViewOutput, () => {
+      const active = requireActiveProject()
+      return deps.budget.getOverview(active.db, active.summary.id)
+    }),
+
+    [IpcChannels.budgetSaveProject]: handle(
+      SaveProjectBudgetInputSchema,
+      BudgetOverviewViewOutput,
+      (input) => {
+        const active = requireActiveProject()
+        deps.budget.setProjectOverride(active.db, input.monthlyLimit)
+        return deps.budget.getOverview(active.db, active.summary.id)
+      }
     ),
 
     [IpcChannels.styleGet]: handle(VoidInput, NullableStyleProfileOutput, () =>

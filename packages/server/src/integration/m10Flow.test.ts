@@ -16,6 +16,8 @@ import {
   type ExportFormat
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
+import { BudgetService } from '../ai/budget'
+import { PricingService } from '../ai/pricing'
 import { AiSettingsService } from '../ai/settings'
 import { UsageRepository } from '../ai/usage'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
@@ -321,6 +323,8 @@ describe('M10 PDF export flow', () => {
             secretStore: new MemorySecretStore()
           }),
           usage: new UsageRepository(env.library),
+          pricing: new PricingService(env.library),
+          budget: new BudgetService(env.library),
           exportRecords: new ExportRecordRepository(env.library),
           pickPath: async () => null,
           loadPdfFont

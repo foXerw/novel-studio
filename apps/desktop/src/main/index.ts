@@ -2,7 +2,9 @@ import { join } from 'node:path'
 import { APP_NAME, APP_VERSION, type PickPathInput } from '@novel-studio/core'
 import {
   AiSettingsService,
+  BudgetService,
   ExportRecordRepository,
+  PricingService,
   ProjectRegistry,
   UsageRepository,
   applyLibraryMigrations,
@@ -73,6 +75,8 @@ function initializeServices(): void {
   const secretStore = new EncryptedFileSecretStore(join(userDataDir, SECRETS_FILE))
   const aiSettings = new AiSettingsService({ library: libraryDb, secretStore })
   const usage = new UsageRepository(libraryDb)
+  const pricing = new PricingService(libraryDb)
+  const budget = new BudgetService(libraryDb)
   const exportRecords = new ExportRecordRepository(libraryDb)
 
   registerIpcHandlers(
@@ -85,6 +89,8 @@ function initializeServices(): void {
       registry: projectRegistry,
       aiSettings,
       usage,
+      pricing,
+      budget,
       exportRecords,
       pickPath: async ({ kind }: PickPathInput) => {
         const result = await dialog.showOpenDialog(
