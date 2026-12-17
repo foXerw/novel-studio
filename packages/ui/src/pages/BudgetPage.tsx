@@ -1,0 +1,276 @@
+import type { BudgetOverviewView } from '@novel-studio/core'
+import { useEffect, useId, useState } from 'react'
+import { AppShell } from '../components/AppShell'
+import { Button } from '../components/Button'
+import { Statusbar } from '../components/Statusbar'
+import { Topbar } from '../components/Topbar'
+import type { UiApi } from '../lib/api'
+import { errorMessage } from '../lib/errors'
+import { formatCurrency } from '../lib/format'
+import { USAGE_FEATURE_LABELS, formatTokens } from '../lib/usageLabels'
+
+export interface BudgetPageProps {
+  api: UiApi
+  onBack: () => void
+}
+
+type BudgetState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; overview: BudgetOverviewView }
+
+const MAX_BUDGET_AMOUNT = 1_000_000_000
+const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的数字'
+
+function parseBudgetInput(raw: string): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    return { ok: true, value: null }
+  }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value) || value < 0 || value > MAX_BUDGET_AMOUNT) {
+    return { ok: false }
+  }
+  return { ok: true, value }
+}
+
+function statusText(overview: BudgetOverviewView): string {
+  if (!overview.overBudget) return '预算内'
+  return overview.enforcement === 'block' ? '已超出预算，新的 AI 调用将被阻止' : '已超出预算'
+}
+
+/**
+ * M11 cost and budget page for the active project: month-to-date estimated
+ * spend, effective limit and over-budget status, per-feature cost rows, and
+ * the project-specific monthly budget override (blank follows the global limit).
+ */
+export function BudgetPage({ api, onBack }: BudgetPageProps) {
+  const baseId = useId()
+  const overrideInputId = `${baseId}-override`
+
+  const [state, setState] = useState<BudgetState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
+  const [overrideInput, setOverrideInput] = useState('')
+  const [overrideSaving, setOverrideSaving] = useState(false)
+  const [overrideSuccess, setOverrideSuccess] = useState<string | null>(null)
+  const [overrideError, setOverrideError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    setState({ status: 'loading' })
+
+    api.budget
+      .getOverview()
+      .then((overview) => {
+        if (!active) return
+        setState({ status: 'ready', overview })
+        setOverrideInput(
+          overview.projectLimitOverride === null ? '' : String(overview.projectLimitOverride)
+        )
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setState({ status: 'error', message: errorMessage(error) })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [api, attempt])
+
+  const overview = state.status === 'ready' ? state.overview : null
+
+  async function handleSaveOverride() {
+    if (overrideSaving || state.status !== 'ready') return
+    setOverrideSuccess(null)
+    setOverrideError(null)
+    const parsed = parseBudgetInput(overrideInput)
+    if (!parsed.ok) {
+      setOverrideError(BUDGET_INVALID_MESSAGE)
+      return
+    }
+    setOverrideSaving(true)
+    try {
+      const next = await api.budget.saveProject({ monthlyLimit: parsed.value })
+      setState({ status: 'ready', overview: next })
+      setOverrideInput(
+        next.projectLimitOverride === null ? '' : String(next.projectLimitOverride)
+      )
+      setOverrideSuccess('项目预算已保存')
+    } catch (error) {
+      setOverrideError(errorMessage(error))
+    } finally {
+      setOverrideSaving(false)
+    }
+  }
+
+  return (
+    <AppShell
+      topbar={
+        <Topbar
+          subtitle="成本与预算"
+          actions={
+            <Button variant="ghost" onClick={onBack}>
+              返回工作室
+            </Button>
+          }
+        />
+      }
+      statusbar={<Statusbar>成本与预算 · 按月（UTC）估算花费</Statusbar>}
+    >
+      <div className="budget-page">
+        <header className="import-head">
+          <p className="eyebrow">成本</p>
+          <h1 className="import-title">成本与预算</h1>
+          <p className="import-subtitle">
+            查看当前项目本月的 AI 估算花费与预算状态，并为项目单独设置月度预算。
+          </p>
+        </header>
+
+        {state.status === 'loading' ? (
+          <section className="budget-loading" aria-busy="true">
+            <p role="status">正在载入成本与预算…</p>
+          </section>
+        ) : null}
+
+        {state.status === 'error' ? (
+          <div className="alert alert-danger" role="alert">
+            <div className="alert-body">
+              <strong>成本载入失败</strong>
+              <p>{state.message}</p>
+            </div>
+            <Button onClick={() => setAttempt((value) => value + 1)}>重试</Button>
+          </div>
+        ) : null}
+
+        {overview !== null ? (
+          <>
+            <section className="import-card" aria-label="月度概览">
+              <div className="backup-section-head">
+                <h2 className="import-section-title">本月概览</h2>
+                <p className="budget-month">本月（{overview.month}）</p>
+              </div>
+
+              <div className="budget-stats">
+                <p className="budget-stat">
+                  项目本月花费 {formatCurrency(overview.projectSpent)}
+                </p>
+                <p className="budget-stat">
+                  有效预算{' '}
+                  {overview.effectiveLimit === null
+                    ? '未设置预算'
+                    : formatCurrency(overview.effectiveLimit)}
+                </p>
+                <p className="budget-stat">
+                  全局本月花费 {formatCurrency(overview.globalSpent)}
+                </p>
+                <p className="budget-stat">
+                  超预算处理：{overview.enforcement === 'block' ? '阻断模式' : '提醒模式'}
+                </p>
+              </div>
+
+              <p
+                className={`budget-status${
+                  overview.overBudget ? ' budget-status-over' : ' budget-status-ok'
+                }`}
+                role="status"
+              >
+                {statusText(overview)}
+              </p>
+
+              {overview.unpricedCalls > 0 ? (
+                <p className="import-hint-text">
+                  有 {overview.unpricedCalls} 次调用未设置模型价格，未计入花费估算。
+                </p>
+              ) : null}
+            </section>
+
+            <section className="import-card" aria-label="按功能花费">
+              <div className="backup-section-head">
+                <h2 className="import-section-title">按功能花费</h2>
+              </div>
+              {overview.byFeature.length === 0 ? (
+                <p className="editor-hint">本月还没有 AI 用量记录。</p>
+              ) : (
+                <ul className="budget-feature-list">
+                  {overview.byFeature.map((row) => (
+                    <li key={row.feature} className="budget-feature-row">
+                      <span className="budget-feature-label">
+                        {USAGE_FEATURE_LABELS[row.feature]}
+                      </span>
+                      <span className="budget-feature-tokens">
+                        输入 {formatTokens(row.inputTokens)} · 输出 {formatTokens(row.outputTokens)} ·
+                        缓存 {formatTokens(row.cachedTokens)} tokens
+                      </span>
+                      <span className="budget-feature-cost">
+                        {formatCurrency(row.costEstimate)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="import-card" aria-label="项目预算">
+              <div className="backup-section-head">
+                <h2 className="import-section-title">项目预算</h2>
+                <p className="import-hint-text">
+                  {overview.globalMonthlyLimit === null
+                    ? '当前全局预算未设置限制。 项目预算留空时跟随全局预算。'
+                    : `当前全局预算为每月 ${formatCurrency(
+                        overview.globalMonthlyLimit
+                      )}。 项目预算留空时跟随全局预算。`}
+                </p>
+              </div>
+
+              {overrideSuccess !== null ? (
+                <p className="backup-success" role="status">
+                  {overrideSuccess}
+                </p>
+              ) : null}
+              {overrideError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>保存失败</strong>
+                    <p>{overrideError}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="import-field">
+                <label className="import-label" htmlFor={overrideInputId}>
+                  项目月度预算（元）
+                </label>
+                <div className="import-path-row">
+                  <input
+                    id={overrideInputId}
+                    className="import-input budget-override-input"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    placeholder="留空跟随全局预算"
+                    value={overrideInput}
+                    disabled={overrideSaving}
+                    onChange={(event) => {
+                      setOverrideInput(event.target.value)
+                      setOverrideSuccess(null)
+                      setOverrideError(null)
+                    }}
+                  />
+                  <Button
+                    onClick={() => {
+                      void handleSaveOverride()
+                    }}
+                    disabled={overrideSaving}
+                  >
+                    {overrideSaving ? '保存中…' : '保存项目预算'}
+                  </Button>
+                </div>
+                <p className="import-hint-text">模型价格与全局预算可在书库“设置”中修改。</p>
+              </div>
+            </section>
+          </>
+        ) : null}
+      </div>
+    </AppShell>
+  )
+}

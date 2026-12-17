@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDateTime, formatFileSize } from './format'
+import { formatCurrency, formatDateTime, formatFileSize } from './format'
 
 describe('formatDateTime', () => {
   it('formats a valid ISO timestamp in local time as YYYY-MM-DD HH:mm', () => {
@@ -29,5 +29,21 @@ describe('formatFileSize', () => {
     expect(formatFileSize(-1)).toBe('0 B')
     expect(formatFileSize(Number.NaN)).toBe('0 B')
     expect(formatFileSize(Number.POSITIVE_INFINITY)).toBe('0 B')
+  })
+})
+
+describe('formatCurrency', () => {
+  it('formats CNY amounts with two decimals and no thousands separators', () => {
+    expect(formatCurrency(0)).toBe('¥0.00')
+    expect(formatCurrency(0.1234)).toBe('¥0.12')
+    expect(formatCurrency(5.8)).toBe('¥5.80')
+    expect(formatCurrency(1234.5)).toBe('¥1234.50')
+    expect(formatCurrency(-3)).toBe('-¥3.00')
+  })
+
+  it('falls back to ¥0.00 for non-finite values', () => {
+    expect(formatCurrency(Number.NaN)).toBe('¥0.00')
+    expect(formatCurrency(Number.POSITIVE_INFINITY)).toBe('¥0.00')
+    expect(formatCurrency(Number.NEGATIVE_INFINITY)).toBe('¥0.00')
   })
 })

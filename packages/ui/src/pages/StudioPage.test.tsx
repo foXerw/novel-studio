@@ -166,6 +166,7 @@ interface RenderStudioOptions {
   onStyle?: () => void
   onStoryDoctor?: () => void
   onBackups?: () => void
+  onBudget?: () => void
   overview?: UiApi['consistency']['overview']
 }
 
@@ -222,6 +223,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
       onStyle={options.onStyle}
       onStoryDoctor={options.onStoryDoctor}
       onBackups={options.onBackups}
+      onBudget={options.onBudget}
     />
   )
 
@@ -641,6 +643,22 @@ describe('StudioPage', () => {
 
     expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '备份' })).not.toBeInTheDocument()
+  })
+
+  it('shows the budget rail entry only when a handler is provided and invokes it', async () => {
+    const onBudget = vi.fn()
+    renderStudio({ onBudget })
+
+    const entry = await screen.findByRole('button', { name: '成本' })
+    fireEvent.click(entry)
+    expect(onBudget).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the budget rail entry without a handler', async () => {
+    renderStudio()
+
+    expect(await screen.findByRole('button', { name: /第一章 雨夜/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '成本' })).not.toBeInTheDocument()
   })
 
   it('marks stale chapters and shows the pending consistency debt indicator', async () => {

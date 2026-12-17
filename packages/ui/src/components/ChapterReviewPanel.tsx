@@ -10,13 +10,14 @@ import type {
   ReviewIssueLayer,
   ReviewIssueSeverity,
   ReviewIssueStatus,
-  ReviewRunStatus,
-  UsageFeature
+  ReviewRunStatus
 } from '@novel-studio/core'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useJob } from '../hooks/useJob'
 import type { UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
+import { formatCurrency } from '../lib/format'
+import { USAGE_FEATURE_LABELS, formatTokens } from '../lib/usageLabels'
 import { Badge, type BadgeTone } from './Badge'
 import { Button } from './Button'
 import { ChapterFactsPanel } from './ChapterFactsPanel'
@@ -161,26 +162,6 @@ const RUN_STATUS_TONES: Record<ReviewRunStatus, BadgeTone> = {
   done: 'ok',
   error: 'danger',
   cancelled: 'neutral'
-}
-
-const USAGE_FEATURE_LABELS: Record<UsageFeature, string> = {
-  blueprint: '蓝图',
-  plan: '规划',
-  generation: '生成',
-  extraction: '抽取',
-  review_l1: 'L1 审阅',
-  review_l2: 'L2 审阅',
-  review_l3: 'L3 审阅',
-  summary: '摘要',
-  impact: '影响分析',
-  import: '导入',
-  story_doctor: '故事医生',
-  other: '其他'
-}
-
-/** Deterministic thousands separators for token counts (12,000). */
-function formatTokens(value: number): string {
-  return String(Math.max(0, Math.round(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
 /** One-line payload summary for a candidate, keyed by its discriminated kind. */
@@ -900,6 +881,7 @@ export function ChapterReviewPanel({
           <span>输入 {formatTokens(usage.inputTokens)} tokens</span>
           <span>输出 {formatTokens(usage.outputTokens)} tokens</span>
           <span>缓存 {formatTokens(usage.cachedTokens)} tokens</span>
+          <span>估算花费 {formatCurrency(usage.costEstimate)}</span>
         </p>
 
         <section className="review-cost-section">
@@ -917,6 +899,7 @@ export function ChapterReviewPanel({
                     输入 {formatTokens(row.inputTokens)} · 输出{' '}
                     {formatTokens(row.outputTokens)} tokens
                   </span>
+                  <span className="review-cost-amount">{formatCurrency(row.costEstimate)}</span>
                 </li>
               ))}
             </ul>

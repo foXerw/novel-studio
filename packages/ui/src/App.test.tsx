@@ -5,6 +5,7 @@ import {
   makeAnchor,
   makeBackupListView,
   makeBlueprintView,
+  makeBudgetOverviewView,
   makeChapter,
   makeChapterDetail,
   makeChapterRevision,
@@ -486,6 +487,36 @@ describe('App', () => {
       await screen.findByRole('heading', { level: 1, name: '备份与分享' })
     ).toBeInTheDocument()
     expect(list).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+  })
+
+  it('routes from the studio to the budget page and back', async () => {
+    const getOverview = vi.fn(async () => makeBudgetOverviewView({ month: '2026-12' }))
+
+    render(
+      <App
+        api={mockApi({
+          list: async () => [makeProject()],
+          blueprint: { get: vi.fn(async () => approvedBlueprint()) },
+          chapters: {
+            list: async () => studioChapters(),
+            get: async () => canonChapterView()
+          },
+          budget: { getOverview }
+        })}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
+    expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '成本' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '成本与预算' })
+    ).toBeInTheDocument()
+    expect(getOverview).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: '返回工作室' }))
     expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()

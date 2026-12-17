@@ -46,6 +46,13 @@ export function formatDateTime(iso: string): string {
   )}:${padTwo(date.getMinutes())}`
 }
 
+/** CNY amount with two decimals and no thousands separators: `¥12.50`, `-¥3.00`. */
+export function formatCurrency(amount: number): string {
+  if (!Number.isFinite(amount)) return '¥0.00'
+  const sign = amount < 0 ? '-' : ''
+  return `${sign}¥${Math.abs(amount).toFixed(2)}`
+}
+
 /** Human-readable file size: B, KB (one decimal), or MB (one decimal). */
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'

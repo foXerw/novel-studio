@@ -30,6 +30,7 @@ export interface StudioPageProps {
   onStyle?: () => void
   onStoryDoctor?: () => void
   onBackups?: () => void
+  onBudget?: () => void
 }
 
 type ChaptersState =
@@ -136,7 +137,8 @@ export function StudioPage({
   onReviews,
   onStyle,
   onStoryDoctor,
-  onBackups
+  onBackups,
+  onBudget
 }: StudioPageProps) {
   const [chaptersState, setChaptersState] = useState<ChaptersState>({ status: 'loading' })
   const [chaptersAttempt, setChaptersAttempt] = useState(0)
@@ -472,6 +474,9 @@ export function StudioPage({
       : []),
     ...(onBackups !== undefined
       ? [{ id: 'backup', label: '备份', onSelect: onBackups }]
+      : []),
+    ...(onBudget !== undefined
+      ? [{ id: 'budget', label: '成本', onSelect: onBudget }]
       : [])
   ]
   const groups = chaptersState.status === 'ready' ? groupChapters(chaptersState.chapters) : []

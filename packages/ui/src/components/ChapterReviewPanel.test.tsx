@@ -707,16 +707,17 @@ describe('ChapterReviewPanel', () => {
     ).toBeInTheDocument()
   })
 
-  it('renders token usage, feature rows, and review runs without currency', async () => {
+  it('renders token usage, estimated cost, feature rows, and review runs', async () => {
     await renderPanel({
       view: makeChapterReviewView({
         usage: makeUsageSummary({
           inputTokens: 12_345,
           outputTokens: 6789,
           cachedTokens: 456,
+          costEstimate: 0.1234,
           byFeature: [
-            { feature: 'generation', inputTokens: 1000, outputTokens: 500, costEstimate: 0 },
-            { feature: 'review_l1', inputTokens: 200, outputTokens: 100, costEstimate: 0 }
+            { feature: 'generation', inputTokens: 1000, outputTokens: 500, costEstimate: 0.08 },
+            { feature: 'review_l1', inputTokens: 200, outputTokens: 100, costEstimate: 0.02 }
           ]
         }),
         runs: [
@@ -737,15 +738,18 @@ describe('ChapterReviewPanel', () => {
     expect(screen.getByText('输入 12,345 tokens')).toBeInTheDocument()
     expect(screen.getByText('输出 6,789 tokens')).toBeInTheDocument()
     expect(screen.getByText('缓存 456 tokens')).toBeInTheDocument()
+    expect(screen.getByText('估算花费 ¥0.12')).toBeInTheDocument()
     expect(screen.getByText('生成')).toBeInTheDocument()
     expect(screen.getByText('输入 1,000 · 输出 500 tokens')).toBeInTheDocument()
+    expect(screen.getByText('¥0.08')).toBeInTheDocument()
     expect(screen.getByText('L1 审阅')).toBeInTheDocument()
+    expect(screen.getByText('¥0.02')).toBeInTheDocument()
     expect(screen.getByText('gpt-test')).toBeInTheDocument()
     expect(screen.getByText('已完成')).toBeInTheDocument()
     expect(screen.getByText('输入 900 · 输出 300 tokens')).toBeInTheDocument()
 
     const text = document.body.textContent ?? ''
-    expect(text).not.toContain('¥')
+    expect(text).toContain('¥')
     expect(text).not.toContain('$')
   })
 

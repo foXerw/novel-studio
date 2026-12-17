@@ -3,6 +3,7 @@ import type { UiApi } from './lib/api'
 import { errorMessage } from './lib/errors'
 import { BackupPage } from './pages/BackupPage'
 import { BlueprintPage } from './pages/BlueprintPage'
+import { BudgetPage } from './pages/BudgetPage'
 import { ChapterPage } from './pages/ChapterPage'
 import { ConsistencyPage } from './pages/ConsistencyPage'
 import { ImportPage } from './pages/ImportPage'
@@ -26,6 +27,7 @@ export type AppView =
   | 'style'
   | 'storyDoctor'
   | 'backup'
+  | 'budget'
   | 'chapter'
 
 interface Banner {
@@ -211,6 +213,15 @@ export function App({ api }: { api: UiApi }) {
     )
   }
 
+  if (view === 'budget') {
+    return (
+      <>
+        {bannerNode}
+        <BudgetPage api={api} onBack={() => navigate('studio')} />
+      </>
+    )
+  }
+
   if (view === 'chapter' && activeChapterId !== null) {
     return (
       <>
@@ -233,6 +244,7 @@ export function App({ api }: { api: UiApi }) {
         onStyle={() => navigate('style')}
         onStoryDoctor={() => navigate('storyDoctor')}
         onBackups={() => navigate('backup')}
+        onBudget={() => navigate('budget')}
       />
     </>
   )
