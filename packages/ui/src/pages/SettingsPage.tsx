@@ -1,11 +1,15 @@
 import {
   newId,
   type AiConnectionTestResult,
+  type AiProtocol,
   type AiProviderView,
   type AiSettingsInput,
-  type AiSettingsView
+  type AiSettingsView,
+  type BudgetEnforcement,
+  type GlobalBudgetView,
+  type ModelPriceView
 } from '@novel-studio/core'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import {
   AiProviderForm,
   type AiProviderFormErrors,
@@ -28,7 +32,44 @@ export interface SettingsPageProps {
 type SettingsLoad =
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; settings: AiSettingsView }
+  | {
+      status: 'ready'
+      settings: AiSettingsView
+      prices: ModelPriceView[]
+      globalBudget: GlobalBudgetView
+    }
+
+type ReadyLoad = Extract<SettingsLoad, { status: 'ready' }>
+
+interface ActionError {
+  title: string
+  message: string
+}
+
+interface PriceFormValues {
+  model: string
+  input: string
+  output: string
+  cached: string
+}
+
+interface PriceFormErrors {
+  model?: string
+  input?: string
+  output?: string
+  cached?: string
+}
+
+type ProviderActionKind = 'default' | 'toggle' | 'delete'
+
+const MAX_MODEL_PRICE = 1_000_000
+const MAX_BUDGET_AMOUNT = 1_000_000_000
+const PRICE_INVALID_MESSAGE = '价格无效：请输入 0 到 1000000 之间的数字'
+const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的数字'
+const PROTOCOL_LABELS: Record<AiProtocol, string> = {
+  openai_compatible: 'OpenAI 兼容',
+  anthropic: 'Anthropic'
+}
 
 function createDefaultForm(): AiProviderFormValues {
   return {
@@ -39,6 +80,10 @@ function createDefaultForm(): AiProviderFormValues {
     apiKey: '',
     defaultModel: ''
   }
+}
+
+function createPriceForm(): PriceFormValues {
+  return { model: '', input: '', output: '', cached: '' }
 }
 
 function formFromProvider(provider: AiProviderView): AiProviderFormValues {
@@ -94,12 +139,27 @@ function validateForm(values: AiProviderFormValues, hasKey: boolean): AiProvider
   return errors
 }
 
+/** Parses a non-negative number bounded by `max`; blank or invalid returns null. */
+function parseBoundedNumber(raw: string, max: number): number | null {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    return null
+  }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value) || value < 0 || value > max) {
+    return null
+  }
+  return value
+}
+
 /**
- * Global AI settings. Reads only masked provider views and requires a freshly
- * typed key whenever a provider already has one, because the main process
- * never returns stored plaintext keys.
+ * Global AI settings: provider list + editor, model price tiers (CNY per
+ * million tokens), and the global monthly budget. Reads only masked provider
+ * views and requires a freshly typed key whenever a provider already has one,
+ * because the main process never returns stored plaintext keys.
  */
 export function SettingsPage({ api, onBack }: SettingsPageProps) {
+  const baseId = useId()
   const [load, setLoad] = useState<SettingsLoad>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [form, setForm] = useState<AiProviderFormValues>(createDefaultForm)
@@ -109,24 +169,48 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const [clearing, setClearing] = useState(false)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<ActionError | null>(null)
   const [testResult, setTestResult] = useState<AiConnectionTestResult | null>(null)
+
+  const [pendingProviderAction, setPendingProviderAction] = useState<{
+    id: string
+    kind: ProviderActionKind
+  } | null>(null)
+  const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null)
+
+  const [priceForm, setPriceForm] = useState<PriceFormValues>(createPriceForm)
+  const [priceErrors, setPriceErrors] = useState<PriceFormErrors>({})
+  const [priceSaving, setPriceSaving] = useState(false)
+  const [pendingPriceDelete, setPendingPriceDelete] = useState<string | null>(null)
+  const [confirmDeletePriceModel, setConfirmDeletePriceModel] = useState<string | null>(null)
+
+  const [globalLimitInput, setGlobalLimitInput] = useState('')
+  const [globalEnforcement, setGlobalEnforcement] = useState<BudgetEnforcement>('warn')
+  const [globalSaving, setGlobalSaving] = useState(false)
 
   useEffect(() => {
     let active = true
     setLoad({ status: 'loading' })
 
-    api.ai
-      .getSettings()
-      .then((settings) => {
+    Promise.all([api.ai.getSettings(), api.cost.getPricing(), api.budget.getGlobal()])
+      .then(([settings, prices, globalBudget]) => {
         if (!active) return
-        const provider = pickProvider(settings)
-        setForm(provider ? formFromProvider(provider) : createDefaultForm())
+        const picked = pickProvider(settings)
+        setForm(picked ? formFromProvider(picked) : createDefaultForm())
         setErrors({})
         setSuccess(null)
         setActionError(null)
         setTestResult(null)
-        setLoad({ status: 'ready', settings })
+        setConfirmingClear(false)
+        setConfirmDeleteProviderId(null)
+        setPriceForm(createPriceForm())
+        setPriceErrors({})
+        setConfirmDeletePriceModel(null)
+        setGlobalLimitInput(
+          globalBudget.monthlyLimit === null ? '' : String(globalBudget.monthlyLimit)
+        )
+        setGlobalEnforcement(globalBudget.enforcement)
+        setLoad({ status: 'ready', settings, prices, globalBudget })
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -139,12 +223,19 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   }, [api, attempt])
 
   const settings = load.status === 'ready' ? load.settings : null
+  const prices = load.status === 'ready' ? load.prices : []
   const provider = settings?.providers.find((item) => item.id === form.id) ?? null
   const hasKey = provider?.hasKey ?? false
   const hasSavedProvider = provider !== null
   const saveDisabled = saving || (hasKey && form.apiKey.trim().length === 0)
   const testDisabled = testing || provider === null || !provider.hasKey
   const clearDisabled = clearing || provider === null || !provider.hasKey || confirmingClear
+  const providerBusy = pendingProviderAction !== null
+  const priceBusy = priceSaving || pendingPriceDelete !== null
+
+  function updateReady(updater: (current: ReadyLoad) => ReadyLoad) {
+    setLoad((current) => (current.status === 'ready' ? updater(current) : current))
+  }
 
   function handleChange(patch: AiProviderFormPatch) {
     setForm((current) => ({ ...current, ...patch }))
@@ -192,7 +283,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
     api.ai
       .saveSettings(input)
       .then((nextSettings) => {
-        setLoad({ status: 'ready', settings: nextSettings })
+        updateReady((current) => ({ ...current, settings: nextSettings }))
         setForm((current) => ({ ...current, apiKey: '' }))
         setErrors({})
         setTestResult(null)
@@ -200,7 +291,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
         setSuccess('AI 服务已保存')
       })
       .catch((error: unknown) => {
-        setActionError(`保存失败：${errorMessage(error)}`)
+        setActionError({ title: '操作失败', message: `保存失败：${errorMessage(error)}` })
       })
       .finally(() => {
         setSaving(false)
@@ -250,7 +341,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
     api.ai
       .clearKey({ providerId: provider.id })
       .then((nextSettings) => {
-        setLoad({ status: 'ready', settings: nextSettings })
+        updateReady((current) => ({ ...current, settings: nextSettings }))
         setForm((current) => ({ ...current, apiKey: '' }))
         setErrors({})
         setTestResult(null)
@@ -258,14 +349,268 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
         setSuccess('API Key 已清除')
       })
       .catch((error: unknown) => {
-        setActionError(`清除密钥失败：${errorMessage(error)}`)
+        setActionError({ title: '操作失败', message: `清除密钥失败：${errorMessage(error)}` })
       })
       .finally(() => {
         setClearing(false)
       })
   }
 
+  function handleEditProvider(target: AiProviderView) {
+    if (providerBusy) return
+    setForm(formFromProvider(target))
+    setErrors({})
+    setSuccess(null)
+    setActionError(null)
+    setTestResult(null)
+    setConfirmingClear(false)
+    setConfirmDeleteProviderId(null)
+  }
+
+  function handleNewProvider() {
+    if (providerBusy) return
+    setForm(createDefaultForm())
+    setErrors({})
+    setSuccess(null)
+    setActionError(null)
+    setTestResult(null)
+    setConfirmingClear(false)
+    setConfirmDeleteProviderId(null)
+  }
+
+  function handleSetDefault(target: AiProviderView) {
+    if (load.status !== 'ready' || providerBusy) return
+    setSuccess(null)
+    setActionError(null)
+    setConfirmDeleteProviderId(null)
+    setPendingProviderAction({ id: target.id, kind: 'default' })
+    api.ai
+      .setDefaultProvider({ providerId: target.id })
+      .then((nextSettings) => {
+        updateReady((current) => ({ ...current, settings: nextSettings }))
+        setSuccess('已设为默认')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '操作失败', message: `设为默认失败：${errorMessage(error)}` })
+      })
+      .finally(() => {
+        setPendingProviderAction(null)
+      })
+  }
+
+  function handleToggleProvider(target: AiProviderView) {
+    if (load.status !== 'ready' || providerBusy) return
+    const enabled = !target.enabled
+    setSuccess(null)
+    setActionError(null)
+    setConfirmDeleteProviderId(null)
+    setPendingProviderAction({ id: target.id, kind: 'toggle' })
+    api.ai
+      .setProviderEnabled({ providerId: target.id, enabled })
+      .then((nextSettings) => {
+        updateReady((current) => ({ ...current, settings: nextSettings }))
+        setSuccess(enabled ? '已启用服务商' : '已停用服务商')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '操作失败', message: `更新失败：${errorMessage(error)}` })
+      })
+      .finally(() => {
+        setPendingProviderAction(null)
+      })
+  }
+
+  function handleRequestDeleteProvider(providerId: string) {
+    if (providerBusy) return
+    setConfirmDeleteProviderId(providerId)
+    setConfirmDeletePriceModel(null)
+    setSuccess(null)
+    setActionError(null)
+  }
+
+  function handleCancelDeleteProvider() {
+    if (pendingProviderAction?.kind === 'delete') return
+    setConfirmDeleteProviderId(null)
+  }
+
+  function handleConfirmDeleteProvider(providerId: string) {
+    if (providerBusy) return
+    setSuccess(null)
+    setActionError(null)
+    setPendingProviderAction({ id: providerId, kind: 'delete' })
+    api.ai
+      .deleteProvider({ providerId })
+      .then((nextSettings) => {
+        updateReady((current) => ({ ...current, settings: nextSettings }))
+        setConfirmDeleteProviderId(null)
+        setTestResult(null)
+        setConfirmingClear(false)
+        if (form.id === providerId) {
+          const nextProvider = pickProvider(nextSettings)
+          setForm(nextProvider ? formFromProvider(nextProvider) : createDefaultForm())
+          setErrors({})
+        }
+        setSuccess('已删除服务商')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '操作失败', message: `删除失败：${errorMessage(error)}` })
+      })
+      .finally(() => {
+        setPendingProviderAction(null)
+      })
+  }
+
+  function handlePriceFieldChange(field: keyof PriceFormValues, value: string) {
+    setPriceForm((current) => ({ ...current, [field]: value }))
+    setSuccess(null)
+    setActionError(null)
+    setPriceErrors((current) => {
+      if (current[field] === undefined) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+  }
+
+  function handleEditPrice(price: ModelPriceView) {
+    if (priceBusy) return
+    setPriceForm({
+      model: price.model,
+      input: String(price.inputPerMillion),
+      output: String(price.outputPerMillion),
+      cached: price.cachedInputPerMillion === null ? '' : String(price.cachedInputPerMillion)
+    })
+    setPriceErrors({})
+    setConfirmDeletePriceModel(null)
+    setConfirmDeleteProviderId(null)
+    setSuccess(null)
+    setActionError(null)
+  }
+
+  function handleSubmitPrice() {
+    if (load.status !== 'ready' || priceBusy) return
+
+    const model = priceForm.model.trim()
+    const nextErrors: PriceFormErrors = {}
+    if (model.length === 0) {
+      nextErrors.model = '请输入模型名称'
+    } else if (model.length > 100) {
+      nextErrors.model = '模型名称不能超过 100 字'
+    }
+    const input = parseBoundedNumber(priceForm.input, MAX_MODEL_PRICE)
+    const output = parseBoundedNumber(priceForm.output, MAX_MODEL_PRICE)
+    const cachedRaw = priceForm.cached.trim()
+    const cached = cachedRaw.length === 0 ? null : parseBoundedNumber(cachedRaw, MAX_MODEL_PRICE)
+    if (input === null) nextErrors.input = PRICE_INVALID_MESSAGE
+    if (output === null) nextErrors.output = PRICE_INVALID_MESSAGE
+    if (cachedRaw.length > 0 && cached === null) nextErrors.cached = PRICE_INVALID_MESSAGE
+
+    setPriceErrors(nextErrors)
+    setSuccess(null)
+    setActionError(null)
+    if (Object.keys(nextErrors).length > 0 || input === null || output === null) return
+
+    setPriceSaving(true)
+    api.cost
+      .savePrice({
+        model,
+        inputPerMillion: input,
+        outputPerMillion: output,
+        cachedInputPerMillion: cached
+      })
+      .then((nextPrices) => {
+        updateReady((current) => ({ ...current, prices: nextPrices }))
+        setPriceForm(createPriceForm())
+        setPriceErrors({})
+        setSuccess('价格已保存')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '保存价格失败', message: errorMessage(error) })
+      })
+      .finally(() => {
+        setPriceSaving(false)
+      })
+  }
+
+  function handleRequestDeletePrice(model: string) {
+    if (priceBusy) return
+    setConfirmDeletePriceModel(model)
+    setConfirmDeleteProviderId(null)
+    setSuccess(null)
+    setActionError(null)
+  }
+
+  function handleCancelDeletePrice() {
+    if (pendingPriceDelete !== null) return
+    setConfirmDeletePriceModel(null)
+  }
+
+  function handleConfirmDeletePrice(model: string) {
+    if (priceBusy) return
+    setSuccess(null)
+    setActionError(null)
+    setPendingPriceDelete(model)
+    api.cost
+      .deletePrice({ model })
+      .then((nextPrices) => {
+        updateReady((current) => ({ ...current, prices: nextPrices }))
+        setConfirmDeletePriceModel(null)
+        if (priceForm.model.trim() === model) {
+          setPriceForm(createPriceForm())
+          setPriceErrors({})
+        }
+        setSuccess('价格已删除')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '删除价格失败', message: errorMessage(error) })
+      })
+      .finally(() => {
+        setPendingPriceDelete(null)
+      })
+  }
+
+  function handleSaveGlobalBudget() {
+    if (load.status !== 'ready' || globalSaving) return
+
+    let monthlyLimit: number | null = null
+    if (globalLimitInput.trim().length > 0) {
+      const parsed = parseBoundedNumber(globalLimitInput, MAX_BUDGET_AMOUNT)
+      if (parsed === null) {
+        setSuccess(null)
+        setActionError({ title: '保存失败', message: BUDGET_INVALID_MESSAGE })
+        return
+      }
+      monthlyLimit = parsed
+    }
+
+    setSuccess(null)
+    setActionError(null)
+    setGlobalSaving(true)
+    api.budget
+      .setGlobal({ monthlyLimit, enforcement: globalEnforcement })
+      .then((nextBudget) => {
+        updateReady((current) => ({ ...current, globalBudget: nextBudget }))
+        setGlobalLimitInput(nextBudget.monthlyLimit === null ? '' : String(nextBudget.monthlyLimit))
+        setGlobalEnforcement(nextBudget.enforcement)
+        setSuccess('全局预算已保存')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '保存失败', message: errorMessage(error) })
+      })
+      .finally(() => {
+        setGlobalSaving(false)
+      })
+  }
+
   const isEmpty = settings !== null && settings.providers.length === 0
+  const providerListId = `${baseId}-provider-list`
+  const pricingTitleId = `${baseId}-pricing`
+  const budgetTitleId = `${baseId}-budget`
+  const priceModelId = `${baseId}-price-model`
+  const priceInputId = `${baseId}-price-input`
+  const priceOutputId = `${baseId}-price-output`
+  const priceCachedId = `${baseId}-price-cached`
+  const globalLimitId = `${baseId}-global-limit`
+  const globalEnforcementId = `${baseId}-global-enforcement`
 
   return (
     <AppShell
@@ -285,7 +630,9 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
         <header className="settings-head">
           <p className="eyebrow">设置</p>
           <h1 className="settings-title">AI 服务</h1>
-          <p className="settings-subtitle">Key 只存本机；渲染层永远拿不到明文。</p>
+          <p className="settings-subtitle">
+            管理多个服务商、模型价格与月度预算；Key 只存本机，渲染层永远拿不到明文。
+          </p>
         </header>
 
         {load.status === 'loading' ? (
@@ -323,10 +670,122 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
             {actionError ? (
               <div className="alert alert-danger" role="alert">
                 <div className="alert-body">
-                  <strong>操作失败</strong>
-                  <p>{actionError}</p>
+                  <strong>{actionError.title}</strong>
+                  <p>{actionError.message}</p>
                 </div>
               </div>
+            ) : null}
+
+            {settings !== null && settings.providers.length > 0 ? (
+              <section
+                className="settings-card"
+                aria-labelledby={providerListId}
+                data-testid="provider-list"
+              >
+                <div className="settings-card-head">
+                  <h2 id={providerListId} className="settings-card-title">
+                    服务商列表
+                  </h2>
+                  <Button
+                    size="sm"
+                    onClick={handleNewProvider}
+                    disabled={providerBusy || saving}
+                  >
+                    新增服务商
+                  </Button>
+                </div>
+                <ul className="settings-list">
+                  {settings.providers.map((item) => {
+                    const isDefault = item.id === settings.defaultProviderId
+                    const isDeleting =
+                      pendingProviderAction?.id === item.id &&
+                      pendingProviderAction.kind === 'delete'
+                    return (
+                      <li key={item.id} className="settings-list-item">
+                        <div className="settings-list-main">
+                          <div className="settings-list-title">
+                            <strong>{item.name}</strong>
+                            {isDefault ? (
+                              <span className="settings-badge settings-badge-default">默认</span>
+                            ) : null}
+                            {!item.enabled ? (
+                              <span className="settings-badge settings-badge-disabled">已停用</span>
+                            ) : null}
+                          </div>
+                          <p className="settings-list-meta">
+                            {PROTOCOL_LABELS[item.protocol]} · {item.baseUrl} · {item.defaultModel}
+                          </p>
+                          <p className="settings-list-meta">
+                            Key：{item.hasKey && item.keyMask ? item.keyMask : '未保存 Key'}
+                          </p>
+                        </div>
+                        <div className="settings-list-actions">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleEditProvider(item)}
+                            disabled={providerBusy}
+                          >
+                            编辑
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => handleSetDefault(item)}
+                            disabled={providerBusy || isDefault || !item.enabled}
+                          >
+                            设为默认
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleToggleProvider(item)}
+                            disabled={providerBusy || (item.enabled && isDefault)}
+                          >
+                            {item.enabled ? '停用' : '启用'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleRequestDeleteProvider(item.id)}
+                            disabled={providerBusy}
+                          >
+                            删除
+                          </Button>
+                        </div>
+                        {confirmDeleteProviderId === item.id ? (
+                          <div
+                            className="settings-confirm"
+                            role="group"
+                            aria-label="删除服务商确认"
+                          >
+                            <p>
+                              <strong>确认删除服务商？</strong>
+                              删除后已保存的 API Key 也会一并移除。
+                            </p>
+                            <div className="settings-confirm-actions">
+                              <Button
+                                size="sm"
+                                onClick={() => handleConfirmDeleteProvider(item.id)}
+                                disabled={isDeleting}
+                              >
+                                {isDeleting ? '删除中…' : '确认删除'}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={handleCancelDeleteProvider}
+                                disabled={isDeleting}
+                              >
+                                取消
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
             ) : null}
 
             <AiProviderForm
@@ -363,6 +822,230 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
                 <span>{testResult.message}</span>
               </div>
             ) : null}
+
+            <section className="settings-card" aria-labelledby={pricingTitleId}>
+              <h2 id={pricingTitleId} className="settings-card-title">
+                价格档位
+              </h2>
+              <p className="settings-hint">
+                按人民币元 / 百万 tokens 填写。未配置价格的模型仍会记录 token，但不计入花费估算。
+              </p>
+
+              {prices.length === 0 ? (
+                <p className="settings-hint">还没有配置模型价格。</p>
+              ) : (
+                <ul className="settings-list">
+                  {prices.map((price) => {
+                    const isDeleting = pendingPriceDelete === price.model
+                    return (
+                      <li key={price.model} className="settings-list-item">
+                        <div className="settings-list-main">
+                          <div className="settings-list-title">
+                            <strong>{price.model}</strong>
+                          </div>
+                          <p className="settings-list-meta">
+                            输入 ¥{price.inputPerMillion} / 百万 · 输出 ¥{price.outputPerMillion} /
+                            百万
+                            {price.cachedInputPerMillion !== null
+                              ? ` · 缓存输入 ¥${price.cachedInputPerMillion} / 百万`
+                              : ''}
+                          </p>
+                        </div>
+                        <div className="settings-list-actions">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleEditPrice(price)}
+                            disabled={priceBusy}
+                          >
+                            编辑
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleRequestDeletePrice(price.model)}
+                            disabled={priceBusy}
+                          >
+                            删除
+                          </Button>
+                        </div>
+                        {confirmDeletePriceModel === price.model ? (
+                          <div
+                            className="settings-confirm"
+                            role="group"
+                            aria-label="删除价格确认"
+                          >
+                            <p>确认删除价格？</p>
+                            <div className="settings-confirm-actions">
+                              <Button
+                                size="sm"
+                                onClick={() => handleConfirmDeletePrice(price.model)}
+                                disabled={isDeleting}
+                              >
+                                {isDeleting ? '删除中…' : '确认删除'}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={handleCancelDeletePrice}
+                                disabled={isDeleting}
+                              >
+                                取消
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+
+              <form
+                className="settings-price-form"
+                noValidate
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  handleSubmitPrice()
+                }}
+              >
+                <div className="settings-fields">
+                  <div className="settings-field settings-field-wide">
+                    <label className="settings-label" htmlFor={priceModelId}>
+                      模型名称
+                    </label>
+                    <input
+                      id={priceModelId}
+                      className="settings-input"
+                      placeholder="deepseek-chat"
+                      spellCheck={false}
+                      autoComplete="off"
+                      value={priceForm.model}
+                      aria-invalid={priceErrors.model ? true : undefined}
+                      onChange={(event) => handlePriceFieldChange('model', event.target.value)}
+                    />
+                    {priceErrors.model ? (
+                      <p className="settings-field-error">{priceErrors.model}</p>
+                    ) : null}
+                  </div>
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor={priceInputId}>
+                      输入价格（元 / 百万 tokens）
+                    </label>
+                    <input
+                      id={priceInputId}
+                      className="settings-input"
+                      inputMode="decimal"
+                      placeholder="0"
+                      autoComplete="off"
+                      value={priceForm.input}
+                      aria-invalid={priceErrors.input ? true : undefined}
+                      onChange={(event) => handlePriceFieldChange('input', event.target.value)}
+                    />
+                    {priceErrors.input ? (
+                      <p className="settings-field-error">{priceErrors.input}</p>
+                    ) : null}
+                  </div>
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor={priceOutputId}>
+                      输出价格（元 / 百万 tokens）
+                    </label>
+                    <input
+                      id={priceOutputId}
+                      className="settings-input"
+                      inputMode="decimal"
+                      placeholder="0"
+                      autoComplete="off"
+                      value={priceForm.output}
+                      aria-invalid={priceErrors.output ? true : undefined}
+                      onChange={(event) => handlePriceFieldChange('output', event.target.value)}
+                    />
+                    {priceErrors.output ? (
+                      <p className="settings-field-error">{priceErrors.output}</p>
+                    ) : null}
+                  </div>
+                  <div className="settings-field settings-field-wide">
+                    <label className="settings-label" htmlFor={priceCachedId}>
+                      缓存输入价格（元 / 百万 tokens，可选）
+                    </label>
+                    <input
+                      id={priceCachedId}
+                      className="settings-input"
+                      inputMode="decimal"
+                      placeholder="留空按输入价格计费"
+                      autoComplete="off"
+                      value={priceForm.cached}
+                      aria-invalid={priceErrors.cached ? true : undefined}
+                      onChange={(event) => handlePriceFieldChange('cached', event.target.value)}
+                    />
+                    {priceErrors.cached ? (
+                      <p className="settings-field-error">{priceErrors.cached}</p>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="settings-actions">
+                  <Button variant="primary" type="submit" disabled={priceBusy}>
+                    {priceSaving ? '保存中…' : '保存价格'}
+                  </Button>
+                </div>
+              </form>
+            </section>
+
+            <section className="settings-card" aria-labelledby={budgetTitleId}>
+              <h2 id={budgetTitleId} className="settings-card-title">
+                全局预算
+              </h2>
+              <p className="settings-hint">
+                按月（UTC）统计估算花费。每个项目默认跟随全局月度预算，可在工作室的“成本”页单独设置项目预算。
+              </p>
+              <div className="settings-fields">
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor={globalLimitId}>
+                    全局月度预算（元）
+                  </label>
+                  <input
+                    id={globalLimitId}
+                    className="settings-input"
+                    inputMode="decimal"
+                    placeholder="留空表示不限制"
+                    autoComplete="off"
+                    value={globalLimitInput}
+                    onChange={(event) => {
+                      setGlobalLimitInput(event.target.value)
+                      setSuccess(null)
+                      setActionError(null)
+                    }}
+                  />
+                </div>
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor={globalEnforcementId}>
+                    超预算处理
+                  </label>
+                  <select
+                    id={globalEnforcementId}
+                    className="settings-select"
+                    value={globalEnforcement}
+                    onChange={(event) => {
+                      setGlobalEnforcement(event.target.value as BudgetEnforcement)
+                      setSuccess(null)
+                      setActionError(null)
+                    }}
+                  >
+                    <option value="warn">提醒（允许继续调用并显示警告）</option>
+                    <option value="block">阻断（阻止新的 AI 调用）</option>
+                  </select>
+                </div>
+              </div>
+              <div className="settings-actions">
+                <Button
+                  variant="primary"
+                  onClick={handleSaveGlobalBudget}
+                  disabled={globalSaving}
+                >
+                  {globalSaving ? '保存中…' : '保存预算'}
+                </Button>
+              </div>
+            </section>
           </>
         ) : null}
       </div>

@@ -1,8 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { AiSettingsView } from '@novel-studio/core'
 import { describe, expect, it, vi } from 'vitest'
 import type { UiApi } from '../lib/api'
-import { makeProviderView, makeSettingsView, mockApi } from '../test/mockApi'
+import {
+  makeGlobalBudgetView,
+  makeModelPriceView,
+  makeProviderView,
+  makeSettingsView,
+  mockApi
+} from '../test/mockApi'
 import { SettingsPage } from './SettingsPage'
 
 const savedProvider = makeProviderView({
@@ -26,6 +32,14 @@ interface RenderSettingsOptions {
   saveSettings?: UiApi['ai']['saveSettings']
   clearKey?: UiApi['ai']['clearKey']
   testConnection?: UiApi['ai']['testConnection']
+  deleteProvider?: UiApi['ai']['deleteProvider']
+  setDefaultProvider?: UiApi['ai']['setDefaultProvider']
+  setProviderEnabled?: UiApi['ai']['setProviderEnabled']
+  getPricing?: UiApi['cost']['getPricing']
+  savePrice?: UiApi['cost']['savePrice']
+  deletePrice?: UiApi['cost']['deletePrice']
+  getGlobal?: UiApi['budget']['getGlobal']
+  setGlobal?: UiApi['budget']['setGlobal']
 }
 
 function renderSettings(options: RenderSettingsOptions = {}) {
@@ -34,7 +48,19 @@ function renderSettings(options: RenderSettingsOptions = {}) {
       getSettings: options.getSettings ?? (async () => makeSettingsView()),
       saveSettings: options.saveSettings,
       clearKey: options.clearKey,
-      testConnection: options.testConnection
+      testConnection: options.testConnection,
+      deleteProvider: options.deleteProvider,
+      setDefaultProvider: options.setDefaultProvider,
+      setProviderEnabled: options.setProviderEnabled
+    },
+    cost: {
+      getPricing: options.getPricing,
+      savePrice: options.savePrice,
+      deletePrice: options.deletePrice
+    },
+    budget: {
+      getGlobal: options.getGlobal,
+      setGlobal: options.setGlobal
     }
   })
   const onBack = vi.fn()
@@ -315,5 +341,469 @@ describe('SettingsPage', () => {
     const input = saveSettings.mock.calls[0]![0]
     expect(input.provider.id).toBe('p2')
     expect(input.defaultProviderId).toBe('p2')
+  })
+})
+
+describe('SettingsPage M11 sections', () => {
+  const providerOne = makeProviderView({
+    id: 'p1',
+    name: '服务商一',
+    hasKey: true,
+    keyMask: 'sk-…abcd'
+  })
+  const providerTwo = makeProviderView({
+    id: 'p2',
+    name: '服务商二',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    defaultModel: 'claude-sonnet-4-5',
+    enabled: true,
+    hasKey: true,
+    keyMask: 'sk-…wxyz'
+  })
+  const twoProviders = makeSettingsView({
+    providers: [providerOne, providerTwo],
+    defaultProviderId: 'p1'
+  })
+
+  function section(title: string): HTMLElement {
+    const heading = screen.getByRole('heading', { name: title })
+    const element = heading.closest('section')
+    if (element === null) throw new Error(`missing section for ${title}`)
+    return element
+  }
+
+  function providerRow(sectionElement: HTMLElement, name: string): HTMLElement {
+    const item = within(sectionElement).getByText(name).closest('li')
+    if (item === null) throw new Error(`missing provider row for ${name}`)
+    return item
+  }
+
+  it('loads providers, prices, and the global budget together', async () => {
+    const getPricing = vi.fn<UiApi['cost']['getPricing']>(async () => [
+      makeModelPriceView({
+        model: 'deepseek-chat',
+        inputPerMillion: 2,
+        outputPerMillion: 8,
+        cachedInputPerMillion: 1
+      }),
+      makeModelPriceView({
+        model: 'local-model',
+        inputPerMillion: 0,
+        outputPerMillion: 0,
+        cachedInputPerMillion: null
+      })
+    ])
+    const getGlobal = vi.fn<UiApi['budget']['getGlobal']>(async () =>
+      makeGlobalBudgetView({ monthlyLimit: 50, enforcement: 'block' })
+    )
+
+    renderSettings({
+      getSettings: async () =>
+        makeSettingsView({
+          providers: [providerOne, { ...providerTwo, enabled: false, hasKey: false, keyMask: null }],
+          defaultProviderId: 'p1'
+        }),
+      getPricing,
+      getGlobal
+    })
+
+    await screen.findByRole('heading', { name: '服务商列表' })
+    expect(getPricing).toHaveBeenCalledTimes(1)
+    expect(getGlobal).toHaveBeenCalledTimes(1)
+
+    const providers = section('服务商列表')
+    const rowOne = providerRow(providers, '服务商一')
+    expect(within(rowOne).getByText('默认')).toBeInTheDocument()
+    expect(within(rowOne).getByText('Key：sk-…abcd')).toBeInTheDocument()
+    const rowTwo = providerRow(providers, '服务商二')
+    expect(within(rowTwo).getByText('已停用')).toBeInTheDocument()
+    expect(within(rowTwo).getByText('Key：未保存 Key')).toBeInTheDocument()
+    expect(within(rowTwo).getByText(/OpenAI|Anthropic/)).toHaveTextContent('Anthropic')
+
+    const pricing = section('价格档位')
+    expect(within(pricing).getByText('deepseek-chat')).toBeInTheDocument()
+    expect(
+      within(pricing).getByText('输入 ¥2 / 百万 · 输出 ¥8 / 百万 · 缓存输入 ¥1 / 百万')
+    ).toBeInTheDocument()
+    expect(
+      within(pricing).getByText('输入 ¥0 / 百万 · 输出 ¥0 / 百万')
+    ).toBeInTheDocument()
+
+    expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('50')
+    expect(screen.getByLabelText('超预算处理')).toHaveValue('block')
+  })
+
+  it('switches the form when editing a provider and resets it for a new provider', async () => {
+    renderSettings({ getSettings: async () => twoProviders })
+    await screen.findByRole('heading', { name: '服务商列表' })
+    expect(screen.getByLabelText('服务商名称')).toHaveValue('服务商一')
+
+    const providers = section('服务商列表')
+    fireEvent.click(within(providerRow(providers, '服务商二')).getByRole('button', { name: '编辑' }))
+    expect(screen.getByLabelText('服务商名称')).toHaveValue('服务商二')
+    expect(screen.getByLabelText('协议')).toHaveValue('anthropic')
+    expect(screen.getByLabelText('Base URL')).toHaveValue('https://api.anthropic.com')
+    expect(screen.getByLabelText('默认模型')).toHaveValue('claude-sonnet-4-5')
+    expect(screen.getByLabelText('API Key')).toHaveValue('')
+    expect(screen.getByText('已保存 · sk-…wxyz')).toBeInTheDocument()
+
+    fireEvent.click(within(providers).getByRole('button', { name: '新增服务商' }))
+    expect(screen.getByLabelText('服务商名称')).toHaveValue('默认服务')
+    expect(screen.getByLabelText('Base URL')).toHaveValue('')
+    expect(screen.getByLabelText('API Key')).toHaveValue('')
+    expect(screen.getByLabelText('默认模型')).toHaveValue('')
+    expect(screen.queryByText('已保存 · sk-…wxyz')).not.toBeInTheDocument()
+  })
+
+  it('sets the default provider and updates badges', async () => {
+    const setDefaultProvider = vi.fn<UiApi['ai']['setDefaultProvider']>(async ({ providerId }) =>
+      makeSettingsView({ providers: [providerOne, providerTwo], defaultProviderId: providerId })
+    )
+    renderSettings({ getSettings: async () => twoProviders, setDefaultProvider })
+    await screen.findByRole('heading', { name: '服务商列表' })
+
+    const providers = section('服务商列表')
+    const rowOne = providerRow(providers, '服务商一')
+    const rowTwo = providerRow(providers, '服务商二')
+    expect(within(rowOne).getByRole('button', { name: '设为默认' })).toBeDisabled()
+    expect(within(rowOne).getByRole('button', { name: '停用' })).toBeDisabled()
+
+    fireEvent.click(within(rowTwo).getByRole('button', { name: '设为默认' }))
+
+    await waitFor(() => expect(setDefaultProvider).toHaveBeenCalledWith({ providerId: 'p2' }))
+    expect(await screen.findByText('已设为默认')).toBeInTheDocument()
+    expect(within(rowTwo).getByText('默认')).toBeInTheDocument()
+    expect(within(rowOne).queryByText('默认')).not.toBeInTheDocument()
+    expect(within(rowTwo).getByRole('button', { name: '设为默认' })).toBeDisabled()
+  })
+
+  it('disables and re-enables a non-default provider', async () => {
+    const setProviderEnabled = vi.fn<UiApi['ai']['setProviderEnabled']>(
+      async ({ providerId, enabled }) =>
+        makeSettingsView({
+          providers: [
+            providerOne,
+            { ...providerTwo, id: providerId, enabled }
+          ],
+          defaultProviderId: 'p1'
+        })
+    )
+    renderSettings({ getSettings: async () => twoProviders, setProviderEnabled })
+    await screen.findByRole('heading', { name: '服务商列表' })
+    const providers = section('服务商列表')
+
+    fireEvent.click(within(providerRow(providers, '服务商二')).getByRole('button', { name: '停用' }))
+    await waitFor(() =>
+      expect(setProviderEnabled).toHaveBeenCalledWith({ providerId: 'p2', enabled: false })
+    )
+    expect(await screen.findByText('已停用服务商')).toBeInTheDocument()
+    const disabledRow = providerRow(providers, '服务商二')
+    expect(within(disabledRow).getByText('已停用')).toBeInTheDocument()
+    expect(within(disabledRow).getByRole('button', { name: '设为默认' })).toBeDisabled()
+
+    fireEvent.click(within(disabledRow).getByRole('button', { name: '启用' }))
+    await waitFor(() =>
+      expect(setProviderEnabled).toHaveBeenLastCalledWith({ providerId: 'p2', enabled: true })
+    )
+    expect(await screen.findByText('已启用服务商')).toBeInTheDocument()
+    expect(within(providerRow(providers, '服务商二')).queryByText('已停用')).not.toBeInTheDocument()
+  })
+
+  it('confirms provider deletion inline and switches the form off the deleted provider', async () => {
+    const deleteProvider = vi.fn<UiApi['ai']['deleteProvider']>(async ({ providerId }) =>
+      providerId === 'p2'
+        ? makeSettingsView({ providers: [providerOne], defaultProviderId: 'p1' })
+        : makeSettingsView({ providers: [providerTwo], defaultProviderId: 'p2' })
+    )
+    renderSettings({ getSettings: async () => twoProviders, deleteProvider })
+    await screen.findByRole('heading', { name: '服务商列表' })
+    const providers = section('服务商列表')
+
+    fireEvent.click(within(providerRow(providers, '服务商二')).getByRole('button', { name: '删除' }))
+    expect(within(providers).getByText('确认删除服务商？')).toBeInTheDocument()
+    expect(deleteProvider).not.toHaveBeenCalled()
+    fireEvent.click(within(providers).getByRole('button', { name: '取消' }))
+    expect(within(providers).queryByText('确认删除服务商？')).not.toBeInTheDocument()
+    expect(deleteProvider).not.toHaveBeenCalled()
+
+    fireEvent.click(within(providerRow(providers, '服务商二')).getByRole('button', { name: '删除' }))
+    fireEvent.click(within(providers).getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deleteProvider).toHaveBeenCalledWith({ providerId: 'p2' }))
+    expect(await screen.findByText('已删除服务商')).toBeInTheDocument()
+    expect(within(providers).queryByText('服务商二')).not.toBeInTheDocument()
+    // The edited provider (p1) is untouched.
+    expect(screen.getByLabelText('服务商名称')).toHaveValue('服务商一')
+
+    fireEvent.click(within(providerRow(providers, '服务商一')).getByRole('button', { name: '删除' }))
+    fireEvent.click(within(providers).getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deleteProvider).toHaveBeenLastCalledWith({ providerId: 'p1' }))
+    await waitFor(() => expect(screen.getByLabelText('服务商名称')).toHaveValue('服务商二'))
+    expect(screen.queryByText('已保存 · sk-…abcd')).not.toBeInTheDocument()
+  })
+
+  it('shows provider action errors in the alert region', async () => {
+    const setDefaultProvider = vi.fn<UiApi['ai']['setDefaultProvider']>(async () => {
+      throw new Error('服务商不存在')
+    })
+    renderSettings({ getSettings: async () => twoProviders, setDefaultProvider })
+    await screen.findByRole('heading', { name: '服务商列表' })
+    const providers = section('服务商列表')
+    fireEvent.click(within(providerRow(providers, '服务商二')).getByRole('button', { name: '设为默认' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('操作失败')
+    expect(alert).toHaveTextContent('设为默认失败：服务商不存在')
+  })
+
+  it('disables provider actions while one is running', async () => {
+    const pending = new Promise<AiSettingsView>(() => {})
+    const setDefaultProvider = vi.fn<UiApi['ai']['setDefaultProvider']>(async () => pending)
+    renderSettings({ getSettings: async () => twoProviders, setDefaultProvider })
+    await screen.findByRole('heading', { name: '服务商列表' })
+    const providers = section('服务商列表')
+    fireEvent.click(within(providerRow(providers, '服务商二')).getByRole('button', { name: '设为默认' }))
+
+    await waitFor(() =>
+      expect(within(providers).getByRole('button', { name: '新增服务商' })).toBeDisabled()
+    )
+    expect(within(providerRow(providers, '服务商一')).getByRole('button', { name: '编辑' })).toBeDisabled()
+    expect(within(providerRow(providers, '服务商二')).getByRole('button', { name: '删除' })).toBeDisabled()
+  })
+
+  it('edits and deletes a model price with inline confirmation', async () => {
+    const prices = [
+      makeModelPriceView({
+        model: 'deepseek-chat',
+        inputPerMillion: 2,
+        outputPerMillion: 8,
+        cachedInputPerMillion: 1
+      }),
+      makeModelPriceView({
+        model: 'qwen-max',
+        inputPerMillion: 2.4,
+        outputPerMillion: 9.6,
+        cachedInputPerMillion: null
+      })
+    ]
+    const deletePrice = vi.fn<UiApi['cost']['deletePrice']>(async ({ model }) =>
+      prices.filter((price) => price.model !== model)
+    )
+    renderSettings({ getPricing: async () => prices, deletePrice })
+    await screen.findByRole('heading', { name: '价格档位' })
+    const pricing = section('价格档位')
+
+    const rows = within(pricing).getAllByRole('listitem')
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: '编辑' }))
+    expect(screen.getByLabelText('模型名称')).toHaveValue('deepseek-chat')
+    expect(screen.getByLabelText('输入价格（元 / 百万 tokens）')).toHaveValue('2')
+    expect(screen.getByLabelText('输出价格（元 / 百万 tokens）')).toHaveValue('8')
+    expect(screen.getByLabelText('缓存输入价格（元 / 百万 tokens，可选）')).toHaveValue('1')
+
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: '删除' }))
+    expect(within(pricing).getByText('确认删除价格？')).toBeInTheDocument()
+    expect(deletePrice).not.toHaveBeenCalled()
+    fireEvent.click(within(pricing).getByRole('button', { name: '取消' }))
+    expect(deletePrice).not.toHaveBeenCalled()
+
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: '删除' }))
+    fireEvent.click(within(pricing).getByRole('button', { name: '确认删除' }))
+    await waitFor(() => expect(deletePrice).toHaveBeenCalledWith({ model: 'qwen-max' }))
+    expect(await screen.findByText('价格已删除')).toBeInTheDocument()
+    expect(within(pricing).queryByText('qwen-max')).not.toBeInTheDocument()
+    expect(within(pricing).getByText('deepseek-chat')).toBeInTheDocument()
+  })
+
+  it('validates and saves model prices, including optional cached price', async () => {
+    const savePrice = vi.fn<UiApi['cost']['savePrice']>(async (input) => [
+      makeModelPriceView({
+        model: input.model,
+        inputPerMillion: input.inputPerMillion,
+        outputPerMillion: input.outputPerMillion,
+        cachedInputPerMillion: input.cachedInputPerMillion ?? null
+      })
+    ])
+    renderSettings({ savePrice })
+    await screen.findByRole('heading', { name: '价格档位' })
+    expect(screen.getByText('还没有配置模型价格。')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存价格' }))
+    expect(await screen.findByText('请输入模型名称')).toBeInTheDocument()
+    expect(
+      screen.getAllByText('价格无效：请输入 0 到 1000000 之间的数字').length
+    ).toBeGreaterThanOrEqual(2)
+    expect(savePrice).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: ' deepseek-chat ' } })
+    fireEvent.change(screen.getByLabelText('输入价格（元 / 百万 tokens）'), {
+      target: { value: 'abc' }
+    })
+    fireEvent.change(screen.getByLabelText('输出价格（元 / 百万 tokens）'), {
+      target: { value: '1000000.01' }
+    })
+    fireEvent.change(screen.getByLabelText('缓存输入价格（元 / 百万 tokens，可选）'), {
+      target: { value: '-1' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存价格' }))
+    expect(savePrice).not.toHaveBeenCalled()
+    expect(
+      screen.getAllByText('价格无效：请输入 0 到 1000000 之间的数字').length
+    ).toBeGreaterThanOrEqual(3)
+
+    fireEvent.change(screen.getByLabelText('输入价格（元 / 百万 tokens）'), {
+      target: { value: '2' }
+    })
+    fireEvent.change(screen.getByLabelText('输出价格（元 / 百万 tokens）'), {
+      target: { value: '8' }
+    })
+    fireEvent.change(screen.getByLabelText('缓存输入价格（元 / 百万 tokens，可选）'), {
+      target: { value: '' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存价格' }))
+
+    await waitFor(() =>
+      expect(savePrice).toHaveBeenCalledWith({
+        model: 'deepseek-chat',
+        inputPerMillion: 2,
+        outputPerMillion: 8,
+        cachedInputPerMillion: null
+      })
+    )
+    expect(await screen.findByText('价格已保存')).toBeInTheDocument()
+    expect(screen.getByLabelText('模型名称')).toHaveValue('')
+    expect(screen.queryByText('还没有配置模型价格。')).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: 'qwen-max' } })
+    fireEvent.change(screen.getByLabelText('输入价格（元 / 百万 tokens）'), {
+      target: { value: '2.4' }
+    })
+    fireEvent.change(screen.getByLabelText('输出价格（元 / 百万 tokens）'), {
+      target: { value: '9.6' }
+    })
+    fireEvent.change(screen.getByLabelText('缓存输入价格（元 / 百万 tokens，可选）'), {
+      target: { value: '1.2' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存价格' }))
+    await waitFor(() =>
+      expect(savePrice).toHaveBeenLastCalledWith({
+        model: 'qwen-max',
+        inputPerMillion: 2.4,
+        outputPerMillion: 9.6,
+        cachedInputPerMillion: 1.2
+      })
+    )
+  })
+
+  it('reports pricing API errors and busy states', async () => {
+    const savePrice = vi.fn<UiApi['cost']['savePrice']>(async () => {
+      throw new Error('价格保存失败原因')
+    })
+    renderSettings({ savePrice })
+    await screen.findByRole('heading', { name: '价格档位' })
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: 'm' } })
+    fireEvent.change(screen.getByLabelText('输入价格（元 / 百万 tokens）'), {
+      target: { value: '1' }
+    })
+    fireEvent.change(screen.getByLabelText('输出价格（元 / 百万 tokens）'), {
+      target: { value: '2' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存价格' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存价格失败')
+    expect(alert).toHaveTextContent('价格保存失败原因')
+    // The typed values survive the error.
+    expect(screen.getByLabelText('模型名称')).toHaveValue('m')
+    cleanup()
+
+    const deletePrice = vi.fn<UiApi['cost']['deletePrice']>(async () => {
+      throw new Error('价格删除失败原因')
+    })
+    renderSettings({
+      getPricing: async () => [makeModelPriceView({ model: 'm' })],
+      deletePrice
+    })
+    await screen.findByText('m')
+    const pricing = section('价格档位')
+    fireEvent.click(within(pricing).getByRole('button', { name: '删除' }))
+    fireEvent.click(within(pricing).getByRole('button', { name: '确认删除' }))
+    const deleteAlert = await screen.findByRole('alert')
+    expect(deleteAlert).toHaveTextContent('删除价格失败')
+    expect(deleteAlert).toHaveTextContent('价格删除失败原因')
+  })
+
+  it('shows a busy state while saving a price', async () => {
+    const pending = new Promise<ReturnType<UiApi['cost']['getPricing']> extends Promise<infer T> ? T : never>(() => {})
+    const savePrice = vi.fn<UiApi['cost']['savePrice']>(async () => pending)
+    renderSettings({ savePrice })
+    await screen.findByRole('heading', { name: '价格档位' })
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: 'm' } })
+    fireEvent.change(screen.getByLabelText('输入价格（元 / 百万 tokens）'), {
+      target: { value: '1' }
+    })
+    fireEvent.change(screen.getByLabelText('输出价格（元 / 百万 tokens）'), {
+      target: { value: '2' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存价格' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
+    )
+  })
+
+  it('validates and saves the global budget', async () => {
+    const setGlobal = vi.fn<UiApi['budget']['setGlobal']>(async (input) =>
+      makeGlobalBudgetView({ monthlyLimit: input.monthlyLimit, enforcement: input.enforcement })
+    )
+    renderSettings({ setGlobal })
+    await screen.findByRole('heading', { name: '全局预算' })
+    expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('')
+    expect(screen.getByLabelText('超预算处理')).toHaveValue('warn')
+
+    fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
+    await waitFor(() =>
+      expect(setGlobal).toHaveBeenCalledWith({ monthlyLimit: null, enforcement: 'warn' })
+    )
+    expect(await screen.findByText('全局预算已保存')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('全局月度预算（元）'), { target: { value: '-5' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('预算金额必须是 0 到 1000000000 之间的数字')
+    expect(setGlobal).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByLabelText('全局月度预算（元）'), { target: { value: '50' } })
+    fireEvent.change(screen.getByLabelText('超预算处理'), { target: { value: 'block' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
+    await waitFor(() =>
+      expect(setGlobal).toHaveBeenLastCalledWith({ monthlyLimit: 50, enforcement: 'block' })
+    )
+    expect(await screen.findByText('全局预算已保存')).toBeInTheDocument()
+    expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('50')
+    expect(screen.getByLabelText('超预算处理')).toHaveValue('block')
+  })
+
+  it('reports global budget API errors and busy state', async () => {
+    const setGlobal = vi.fn<UiApi['budget']['setGlobal']>(async () => {
+      throw new Error('预算保存失败原因')
+    })
+    renderSettings({ setGlobal })
+    await screen.findByRole('heading', { name: '全局预算' })
+    fireEvent.change(screen.getByLabelText('全局月度预算（元）'), { target: { value: '10' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存失败')
+    expect(alert).toHaveTextContent('预算保存失败原因')
+    cleanup()
+
+    const pending = new Promise<ReturnType<UiApi['budget']['getGlobal']> extends Promise<infer T> ? T : never>(() => {})
+    const hangingSetGlobal = vi.fn<UiApi['budget']['setGlobal']>(async () => pending)
+    renderSettings({ setGlobal: hangingSetGlobal })
+    const saveBudget = await screen.findByRole('button', { name: '保存预算' })
+    fireEvent.click(saveBudget)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
+    )
   })
 })
