@@ -136,7 +136,7 @@ M9 起启用（无 schema 变更）：快照文件位于 `<项目文件夹>/back
 | value_json | TEXT | |
 | updated_at | TEXT | |
 
-常见键：`theme`、`language`、`workspace_path`、`default_provider_id`、`default_review_preset`、`telemetry_enabled`、`backup_retention`、`auto_update`。
+常见键：`theme`、`language`、`workspace_path`、`default_provider_id`、`default_review_preset`、`telemetry_enabled`、`backup_retention`、`auto_update`，以及 M11 新增的 `pricing.models`（模型价格档位 JSON 数组）、`budget.monthlyLimit`（全局月度预算，可为 `null`）、`budget.enforcement`（`warn`/`block`）。
 
 ### 2.6 `ai_providers`
 
@@ -163,7 +163,7 @@ M9 起启用（无 schema 变更）：快照文件位于 `<项目文件夹>/back
 | input_tokens | INTEGER | |
 | output_tokens | INTEGER | |
 | cached_tokens | INTEGER | 默认 0 |
-| cost_estimate | REAL | NULL，按 provider 价格估算 |
+| cost_estimate | REAL | NULL，按模型价格档位自动估算（CNY，M11）；未定价模型保持 NULL |
 | created_at | TEXT | |
 
 ### 2.8 `templates`
@@ -2150,13 +2150,114 @@ M10 落地“基于嵌入 TrueType 字体的 PDF 出版导出”，补齐 Markdo
   “导出 PDF”按钮（`ExportableFormat` 加入 `'pdf'`）：存在未处理 `blocker` 时五个按钮全部禁用
   并显示 `存在未处理的高严重度一致性影响项，暂不能导出。`，导出中全部禁用，成功显示
   `已导出：<path>` 与 `PDF` 标记，失败显示 `导出失败` + 文案并保持页面可用。
-- **M10 明确未实现 / M11+ 推迟**：字体子集化与内置/可配置字体（UI 字体选择、页边距/字号/
-  纸张/竖排/PDF/A）、封面/插图/目录页/书签/页眉页脚/页码绘制、PDF 加密；导入时 AI 抽取/Bible
-  生成/DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；预恢复
-  自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；系列/多窗口；Bible/规划/锚点影响；LLM
-  语义影响与递归依赖闭包；货币成本估算/预算/强制限额；批量收件箱动作与导出取消；自动 L2
-  触发；新实体抽取/实体合并/实体进展线；评测 harness；规划/锚点编辑；多服务商管理；故事医生
-  批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+- **M10 明确未实现 / M11+ 推迟（货币成本估算/预算与多服务商管理已在 M11 落地，见 §4.18）**：
+  字体子集化与内置/可配置字体（UI 字体选择、页边距/字号/纸张/竖排/PDF/A）、封面/插图/目录页/
+  书签/页眉页脚/页码绘制、PDF 加密；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/置顶、
+  独立后台定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/
+  其它压缩算法；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；批量收件箱动作
+  与导出取消；自动 L2 触发；新实体抽取/实体合并/实体进展线；评测 harness；规划/锚点编辑；故事
+  医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+
+### 4.18 M11 成本透明、预算控制与多服务商管理实现说明
+
+M11 不新增表、不改变 `project.db`（保持 v8）或 `library.db`（保持 v3）结构：模型价格与全局预算
+复用 `library.db.app_settings`，项目预算覆盖复用 `project.db.project.ai_settings_json.budget`，
+AI 调用估算花费写入既有 `usage_ledger.cost_estimate`。IPC 从 70 增至 80 个通道。
+
+- **模型价格档位（`pricing.models`）**：`app_settings` 键 `pricing.models` 存 JSON 数组，每项
+  `{ model, inputPerMillion, outputPerMillion, cachedInputPerMillion }`（币种固定 CNY，单位为
+  元 / 百万 tokens）。`PricingService`（`packages/server/src/ai/pricing.ts`）提供
+  `list/save/delete/find/calculateCost`，时钟可注入（写入 `updated_at`）；`list` 按模型名
+  code-unit 升序返回，存储 JSON 损坏/非数组/非法条目静默忽略或回退为空数组。`save` 与
+  `delete` 校验：模型名 trim 后 1–100 字，非法抛
+  `INVALID_INPUT('请输入模型名称（1–100 字）')`；价格必须为 0 到 1,000,000 的有限非负数，非法抛
+  `INVALID_INPUT('模型价格无效，请输入 0 到 1000000 之间的非负数')`；模型名按 trim 后精确匹配
+  更新/删除，`delete` 幂等。`cachedInputPerMillion` 为 `null`/省略时缓存输入按输入价格计费。
+- **成本公式（`calculateModelCost`）**：`cached = min(max(0, cachedTokens), max(0, inputTokens))`；
+  `billableInput = max(0, inputTokens) - cached`；
+  `cost = (billableInput × inputPerMillion + cached × (cachedInputPerMillion ?? inputPerMillion) +
+  max(0, outputTokens) × outputPerMillion) / 1_000_000`，负数/非有限 token 视为 0，结果四舍五入到
+  6 位小数；没有价格档位的模型返回 `null`。
+- **用量账本自动估算（`UsageRepository`）**：构造函数接受可注入时钟（默认 `nowIso`）；
+  `record` 在 `entry.costEstimate === undefined` 时按 `entry.model` 查价格档位并写入
+  `cost_estimate`（未定价写 `NULL`），显式传入的数字或 `null` 原样保留（测试/历史/导入行不受
+  价格变更影响）。`summary(projectId)` 保持 token 字段并在总计与每条 `byFeature` 增加
+  `costEstimate`（`COALESCE(SUM(cost_estimate),0)`，按 `USAGE_FEATURES` 顺序，四舍五入 6 位；
+  未定价行计入 token 但贡献 0 花费）。核心契约 `UsageSummary`/`UsageFeatureSummary` 与
+  `UsageSummarySchema`/`UsageFeatureSummarySchema` 增加非负 `costEstimate`。
+- **全局预算与项目覆盖**：`BudgetService`（`packages/server/src/ai/budget.ts`，时钟可注入）读写
+  `app_settings` 键 `budget.monthlyLimit`（`null` 或 0–1,000,000,000 的有限数）与
+  `budget.enforcement`（`warn` 默认 / `block`）；存储值缺失/损坏/越界回退 `null`/`warn`。
+  `setGlobal` 校验失败抛 `INVALID_INPUT('预算金额必须是 0 到 1000000000 之间的数字')` 或
+  `INVALID_INPUT('超预算处理方式无效')`，两项在同一事务写入。项目覆盖存储在
+  `project.ai_settings_json` 的 `budget.monthlyLimit`：`setProjectOverride` 合并保留其他键与
+  `budget` 内其他键，`null` 删除 `monthlyLimit` 并在 `budget` 为空时删除 `budget` 对象，损坏 JSON
+  按 `{}` 处理，同时更新 `project.updated_at`（不要求项目行存在）。
+- **月度概览（`getOverview(projectDb, projectId)`）**：月份取注入时钟 `now().slice(0, 7)`（UTC
+  `YYYY-MM`），按 `substr(created_at,1,7)` 过滤账本。`projectSpent` 为该项目本月 `cost_estimate`
+  之和（`NULL` 视 0），`globalSpent` 为全库本月之和；`unpricedCalls` 为该项目本月
+  `cost_estimate IS NULL AND (input_tokens > 0 OR output_tokens > 0)` 的行数；`byFeature` 仅列有
+  用量行的功能（`USAGE_FEATURES` 顺序，含 `inputTokens/outputTokens/cachedTokens/costEstimate`）。
+  返回 `BudgetOverviewView { currency: 'CNY', month, projectSpent, globalSpent,
+  projectLimitOverride, globalMonthlyLimit, effectiveLimit, enforcement, overBudget,
+  unpricedCalls, byFeature }`；`effectiveLimit = projectLimitOverride ?? globalMonthlyLimit`；
+  `overBudget = effectiveLimit !== null && projectSpent >= effectiveLimit`（限额 0 立即超预算；
+  未定价调用不增加花费也不触发超预算）。
+- **调用前预算守卫（`assertCanCall` / `guardAiProvider`）**：`guardAiProvider(provider, budget,
+  projectDb, projectId)` 包装 `AiProvider.generateObject`，在委托前调用 `assertCanCall`，后者仅在
+  `enforcement === 'block'` 且 `overBudget` 时抛 `AppError('BUDGET_EXCEEDED', '本月 AI 预算已用尽
+  （已用 ¥{spent} / 预算 ¥{limit}），本次调用已阻止')`（金额两位小数）；`warn` 模式永不阻断；
+  `testConnection` 透传不检查预算。`createIpcHandlers` 的 `IpcHandlerDeps` 新增必填
+  `pricing: PricingService` 与 `budget: BudgetService`，每个项目 runtime 构造统一 `resolveAi`：
+  `deps.aiSettings.resolve()` 后用 `guardAiProvider(resolved.provider, deps.budget, active.db,
+  active.summary.id)` 包装，全部 7 个 AI 任务服务（蓝图、生成、抽取、章级审阅、影响修复、L2/L3
+  长线审阅、故事医生）共用；被阻断时任务进入 `error`，不调用 provider、不写用量行。
+- **多服务商生命周期（`AiSettingsService`）**：新增 `deleteProvider(providerId)`
+  （不存在抛 `NOT_FOUND('AI 服务商不存在')`；先删 SecretStore 密钥再事务删除行，密钥删除失败则
+  行与默认保持不变；删除当前默认时默认顺延到 `created_at ASC, rowid ASC` 的第一家剩余服务商，
+  无剩余则删除 `ai.defaultProviderId` 设置）、`setDefaultProvider(providerId)`（不存在
+  NOT_FOUND；已停用抛 `INVALID_INPUT('已停用的服务商不能设为默认')`）、
+  `setProviderEnabled(providerId, enabled)`（不存在 NOT_FOUND；停用当前默认抛
+  `INVALID_INPUT('默认服务商不能停用，请先将其他服务商设为默认')`；更新 `enabled` 与
+  `updated_at`）。`resolve` 遇到 `enabled !== 1` 的服务商在读取密钥前抛
+  `AI_NOT_CONFIGURED('AI 服务商已停用，请启用或选择其它默认服务商')`。既有 `save` 行为不变：
+  仍需重新输入 API Key、写入 SecretStore、upsert 行并把 `enabled` 置 1（保存可重新启用停用服务
+  商）。视图仍只返回掩码，明文密钥不离开主进程。
+- **IPC（70 → 80）**：新增 `ai:deleteProvider`、`ai:setDefaultProvider`（`{ providerId }` →
+  `AiSettingsView`）、`ai:setProviderEnabled`（`{ providerId, enabled }` → `AiSettingsView`）、
+  `cost:getPricing`（`void` → `ModelPriceView[]`）、`cost:savePrice`（`SaveModelPriceInput` →
+  `ModelPriceView[]`）、`cost:deletePrice`（`{ model }` → `ModelPriceView[]`）、
+  `budget:getGlobal`（`void` → `GlobalBudgetView`）、`budget:setGlobal`（`GlobalBudgetInput` →
+  `GlobalBudgetView`）、`budget:getOverview`（`void` → `BudgetOverviewView`，需活动项目，否则
+  `NO_ACTIVE_PROJECT`）、`budget:saveProject`（`{ monthlyLimit }` → 保存覆盖后刷新的
+  `BudgetOverviewView`，需活动项目）。新增严格 Zod 输入/输出 schema（`ModelPriceViewSchema`、
+  `SaveModelPriceInputSchema`（模型名 trim，价格 0–1e6）、`DeleteModelPriceInputSchema`、
+  `AiProviderIdInputSchema`、`AiSetProviderEnabledInputSchema`、`GlobalBudgetViewSchema`、
+  `GlobalBudgetInputSchema`（限额 null 或 0–1e9，enforcement 枚举）、
+  `SaveProjectBudgetInputSchema`、`BudgetFeatureCostSchema`、`BudgetOverviewViewSchema`
+  （`currency: 'CNY'`、`month` 匹配 `^\d{4}-(0[1-9]|1[0-2])$`））；格式非法在 IPC 层返回通用
+  `INVALID_INPUT('输入参数无效')`。`apps/desktop/src/main/index.ts` 构造并传入 `PricingService`
+  与 `BudgetService`。核心 `BUDGET_ENFORCEMENTS = ['warn','block']`、`APP_ERROR_CODES` 新增
+  `BUDGET_EXCEEDED`。
+- **界面**：`SettingsPage` 并行加载设置/价格/全局预算；新增“服务商列表”（名称、协议、
+  Base URL、默认模型、`Key：<mask>`/`未保存 Key`、`默认`/`已停用` 徽标；编辑、设为默认、
+  停用/启用、内联确认删除、新增服务商；默认/停用按钮按规则禁用；操作中禁用全部服务商按钮）、
+  “价格档位”（列表、编辑回填、内联确认删除、新增/更新表单与本地校验，成功 `价格已保存`/
+  `价格已删除`）与“全局预算”（月度限额、超预算处理 `提醒/阻断`、保存 `全局预算已保存`）
+  区块，保留原服务商表单与测试连接/清除密钥流程。新增 `BudgetPage`（工作室左栏“成本”进入，
+  App 视图 `budget`）：本月概览（项目/全局花费、有效预算、提醒/阻断模式、`预算内`/`已超出预算`/
+  `已超出预算，新的 AI 调用将被阻止` 状态、未定价调用提示）、按功能花费列表与项目预算覆盖表单
+  （留空跟随全局，成功 `项目预算已保存`）。`ChapterReviewPanel` 成本页显示 `估算花费 ¥x.xx` 与
+  各功能行 CNY 金额；`formatCurrency` 统一 `¥` + 两位小数（无千分位，负数 `-¥x.xx`，非有限值
+  `¥0.00`）；`lib/usageLabels.ts` 共享功能中文标签与 token 千分位格式。无新依赖、无 Tailwind。
+- **M11 明确未实现 / M12+ 推迟**：按功能模型覆盖与自动模型路由（`project.ai_settings_json` 中
+  `budget` 之外仍为预留结构）；调用前成本预估/Token 预算上限；多币种与汇率；超预算通知/图表/
+  导出报表；价格档位预设或从服务商拉取价格；按服务商独立开关的预算；L1 审阅上下文 token 预算；
+  字体子集化与版式设置；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/置顶、独立后台
+  定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩
+  算法；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；批量收件箱动作与
+  导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；
+  故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
 
 ---
 

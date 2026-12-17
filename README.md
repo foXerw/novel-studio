@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M10 PDF 导出与字体嵌入**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M11 成本透明、预算控制与多服务商管理**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -23,11 +23,15 @@ Canon 导出快照流程的 DOCX（最小 OOXML）与 ePub 3 出版导出（仅�
 以及项目压缩包 `.zip` 的导出与安全导入（`VACUUM INTO` 一致快照、新项目 id 克隆、排除锁/
 备份/导出快照、严格 ZIP 校验与失败清理）之上，M10 再加入基于嵌入 TrueType 字体的 PDF 出版
 导出（Type0/Identity-H CID 字体、CIDToGIDMap、ToUnicode、完整字体程序 Flate FontFile2、
-A4 排版与分页，沿用 canon-only 快照、阻断门禁与导出账本，支持系统字体发现与环境变量覆盖）。
+A4 排版与分页，沿用 canon-only 快照、阻断门禁与导出账本，支持系统字体发现与环境变量覆盖）之上，M11 再加入成本透明、预算控制与多服务商管理：模型价格
+档位（CNY / 百万 tokens）自动估算 `usage_ledger.cost_estimate`，项目/全局月度预算（UTC 自然月）
+在每次 AI 调用前由统一守卫检查并按“提醒/阻断”处理（阻断返回 `BUDGET_EXCEEDED`），设置页支持
+多服务商列表/新增/编辑/设为默认/停用启用/删除、价格档位 CRUD 与全局预算，工作室新增“成本”页
+展示月度概览、按功能花费与项目预算覆盖，章节审阅成本页显示 CNY 估算。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
-递归依赖闭包、货币成本估算/预算、批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体
-合并/实体进展线、评测 harness、规划/锚点编辑、多服务商管理、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、userData 路径迁移/清理留待 M11+。
+递归依赖闭包、按功能模型覆盖与自动路由、调用前成本预估/Token 上限、多币种、批量收件箱动作
+与导出取消、自动 L2 触发、新实体抽取/实体合并/实体进展线、评测 harness、规划/锚点编辑、
+系列/多窗口、备份锁定/独立于打开的后台定时备份、userData 路径迁移/清理留待 M12+。
 
 ## 环境要求
 
@@ -98,6 +102,11 @@ Electron 内的加载由下方手动冒烟验证。
 - API Key 只在主进程写入 OS 加密存储（Electron `safeStorage`），渲染进程永远拿不到明文；
   设置页只显示掩码，保存后输入框保持为空，修改已有服务商时需要重新输入 Key。
 - 测试连接失败会返回中文归因（认证失败 / 超时 / 网络等）。
+- 多个服务商：设置页“服务商列表”支持新增、编辑、设为默认、停用/启用与删除（默认服务商不可
+  停用；删除默认后默认顺延到最早创建的剩余服务商；停用服务商不参与 AI 调用，重新保存并输入
+  新 Key 可重新启用）。
+- 成本与预算：“价格档位”按元 / 百万 tokens 配置输入、输出与可选缓存输入价格（未定价模型仍记录
+  token 但不计入花费估算）；“全局预算”设置月度限额（留空不限）与超预算处理（提醒 / 阻断）。
 
 **FakeAiProvider 仅用于自动化测试**：测试通过注入 `resolveAi` 返回假 provider，不会读取
 真实配置；生产/手动流程必须配置真实服务商，或使用本地 OpenAI 兼容 mock。
@@ -286,7 +295,24 @@ npm run typecheck && npm test && npm run lint && npm run build
     drafting 章节不出现。若本机没有可用的中文 TrueType 字体且未设置 `NOVEL_STUDIO_PDF_FONT`，
     导出失败提示 `导出失败，请稍后重试`，导出账本写入错误行且不留下导出目录（字体发现细节见
     “M10 范围与限制”）。
-29. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+29. M11 多服务商、价格与全局预算：在设置页“服务商列表”确认当前服务商标记 `默认`、显示
+    `Key：<掩码>`；点“新增服务商”填写第二个服务商并保存，确认列表出现两条且原默认不变；点
+    “设为默认”确认 `默认` 徽标迁移、原默认的“停用”按钮变为可用/新默认的“停用”按钮禁用；
+    对非默认服务商点“停用”确认出现 `已停用` 徽标、再点“启用”徽标消失；对默认服务商点“停用”
+    应被禁用（或直接调用返回 `默认服务商不能停用，请先将其他服务商设为默认`）；点“删除”→
+    “确认删除”删除非默认服务商，确认其 Key 不再出现在设置中；再删除默认服务商确认默认顺延到
+    剩余服务商或清空。在“价格档位”新增 `deepseek-chat`（输入 2 / 输出 8 / 缓存输入 1）确认
+    列表显示 `输入 ¥2 / 百万 · 输出 ¥8 / 百万 · 缓存输入 ¥1 / 百万`；编辑、删除并验证空模型名
+    / 负数价格的本地校验提示。在“全局预算”填写月度预算（如 5）并选择“阻断”，保存后返回
+    工作室并刷新页面确认设置持久化。
+30. M11 成本页与调用阻断：在工作室左侧点“成本”进入成本与预算页，确认本月（UTC）花费/有效
+    预算/全局花费/超预算处理模式与状态徽标正确显示；运行一次 AI 生成/审阅后回到成本页确认
+    按功能花费出现对应行与 CNY 金额（章节审阅“成本”页同时显示 `估算花费 ¥x.xx` 与每行金额）。
+    当已花费达到全局预算且模式为“阻断”时再次触发 AI 任务，确认任务失败为
+    `本月 AI 预算已用尽（已用 ¥x.xx / 预算 ¥x.xx），本次调用已阻止` 且没有新的用量/花费行；
+    切回“提醒”模式后相同任务可继续完成；在成本页填写项目月度预算（大于当前花费）并保存，
+    确认有效预算更新为项目值、阻断解除；清空项目月度预算并保存，确认重新跟随全局预算。
+31. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -1017,13 +1043,14 @@ npm run typecheck && npm test && npm run lint && npm run build
   竖排、PDF/A 或加密；布局在内存中同步完成，超长书稿占用内存与事件循环；`modifiedAt` 仅用于
   文档信息日期与确定性（不写入正文）；未知格式拒绝不写导出账本行；导出前可选 L3 审计仍未
   实现。
-- **M11+ 推迟**：字体子集化与内置/可配置字体设置（UI 字体选择、自定义页边距/字号/纸张/竖排/
-  PDF/A）、封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时的 AI 抽取（实体/事实/摘要候选与
-  人工确认）、Bible 生成、DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份开关与
-  每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
-  Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；货币成本估算/预算/强制限额；批量
-  收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/
-  锚点编辑；多服务商管理；故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+- **M11+ 推迟（货币成本估算/预算与多服务商管理已在 M11 落地，见下文“M11 范围与限制”）**：
+  字体子集化与内置/可配置字体设置（UI 字体选择、自定义页边距/字号/纸张/竖排/PDF/A）、封面/
+  插图/目录页/书签/页眉页脚、PDF 加密；导入时的 AI 抽取（实体/事实/摘要候选与人工确认）、
+  Bible 生成、DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；
+  预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；系列/多窗口；Bible/规划/锚点影响；
+  LLM 语义影响与递归依赖传递闭包；批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体
+  合并与实体进展线；评测 harness；规划/锚点编辑；故事医生批量/取消 UI 与回滚 diff 查看器；
+  userData 路径迁移/清理。
 - **手动冒烟（M10，可选）**：见上方“手动冒烟（Electron）”步骤 28；本环境未执行 Electron
   手动冒烟（不启动 Electron 且无真实 provider/key），M10 PDF 导出不依赖 AI；行为由
   `m10Flow.test.ts`、服务/IPC/UI 自动化测试与构建覆盖。
@@ -1036,8 +1063,98 @@ npm run typecheck && npm test && npm run lint && npm run build
   `INTERNAL('导出失败，请稍后重试')`；以及经真实 IPC handlers 的打开 → PDF 成功 → 阻断门禁
   信封 → 非法格式输入 → 无字体 handler 失败账本。全程无网络。
 
+## M11 范围与限制
+
+- **已实现（M11）**：模型价格档位（CNY / 百万 tokens）与自动成本估算；项目/全局月度预算
+  （UTC 自然月）与提醒/阻断模式、调用前统一守卫（`BUDGET_EXCEEDED`）；多服务商删除、设为默认、
+  停用/启用生命周期；设置页服务商列表 + 价格档位 + 全局预算管理；工作室新增“成本”页（月度概览、
+  按功能花费、项目预算覆盖）；章节审阅成本页 CNY 显示；`UsageSummary` 增加 `costEstimate`。
+  无 schema 迁移、无新依赖（`project.db` 保持 v8、`library.db` 保持 v3）；IPC 70 → 80。
+- **定价与成本估算**：`PricingService` 将价格档位存于 `library.db.app_settings` 键
+  `pricing.models`（JSON 数组 `{ model, inputPerMillion, outputPerMillion, cachedInputPerMillion }`），
+  按模型名 code-unit 排序；模型名 trim 后 1–100 字，非法抛
+  `INVALID_INPUT('请输入模型名称（1–100 字）')`；价格须为 0–1,000,000 的有限数，非法抛
+  `INVALID_INPUT('模型价格无效，请输入 0 到 1000000 之间的非负数')`；`delete` 幂等；损坏存储
+  回退空列表并忽略非法条目。`calculateModelCost`：有效缓存 token = `min(max(0,cached),
+  max(0,input))`，可计费输入 = `input - cached`，缓存单价缺省回退输入单价，负/非有限 token 视为
+  0，`cost = (可计费输入×输入价 + 缓存×缓存价 + max(0,output)×输出价) / 1,000_000` 四舍五入 6 位
+  小数；无价格档位返回 `null`。`UsageRepository` 支持注入时钟：`record` 仅在 `costEstimate`
+  未显式提供（`undefined`）时按 `model` 自动计算并写 `cost_estimate`，显式数字或 `null` 原样
+  保留；`summary(projectId)` 在总计与每个 `byFeature` 行增加 `costEstimate`（`NULL` 行计入
+  token、贡献 0 花费）。
+- **预算与守卫**：全局预算存于 `library.db.app_settings` 键 `budget.monthlyLimit`（`null` 或
+  0–1,000,000,000）与 `budget.enforcement`（`warn` 默认 / `block`）；`setGlobal` 非法金额抛
+  `INVALID_INPUT('预算金额必须是 0 到 1000000000 之间的数字')`，非法模式抛
+  `INVALID_INPUT('超预算处理方式无效')`；存储损坏回退 `null` / `warn`。项目覆盖位于
+  `project.ai_settings_json.budget.monthlyLimit`（合并保留其它设置；`null` 清除覆盖并删除空
+  `budget` 对象），`getProjectOverride` 对损坏 JSON 或非法值视为未设置。`getOverview` 按月
+  （UTC `YYYY-MM`）聚合：`projectSpent`（本项目本月定价行花费之和）、`globalSpent`（全库本月）、
+  `projectLimitOverride`、`globalMonthlyLimit`、`effectiveLimit = 覆盖 ?? 全局`、
+  `enforcement`、`overBudget = effectiveLimit !== null && projectSpent >= effectiveLimit`（限额 0
+  立即超预算）、`unpricedCalls`（本月本项目有 token 但 `cost_estimate IS NULL` 的行数）、
+  `byFeature`（仅含本月有用量的功能，按 `USAGE_FEATURES` 顺序，token + costEstimate）。每个项目
+  runtime 的 AI 调用解析统一经 `guardAiProvider` 包装，全部 7 个 AI 任务服务（蓝图、生成、抽取、
+  章级审阅、影响修复、L2/L3 长线审阅、故事医生）在调用 provider 前执行 `assertCanCall`：
+  `warn` 模式永不阻断；`block` 模式且超预算时抛
+  `AppError('BUDGET_EXCEEDED', '本月 AI 预算已用尽（已用 ¥x.xx / 预算 ¥y.yy），本次调用已阻止')`
+  （金额两位小数），任务进入 `error` 且不调用 provider、不写用量行；测试连接不检查预算；
+  未定价调用不增加花费也不触发超预算。
+- **多服务商生命周期**：`AiSettingsService.deleteProvider`（不存在抛
+  `NOT_FOUND('AI 服务商不存在')`；先删 SecretStore 密钥再删行，密钥删除失败则行与默认不变；
+  删除默认时默认顺延到 `created_at ASC, rowid ASC` 的第一家剩余服务商，无剩余则清除默认设置）、
+  `setDefaultProvider`（停用服务商抛 `INVALID_INPUT('已停用的服务商不能设为默认')`）、
+  `setProviderEnabled`（停用当前默认抛
+  `INVALID_INPUT('默认服务商不能停用，请先将其他服务商设为默认')`；停用非默认/启用更新
+  `updated_at`）；`resolve` 选到停用服务商时在读取密钥前抛
+  `AI_NOT_CONFIGURED('AI 服务商已停用，请启用或选择其它默认服务商')`。既有 `save` 仍需重新输入
+  API Key 并将服务商重新启用；视图只返回 `hasKey`/`keyMask`，明文 Key 不离开主进程。
+- **IPC 与界面**：新增 10 个通道（共 80）：
+  `ai:deleteProvider`、`ai:setDefaultProvider`、`ai:setProviderEnabled`、
+  `cost:getPricing`、`cost:savePrice`、`cost:deletePrice`、
+  `budget:getGlobal`、`budget:setGlobal`、`budget:getOverview`、`budget:saveProject`，均使用严格
+  Zod 输入/输出 schema 校验（非法输入返回通用 `INVALID_INPUT('输入参数无效')`）；
+  `budget:getOverview`/`budget:saveProject` 需要活动项目（否则 `NO_ACTIVE_PROJECT`），
+  `budget:saveProject` 保存覆盖后返回刷新后的概览。`IpcHandlerDeps` 新增必填
+  `pricing: PricingService` 与 `budget: BudgetService`，Electron 主进程与集成测试夹具已更新。
+  `SettingsPage` 并行加载设置/价格/全局预算，新增“服务商列表”（`默认`/`已停用` 徽标、
+  `Key：<mask>`/`未保存 Key`、编辑/设为默认/停用启用/内联确认删除/新增服务商）、“价格档位”
+  （列表、编辑、内联确认删除、表单与本地校验、`价格已保存`/`价格已删除`）与“全局预算”
+  （`全局月度预算（元）`、`超预算处理` 提醒/阻断、`保存预算`）区块；新增 `BudgetPage`（工作室
+  左栏“成本”，App 视图 `budget`）：本月概览（`项目本月花费 ¥x.xx`、`有效预算 ...`、
+  `全局本月花费`、`超预算处理：提醒模式/阻断模式`、状态 `预算内` / `已超出预算` /
+  `已超出预算，新的 AI 调用将被阻止`、未定价提示 `有 N 次调用未设置模型价格，未计入花费估算。`）、
+  `按功能花费` 列表（输入/输出/缓存 token 与 `¥x.xx`）与 `项目预算` 覆盖表单（留空跟随全局，
+  `项目预算已保存`，非法金额提示 `预算金额必须是 0 到 1000000000 之间的数字`）；`formatCurrency`
+  统一 `¥` + 两位小数（无千分位，负数 `-¥x.xx`，非有限值 `¥0.00`）；`ChapterReviewPanel` 成本页
+  显示 `估算花费 ¥x.xx` 与每功能行 CNY 金额。无新依赖、无 Tailwind。
+- **测试**：`pricing` 10 项（公式/缓存/钳制/舍入/CRUD/校验/损坏回退）、`usage` 5 项（自动估算、
+  显式值保留、summary 成本、注入时钟）、`budget` 19 项（全局/覆盖/概览/边界/守卫/未定价/舍入）、
+  `budgetGuard` 6 项、`settings` 24 项（新增 9 项生命周期）、`schemas` 与 `ipc` 契约测试（80 通道）、
+  `handlers` 94 项（新增 9 项 IPC/守卫用例）、`api.test` 83 项、`SettingsPage` 24 项（新增 13 项）、
+  `BudgetPage` 14 项、`formatCurrency` 2 项、`StudioPage`/`App` 路由与 `ChapterReviewPanel` 成本
+  显示用例，以及新增 `packages/server/src/integration/m11Flow.test.ts` 3 个端到端场景。
+- **限制与边界**：币种固定 CNY，价格由用户手工维护（无内置预设、不自动拉取服务商价格、无多币种/
+  汇率）；预算按月（UTC 自然月）统计，无日/周预算、无 Token 上限、无调用前金额预估、无超预算
+  通知/图表/导出报表；预算只拦截 AI 调用，不影响手动编辑/导入/导出/备份；达到限额用 `>=`
+  判定（限额 0 立即超预算），`block` 模式下若项目已超预算则所有 AI 调用（含重试/小调用）均被
+  阻止，直到提高限额、改为 `warn` 或进入下一自然月；未定价模型（或价格档位被删除后的历史新增
+  调用）不增加花费也不计入阻断判定；显式写入的 `cost_estimate` 不会被后续价格变更重算，历史行
+  不追溯重算；每个 AI 服务仍使用服务商默认模型（无按功能模型覆盖/自动路由）；`testConnection`
+  不受预算限制；费用仅为估算，可能与服务商账单存在差异；无多窗口/系列等跨项目预算。
+- **M12+ 推迟**：按功能模型覆盖与自动模型路由、L1 审阅上下文 token 预算、调用前成本预估与
+  Token 上限、多币种/汇率、价格档位预设/自动拉取、服务商级独立预算/多级预算与告警、成本报表/
+  图表导出；字体子集化与字体/版式设置（UI 字体选择、自定义页边距/字号/纸张/竖排/PDF/A）、
+  封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/
+  置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/
+  分卷/其它压缩算法；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；批量收件箱
+  动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；
+  故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+- **手动冒烟（M11，可选）**：见上方“手动冒烟（Electron）”步骤 29–30；本环境未执行 Electron
+  手动冒烟（不启动 Electron 且无真实 provider/key），M11 的定价/预算/守卫/多服务商生命周期
+  不依赖真实网络，行为由 `m11Flow.test.ts`、服务/IPC/UI 自动化测试与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M10 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M11 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
