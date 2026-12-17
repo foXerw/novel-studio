@@ -123,11 +123,15 @@ describe('BlueprintPage', () => {
     expect(screen.getByRole('heading', { name: '待你拍板' })).toBeInTheDocument()
     expect(screen.getByText('批准后锚点锁定；再改会走规划变更')).toBeInTheDocument()
 
-    const m2Buttons = screen.getAllByRole('button', { name: /M2/ })
-    expect(m2Buttons.length).toBeGreaterThanOrEqual(4)
-    for (const button of m2Buttons) {
+    const regenerateButtons = screen.getAllByRole('button', { name: /重新生成.*（M2）/ })
+    expect(regenerateButtons).toHaveLength(6)
+    for (const button of regenerateButtons) {
       expect(button).toBeDisabled()
     }
+    expect(screen.queryByRole('button', { name: /编辑.*（M2）/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '编辑实体：林昼' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '编辑设定：影语规则' })).toBeEnabled()
+    expect(screen.getAllByRole('button', { name: /^编辑规划：/ })).toHaveLength(3)
   })
 
   it('approves an anchor through approveAnchor and updates the must-anchor count', async () => {
@@ -316,6 +320,8 @@ describe('BlueprintPage', () => {
 
   it('shows the approved state and disables editing and approval actions', async () => {
     const approved = makeBlueprintView({
+      entities: [makeEntity({ id: 'e1', name: '林昼', summary: '失忆的影语者' })],
+      bibleEntries: [makeBibleEntry({ id: 'b1', title: '影语规则', content: '影语只能交换记忆。' })],
       anchors: [
         makeAnchor({
           id: 'a1',
@@ -334,9 +340,173 @@ describe('BlueprintPage', () => {
     expect(screen.getByRole('button', { name: '批准蓝图' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: '批准锚点：雨夜相遇' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '编辑锚点：雨夜相遇' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '编辑实体：林昼' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '编辑设定：影语规则' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '编辑规划：第一卷 · 雨夜' })).toBeDisabled()
 
     for (const button of screen.getAllByRole('button', { name: /M2/ })) {
       expect(button).toBeDisabled()
     }
+  })
+
+  it('edits an entity inline through updateEntity', async () => {
+    let view = baseView()
+    const updateEntity = vi.fn(
+      async ({ id, patch }: { id: string; patch: { name?: string; summary?: string } }) => {
+        view = reviseBlueprintView(view, {
+          entities: view.entities.map((entity) =>
+            entity.id === id ? { ...entity, ...patch } : entity
+          )
+        })
+        return view
+      }
+    )
+
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, updateEntity } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑实体：林昼' }))
+    expect(screen.getByRole('heading', { name: '编辑实体' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '  林昼改  ' } })
+    fireEvent.change(screen.getByLabelText('摘要'), { target: { value: '  新的摘要  ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(updateEntity).toHaveBeenCalledWith({
+        id: 'e1',
+        patch: { name: '林昼改', summary: '新的摘要' }
+      })
+    )
+    expect(await screen.findByText('林昼改')).toBeInTheDocument()
+    expect(screen.getByText('新的摘要')).toBeInTheDocument()
+    expect(screen.queryByLabelText('名称')).not.toBeInTheDocument()
+  })
+
+  it('edits a Bible entry inline through updateBibleEntry', async () => {
+    let view = baseView()
+    const updateBibleEntry = vi.fn(
+      async ({ id, patch }: { id: string; patch: { title?: string; content?: string } }) => {
+        view = reviseBlueprintView(view, {
+          bibleEntries: view.bibleEntries.map((entry) =>
+            entry.id === id ? { ...entry, ...patch } : entry
+          )
+        })
+        return view
+      }
+    )
+
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, updateBibleEntry } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑设定：影语规则' }))
+    expect(screen.getByRole('heading', { name: '编辑设定' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '  新影语规则  ' } })
+    fireEvent.change(screen.getByLabelText('内容'), { target: { value: '  影语不能凭空创造。  ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(updateBibleEntry).toHaveBeenCalledWith({
+        id: 'b1',
+        patch: { title: '新影语规则', content: '影语不能凭空创造。' }
+      })
+    )
+    expect(await screen.findByText('新影语规则')).toBeInTheDocument()
+    expect(screen.getByText('影语不能凭空创造。')).toBeInTheDocument()
+    expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
+  })
+
+  it('edits a nested plan item inline through updatePlanItem', async () => {
+    let view = baseView()
+    const updatePlanItem = vi.fn(
+      async ({ id, patch }: { id: string; patch: { title?: string; summary?: string } }) => {
+        view = reviseBlueprintView(view, {
+          planItems: view.planItems.map((item) =>
+            item.id === id ? { ...item, ...patch } : item
+          )
+        })
+        return view
+      }
+    )
+
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, updatePlanItem } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑规划：第一章 · 相遇' }))
+    expect(screen.getByRole('heading', { name: '编辑规划' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '  第一章 · 重逢  ' } })
+    fireEvent.change(screen.getByLabelText('摘要'), { target: { value: '  新的章节摘要  ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(updatePlanItem).toHaveBeenCalledWith({
+        id: 'c1',
+        patch: { title: '第一章 · 重逢', summary: '新的章节摘要' }
+      })
+    )
+    expect(await screen.findByText('第一章 · 重逢')).toBeInTheDocument()
+    expect(screen.getByText('新的章节摘要')).toBeInTheDocument()
+    expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
+  })
+
+  it('validates entity, Bible, and plan edit forms without calling the API', async () => {
+    const updateEntity = vi.fn()
+    const updateBibleEntry = vi.fn()
+    const updatePlanItem = vi.fn()
+    renderPage({
+      api: mockApi({
+        blueprint: { get: async () => baseView(), updateEntity, updateBibleEntry, updatePlanItem }
+      })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑实体：林昼' }))
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('实体名称不能为空')).toBeInTheDocument()
+    expect(updateEntity).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByLabelText('名称')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑设定：影语规则' }))
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('设定标题不能为空')).toBeInTheDocument()
+    expect(updateBibleEntry).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑规划：第一卷 · 雨夜' }))
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('规划标题不能为空')).toBeInTheDocument()
+    expect(updatePlanItem).not.toHaveBeenCalled()
+  })
+
+  it('shows an alert and keeps the edit form open when a save fails', async () => {
+    const updateEntity = vi.fn(async () => {
+      throw new Error('实体保存失败原因')
+    })
+    renderPage({
+      api: mockApi({ blueprint: { get: async () => baseView(), updateEntity } })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑实体：林昼' }))
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '失败实体' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存实体失败')
+    expect(alert).toHaveTextContent('实体保存失败原因')
+    expect(screen.getByLabelText('名称')).toHaveValue('失败实体')
+  })
+
+  it('cancels editing on Escape without calling the API', async () => {
+    const updateBibleEntry = vi.fn()
+    renderPage({
+      api: mockApi({ blueprint: { get: async () => baseView(), updateBibleEntry } })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑设定：影语规则' }))
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '不会保存' } })
+    fireEvent.keyDown(screen.getByLabelText('标题'), { key: 'Escape' })
+
+    expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '编辑设定：影语规则' })).toBeInTheDocument()
+    expect(updateBibleEntry).not.toHaveBeenCalled()
   })
 })

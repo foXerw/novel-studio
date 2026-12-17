@@ -2,13 +2,13 @@ import type { BlueprintView } from '@novel-studio/core'
 import { useEffect, useState } from 'react'
 import { AnchorRow, type AnchorPatch } from '../components/AnchorRow'
 import { AppShell } from '../components/AppShell'
-import { BibleRow } from '../components/BibleRow'
+import { BibleRow, type BibleEntryPatch } from '../components/BibleRow'
 import { BlueprintSection } from '../components/BlueprintSection'
 import { Button } from '../components/Button'
-import { CharacterRow } from '../components/CharacterRow'
+import { CharacterRow, type EntityPatch } from '../components/CharacterRow'
 import { DirectorPanel } from '../components/DirectorPanel'
 import { EmptyState } from '../components/EmptyState'
-import { PlanTree } from '../components/PlanTree'
+import { PlanTree, type PlanItemPatch } from '../components/PlanTree'
 import { Rail, type RailItem } from '../components/Rail'
 import { Statusbar } from '../components/Statusbar'
 import { Topbar } from '../components/Topbar'
@@ -42,7 +42,7 @@ function textOrFallback(value: string): string {
   return value.length > 0 ? value : '未设定'
 }
 
-/** P04: review the generated blueprint, edit anchors, and approve explicitly. */
+/** P04: review the generated blueprint, edit anchors/entities/Bible/plan, and approve explicitly. */
 export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
   const [state, setState] = useState<BlueprintState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
@@ -104,6 +104,57 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
       return true
     } catch (error) {
       setActionError(`保存锚点失败：${errorMessage(error)}`)
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function saveEntity(entityId: string, patch: EntityPatch): Promise<boolean> {
+    if (view === null || view.approved || busy) return false
+
+    setActionError(null)
+    setPending(`entity-edit:${entityId}`)
+    try {
+      const next = await api.blueprint.updateEntity({ id: entityId, patch })
+      setState({ status: 'ready', view: next })
+      return true
+    } catch (error) {
+      setActionError(`保存实体失败：${errorMessage(error)}`)
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function saveBibleEntry(entryId: string, patch: BibleEntryPatch): Promise<boolean> {
+    if (view === null || view.approved || busy) return false
+
+    setActionError(null)
+    setPending(`bible-edit:${entryId}`)
+    try {
+      const next = await api.blueprint.updateBibleEntry({ id: entryId, patch })
+      setState({ status: 'ready', view: next })
+      return true
+    } catch (error) {
+      setActionError(`保存设定失败：${errorMessage(error)}`)
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function savePlanItem(itemId: string, patch: PlanItemPatch): Promise<boolean> {
+    if (view === null || view.approved || busy) return false
+
+    setActionError(null)
+    setPending(`plan-edit:${itemId}`)
+    try {
+      const next = await api.blueprint.updatePlanItem({ id: itemId, patch })
+      setState({ status: 'ready', view: next })
+      return true
+    } catch (error) {
+      setActionError(`保存规划失败：${errorMessage(error)}`)
       return false
     } finally {
       setPending(null)
@@ -287,7 +338,13 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
               ) : (
                 <div className="blueprint-rows">
                   {state.view.entities.map((entity) => (
-                    <CharacterRow key={entity.id} entity={entity} />
+                    <CharacterRow
+                      key={entity.id}
+                      entity={entity}
+                      disabled={state.view.approved}
+                      busy={busy}
+                      onSave={saveEntity}
+                    />
                   ))}
                 </div>
               )}
@@ -303,7 +360,13 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
               ) : (
                 <div className="blueprint-rows">
                   {state.view.bibleEntries.map((entry) => (
-                    <BibleRow key={entry.id} entry={entry} />
+                    <BibleRow
+                      key={entry.id}
+                      entry={entry}
+                      disabled={state.view.approved}
+                      busy={busy}
+                      onSave={saveBibleEntry}
+                    />
                   ))}
                 </div>
               )}
@@ -339,7 +402,12 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
               subtitle="批准后，AI 会按这份规划继续写。"
               actions={<RegenerateButton block="卷/弧/章规划" />}
             >
-              <PlanTree items={state.view.planItems} />
+              <PlanTree
+                items={state.view.planItems}
+                disabled={state.view.approved}
+                busy={busy}
+                onSave={savePlanItem}
+              />
             </BlueprintSection>
           </div>
         </div>
