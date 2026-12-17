@@ -9,6 +9,8 @@
 import type { AnchorHardness, ConsistencyExceptionScope, ExportFormat } from './enums'
 import type {
   AiConnectionTestResult,
+  AiProviderIdInput,
+  AiSetProviderEnabledInput,
   AiSettingsInput,
   AiSettingsView,
   AppInfo,
@@ -16,6 +18,7 @@ import type {
   BlueprintDirection,
   BlueprintIntake,
   BlueprintView,
+  BudgetOverviewView,
   ChapterAnalysisView,
   ChapterContextPreview,
   ChapterFactsView,
@@ -24,20 +27,26 @@ import type {
   ChapterRevisionView,
   ChapterView,
   ConsistencyOverview,
+  DeleteModelPriceInput,
   ExportArchiveInput,
   ExportResultView,
   FactCorrectionRequest,
+  GlobalBudgetInput,
+  GlobalBudgetView,
   ImpactPreview,
   ImportArchiveInput,
   ImportFolderInput,
   ImportManuscriptInput,
   JobRecord,
   ManuscriptPreviewView,
+  ModelPriceView,
   PickPathInput,
   ProjectArchiveView,
   ProjectCreateInput,
   ProjectSummary,
   ReviewInboxView,
+  SaveModelPriceInput,
+  SaveProjectBudgetInput,
   SetBackupRetentionInput,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView,
@@ -77,6 +86,16 @@ export const IpcChannels = {
   aiSaveSettings: 'ai:saveSettings',
   aiClearKey: 'ai:clearKey',
   aiTestConnection: 'ai:testConnection',
+  aiDeleteProvider: 'ai:deleteProvider',
+  aiSetDefaultProvider: 'ai:setDefaultProvider',
+  aiSetProviderEnabled: 'ai:setProviderEnabled',
+  costGetPricing: 'cost:getPricing',
+  costSavePrice: 'cost:savePrice',
+  costDeletePrice: 'cost:deletePrice',
+  budgetGetGlobal: 'budget:getGlobal',
+  budgetSetGlobal: 'budget:setGlobal',
+  budgetGetOverview: 'budget:getOverview',
+  budgetSaveProject: 'budget:saveProject',
   styleGet: 'style:get',
   styleSave: 'style:save',
   blueprintIntake: 'blueprint:intake',
@@ -150,6 +169,16 @@ export type IpcContract = {
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>
   [IpcChannels.aiTestConnection]: IpcMethod<{ providerId: string }, AiConnectionTestResult>
+  [IpcChannels.aiDeleteProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
+  [IpcChannels.aiSetDefaultProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
+  [IpcChannels.aiSetProviderEnabled]: IpcMethod<AiSetProviderEnabledInput, AiSettingsView>
+  [IpcChannels.costGetPricing]: IpcMethod<void, ModelPriceView[]>
+  [IpcChannels.costSavePrice]: IpcMethod<SaveModelPriceInput, ModelPriceView[]>
+  [IpcChannels.costDeletePrice]: IpcMethod<DeleteModelPriceInput, ModelPriceView[]>
+  [IpcChannels.budgetGetGlobal]: IpcMethod<void, GlobalBudgetView>
+  [IpcChannels.budgetSetGlobal]: IpcMethod<GlobalBudgetInput, GlobalBudgetView>
+  [IpcChannels.budgetGetOverview]: IpcMethod<void, BudgetOverviewView>
+  [IpcChannels.budgetSaveProject]: IpcMethod<SaveProjectBudgetInput, BudgetOverviewView>
   [IpcChannels.styleGet]: IpcMethod<void, StyleProfileView | null>
   [IpcChannels.styleSave]: IpcMethod<StyleProfileInput, StyleProfileView>
   [IpcChannels.blueprintIntake]: IpcMethod<{ seed: string; projectId?: string }, JobRecord>

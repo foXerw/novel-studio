@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type {
+  AiProviderIdInput,
+  AiSetProviderEnabledInput,
   AiSettingsInput,
+  BudgetFeatureCost,
+  BudgetOverviewView,
   BackupListView,
   BackupView,
   BibleEntryRow,
@@ -18,11 +22,14 @@ import type {
   ChapterRevisionView,
   ChapterView,
   ConsistencyOverview,
+  DeleteModelPriceInput,
   ExtractionCandidate,
   ExportRecordView,
   ExportResultView,
   FactCorrectionRequest,
   FactOverridePayload,
+  GlobalBudgetInput,
+  GlobalBudgetView,
   FactOverrideView,
   ImpactEvidenceView,
   ImpactItemView,
@@ -39,6 +46,7 @@ import type {
   L3Review,
   LongReviewIssuePayload,
   ManuscriptChapterPreview,
+  ModelPriceView,
   ManuscriptPreviewView,
   PickPathInput,
   PickPathKind,
@@ -50,6 +58,8 @@ import type {
   ReviewInboxVolumeView,
   ReviewIssueView,
   ReviewRunView,
+  SaveModelPriceInput,
+  SaveProjectBudgetInput,
   SetBackupRetentionInput,
   StaleChapterView,
   StoryDoctorAiCorrection,
@@ -59,15 +69,20 @@ import type {
   StoryDoctorRunSummaryView,
   StyleProfileInput,
   StyleProfileView,
+  UsageFeatureSummary,
   UsageSummary
 } from './types'
 import {
+  AiProviderIdInputSchema,
+  AiSetProviderEnabledInputSchema,
   AiSettingsInputSchema,
   BackupListViewSchema,
   BackupViewSchema,
   BibleEntryRowSchema,
   BlueprintDraftSchema,
   BlueprintIntakeSchema,
+  BudgetFeatureCostSchema,
+  BudgetOverviewViewSchema,
   CandidateViewSchema,
   ChangeSetViewSchema,
   ChapterAnalysisViewSchema,
@@ -79,6 +94,7 @@ import {
   ChapterReviewViewSchema,
   ChapterViewSchema,
   ConsistencyOverviewSchema,
+  DeleteModelPriceInputSchema,
   DraftPlanItemSchema,
   ExportArchiveInputSchema,
   ExportRecordViewSchema,
@@ -87,6 +103,8 @@ import {
   FactCorrectionRequestSchema,
   FactOverridePayloadSchema,
   FactOverrideViewSchema,
+  GlobalBudgetInputSchema,
+  GlobalBudgetViewSchema,
   ImpactEvidenceViewSchema,
   ImpactItemViewSchema,
   ImpactPreviewSchema,
@@ -101,6 +119,7 @@ import {
   LongReviewIssuePayloadSchema,
   ManuscriptChapterPreviewSchema,
   ManuscriptPreviewViewSchema,
+  ModelPriceViewSchema,
   PickPathInputSchema,
   ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
@@ -110,6 +129,8 @@ import {
   ReviewInboxVolumeViewSchema,
   ReviewIssueViewSchema,
   ReviewRunViewSchema,
+  SaveModelPriceInputSchema,
+  SaveProjectBudgetInputSchema,
   SetBackupRetentionInputSchema,
   StaleChapterViewSchema,
   StoryDoctorAiCorrectionSchema,
@@ -119,10 +140,12 @@ import {
   StoryDoctorRunSummaryViewSchema,
   StyleProfileInputSchema,
   StyleProfileViewSchema,
+  UsageFeatureSummarySchema,
   UsageSummarySchema
 } from './schemas'
 import {
   BACKUP_REASONS,
+  BUDGET_ENFORCEMENTS,
   EXPORT_FORMATS,
   EXPORT_RECORD_STATUSES,
   REVIEW_ISSUE_LAYERS,
@@ -595,13 +618,21 @@ const validCandidateView: CandidateView = {
   createdAt: '2026-01-01T00:00:00.000Z'
 }
 
+const validUsageFeatureSummary: UsageFeatureSummary = {
+  feature: 'review_l1',
+  inputTokens: 16000,
+  outputTokens: 2000,
+  costEstimate: 0.048
+}
+
 const validUsageSummary: UsageSummary = {
   inputTokens: 16000,
   outputTokens: 2000,
   cachedTokens: 3000,
+  costEstimate: 0.08,
   byFeature: [
-    { feature: 'review_l1', inputTokens: 16000, outputTokens: 2000 },
-    { feature: 'generation', inputTokens: 8000, outputTokens: 4000 }
+    validUsageFeatureSummary,
+    { feature: 'generation', inputTokens: 8000, outputTokens: 4000, costEstimate: 0.032 }
   ]
 }
 
@@ -2785,5 +2816,281 @@ describe('SetBackupRetentionInputSchema', () => {
     for (const shape of invalidShapes) {
       expect(SetBackupRetentionInputSchema.safeParse(shape).success).toBe(false)
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// M11 pricing, budgets, and provider lifecycle
+// ---------------------------------------------------------------------------
+
+const validModelPrice: ModelPriceView = {
+  model: 'deepseek-chat',
+  inputPerMillion: 2,
+  outputPerMillion: 8,
+  cachedInputPerMillion: 1
+}
+
+const validGlobalBudget: GlobalBudgetView = {
+  monthlyLimit: 50,
+  enforcement: 'block'
+}
+
+const validBudgetFeatureCost: BudgetFeatureCost = {
+  feature: 'generation',
+  inputTokens: 1000,
+  outputTokens: 2000,
+  cachedTokens: 300,
+  costEstimate: 0.02
+}
+
+const validBudgetOverview: BudgetOverviewView = {
+  currency: 'CNY',
+  month: '2026-12',
+  projectSpent: 12.5,
+  globalSpent: 30,
+  projectLimitOverride: 20,
+  globalMonthlyLimit: 50,
+  effectiveLimit: 20,
+  enforcement: 'warn',
+  overBudget: false,
+  unpricedCalls: 1,
+  byFeature: [validBudgetFeatureCost]
+}
+
+describe('ModelPriceViewSchema', () => {
+  it('accepts a valid price row with cached price', () => {
+    expect(ModelPriceViewSchema.parse(validModelPrice)).toEqual(validModelPrice)
+  })
+
+  it('accepts null cached price and zero prices', () => {
+    const free = {
+      model: 'local-model',
+      inputPerMillion: 0,
+      outputPerMillion: 0,
+      cachedInputPerMillion: null
+    }
+    expect(ModelPriceViewSchema.parse(free)).toEqual(free)
+  })
+
+  it('rejects invalid rows', () => {
+    const invalidShapes: unknown[] = [
+      { ...validModelPrice, model: '' },
+      { ...validModelPrice, model: 'x'.repeat(101) },
+      { ...validModelPrice, inputPerMillion: -1 },
+      { ...validModelPrice, outputPerMillion: 1_000_001 },
+      { ...validModelPrice, cachedInputPerMillion: -0.1 },
+      { ...validModelPrice, inputPerMillion: '2' },
+      { ...validModelPrice, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ModelPriceViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('SaveModelPriceInputSchema', () => {
+  it('trims the model name and accepts omitted or null cached price', () => {
+    expect(
+      SaveModelPriceInputSchema.parse({
+        model: '  deepseek-chat  ',
+        inputPerMillion: 2,
+        outputPerMillion: 8
+      })
+    ).toEqual({ model: 'deepseek-chat', inputPerMillion: 2, outputPerMillion: 8 })
+    expect(
+      SaveModelPriceInputSchema.parse({
+        model: 'm',
+        inputPerMillion: 1_000_000,
+        outputPerMillion: 0,
+        cachedInputPerMillion: null
+      })
+    ).toEqual({
+      model: 'm',
+      inputPerMillion: 1_000_000,
+      outputPerMillion: 0,
+      cachedInputPerMillion: null
+    })
+  })
+
+  it('rejects blank names, out-of-range prices, and unknown fields', () => {
+    const base: SaveModelPriceInput = { model: 'm', inputPerMillion: 1, outputPerMillion: 2 }
+    const invalidShapes: unknown[] = [
+      { ...base, model: '   ' },
+      { ...base, model: 'x'.repeat(101) },
+      { ...base, inputPerMillion: -0.01 },
+      { ...base, outputPerMillion: 1_000_000.01 },
+      { ...base, cachedInputPerMillion: -1 },
+      { ...base, cachedInputPerMillion: 1_000_001 },
+      { ...base, inputPerMillion: Number.POSITIVE_INFINITY },
+      { ...base, outputPerMillion: Number.NaN },
+      { ...base, extra: 1 },
+      null
+    ]
+    for (const shape of invalidShapes) {
+      expect(SaveModelPriceInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('DeleteModelPriceInputSchema', () => {
+  it('trims the model name and rejects blank or oversized names', () => {
+    expect(DeleteModelPriceInputSchema.parse({ model: '  m  ' })).toEqual({ model: 'm' })
+    for (const shape of [{ model: '' }, { model: '   ' }, { model: 'x'.repeat(101) }, { model: 1 }, {}, { model: 'm', extra: true }]) {
+      expect(DeleteModelPriceInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('provider lifecycle input schemas', () => {
+  it('accepts provider ids and enable flags', () => {
+    const idInput: AiProviderIdInput = { providerId: 'p1' }
+    const enabledInput: AiSetProviderEnabledInput = { providerId: 'p1', enabled: false }
+    expect(AiProviderIdInputSchema.parse(idInput)).toEqual(idInput)
+    expect(AiSetProviderEnabledInputSchema.parse(enabledInput)).toEqual(enabledInput)
+  })
+
+  it('rejects empty ids, non-boolean flags, and unknown fields', () => {
+    for (const shape of [{ providerId: '' }, { providerId: 1 }, {}, { providerId: 'p', extra: true }]) {
+      expect(AiProviderIdInputSchema.safeParse(shape).success).toBe(false)
+    }
+    for (const shape of [
+      { providerId: '', enabled: true },
+      { providerId: 'p' },
+      { providerId: 'p', enabled: 'yes' },
+      { providerId: 'p', enabled: true, extra: true }
+    ]) {
+      expect(AiSetProviderEnabledInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('GlobalBudgetViewSchema / GlobalBudgetInputSchema', () => {
+  it('accepts limits and enforcement modes', () => {
+    expect(GlobalBudgetViewSchema.parse(validGlobalBudget)).toEqual(validGlobalBudget)
+    const unlimited: GlobalBudgetInput = { monthlyLimit: null, enforcement: 'warn' }
+    expect(GlobalBudgetInputSchema.parse(unlimited)).toEqual(unlimited)
+    expect(GlobalBudgetInputSchema.parse({ monthlyLimit: 0, enforcement: 'block' })).toEqual({
+      monthlyLimit: 0,
+      enforcement: 'block'
+    })
+    expect(BUDGET_ENFORCEMENTS).toEqual(['warn', 'block'])
+  })
+
+  it('rejects bad limits, enforcement modes, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      { monthlyLimit: -1, enforcement: 'warn' },
+      { monthlyLimit: 1_000_000_000.01, enforcement: 'warn' },
+      { monthlyLimit: Number.POSITIVE_INFINITY, enforcement: 'warn' },
+      { monthlyLimit: '10', enforcement: 'warn' },
+      { monthlyLimit: 10, enforcement: 'ignore' },
+      { monthlyLimit: 10, enforcement: 'warn', extra: true },
+      { enforcement: 'warn' },
+      null
+    ]
+    for (const shape of invalidShapes) {
+      expect(GlobalBudgetInputSchema.safeParse(shape).success).toBe(false)
+    }
+    for (const shape of [
+      { monthlyLimit: null, enforcement: 'ignore' },
+      { monthlyLimit: 'x', enforcement: 'warn' },
+      { monthlyLimit: 1, enforcement: 'warn', extra: true },
+      null
+    ]) {
+      expect(GlobalBudgetViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('SaveProjectBudgetInputSchema', () => {
+  it('accepts null and bounded numbers, and rejects invalid values', () => {
+    const inherit: SaveProjectBudgetInput = { monthlyLimit: null }
+    expect(SaveProjectBudgetInputSchema.parse(inherit)).toEqual(inherit)
+    expect(SaveProjectBudgetInputSchema.parse({ monthlyLimit: 0 })).toEqual({ monthlyLimit: 0 })
+    expect(SaveProjectBudgetInputSchema.parse({ monthlyLimit: 1_000_000_000 })).toEqual({
+      monthlyLimit: 1_000_000_000
+    })
+    for (const shape of [
+      { monthlyLimit: -1 },
+      { monthlyLimit: 1_000_000_001 },
+      { monthlyLimit: Number.NaN },
+      { monthlyLimit: '10' },
+      {},
+      { monthlyLimit: 10, extra: true },
+      null
+    ]) {
+      expect(SaveProjectBudgetInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('BudgetFeatureCostSchema / BudgetOverviewViewSchema', () => {
+  it('accepts a valid feature cost and overview', () => {
+    expect(BudgetFeatureCostSchema.parse(validBudgetFeatureCost)).toEqual(validBudgetFeatureCost)
+    expect(BudgetOverviewViewSchema.parse(validBudgetOverview)).toEqual(validBudgetOverview)
+  })
+
+  it('rejects invalid feature costs', () => {
+    for (const shape of [
+      { ...validBudgetFeatureCost, feature: 'billing' },
+      { ...validBudgetFeatureCost, inputTokens: -1 },
+      { ...validBudgetFeatureCost, outputTokens: 1.5 },
+      { ...validBudgetFeatureCost, cachedTokens: -1 },
+      { ...validBudgetFeatureCost, costEstimate: -0.001 },
+      { ...validBudgetFeatureCost, costEstimate: Number.NaN },
+      { ...validBudgetFeatureCost, extra: true },
+      null
+    ]) {
+      expect(BudgetFeatureCostSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+
+  it('rejects invalid overview values', () => {
+    for (const shape of [
+      { ...validBudgetOverview, currency: 'USD' },
+      { ...validBudgetOverview, month: '2026-1' },
+      { ...validBudgetOverview, month: '2026-13' },
+      { ...validBudgetOverview, projectSpent: -1 },
+      { ...validBudgetOverview, globalSpent: -0.01 },
+      { ...validBudgetOverview, projectLimitOverride: -1 },
+      { ...validBudgetOverview, globalMonthlyLimit: -1 },
+      { ...validBudgetOverview, effectiveLimit: -1 },
+      { ...validBudgetOverview, enforcement: 'ignore' },
+      { ...validBudgetOverview, overBudget: 'yes' },
+      { ...validBudgetOverview, unpricedCalls: -1 },
+      { ...validBudgetOverview, unpricedCalls: 1.5 },
+      { ...validBudgetOverview, byFeature: [{ ...validBudgetFeatureCost, costEstimate: -1 }] },
+      { ...validBudgetOverview, extra: true },
+      null
+    ]) {
+      expect(BudgetOverviewViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('UsageSummarySchema cost fields (M11)', () => {
+  it('accepts cost estimates on feature rows and totals', () => {
+    expect(UsageFeatureSummarySchema.parse(validUsageFeatureSummary)).toEqual(
+      validUsageFeatureSummary
+    )
+    expect(UsageSummarySchema.parse(validUsageSummary)).toEqual(validUsageSummary)
+  })
+
+  it('rejects negative or missing cost estimates and unknown fields', () => {
+    expect(
+      UsageSummarySchema.safeParse({ ...validUsageSummary, costEstimate: -0.01 }).success
+    ).toBe(false)
+    const { costEstimate: _omitted, ...withoutTotalCost } = validUsageSummary
+    expect(UsageSummarySchema.safeParse(withoutTotalCost).success).toBe(false)
+    expect(
+      UsageSummarySchema.safeParse({
+        ...validUsageSummary,
+        byFeature: [{ feature: 'review_l1', inputTokens: 1, outputTokens: 2 }]
+      }).success
+    ).toBe(false)
+    expect(
+      UsageFeatureSummarySchema.safeParse({ ...validUsageFeatureSummary, extra: true }).success
+    ).toBe(false)
   })
 })

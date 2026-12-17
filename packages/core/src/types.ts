@@ -6,6 +6,7 @@ import type {
   AnchorType,
   BackupReason,
   BibleEntryStatus,
+  BudgetEnforcement,
   CandidateKind,
   CandidateStatus,
   ChangeSetScope,
@@ -525,13 +526,17 @@ export interface UsageFeatureSummary {
   feature: UsageFeature
   inputTokens: number
   outputTokens: number
+  /** Estimated CNY cost of this feature's priced calls (0 when nothing is priced). */
+  costEstimate: number
 }
 
-/** Token usage attributed to the active project; M4 shows tokens, not currency. */
+/** Token usage attributed to the active project plus estimated CNY spend. */
 export interface UsageSummary {
   inputTokens: number
   outputTokens: number
   cachedTokens: number
+  /** Estimated CNY cost of the project's priced calls (0 when nothing is priced). */
+  costEstimate: number
   byFeature: UsageFeatureSummary[]
 }
 
@@ -1040,4 +1045,81 @@ export interface ProjectArchiveView {
 /** Input for updating the number of backups kept per project. */
 export interface SetBackupRetentionInput {
   retention: number
+}
+
+// ---------------------------------------------------------------------------
+// Cost, budgets, and multi-provider management (M11)
+// ---------------------------------------------------------------------------
+
+/** Price tier for one model, in CNY per 1,000,000 tokens. */
+export interface ModelPriceView {
+  model: string
+  inputPerMillion: number
+  outputPerMillion: number
+  /** Price for cached input tokens; null falls back to the input price. */
+  cachedInputPerMillion: number | null
+}
+
+/** Input for creating or updating a model price tier. */
+export interface SaveModelPriceInput {
+  model: string
+  inputPerMillion: number
+  outputPerMillion: number
+  cachedInputPerMillion?: number | null
+}
+
+/** Input for deleting a model price tier by exact model name. */
+export interface DeleteModelPriceInput {
+  model: string
+}
+
+export interface AiProviderIdInput {
+  providerId: string
+}
+
+export interface AiSetProviderEnabledInput {
+  providerId: string
+  enabled: boolean
+}
+
+/** Global monthly budget (CNY) and how over-budget projects are handled. */
+export interface GlobalBudgetView {
+  monthlyLimit: number | null
+  enforcement: BudgetEnforcement
+}
+
+export interface GlobalBudgetInput {
+  monthlyLimit: number | null
+  enforcement: BudgetEnforcement
+}
+
+/** Project override; null means the project follows the global monthly limit. */
+export interface SaveProjectBudgetInput {
+  monthlyLimit: number | null
+}
+
+/** One feature's token and cost totals inside the current month. */
+export interface BudgetFeatureCost {
+  feature: UsageFeature
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  costEstimate: number
+}
+
+/** Monthly spend and budget status for the active project. */
+export interface BudgetOverviewView {
+  currency: 'CNY'
+  /** UTC calendar month as `YYYY-MM`. */
+  month: string
+  projectSpent: number
+  globalSpent: number
+  projectLimitOverride: number | null
+  globalMonthlyLimit: number | null
+  effectiveLimit: number | null
+  enforcement: BudgetEnforcement
+  overBudget: boolean
+  /** Month calls for this project with tokens but no model price. */
+  unpricedCalls: number
+  byFeature: BudgetFeatureCost[]
 }

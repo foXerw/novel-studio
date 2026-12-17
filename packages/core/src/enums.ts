@@ -246,6 +246,10 @@ export type UsageFeature = (typeof USAGE_FEATURES)[number]
 export const AI_PROTOCOLS = ['openai_compatible', 'anthropic'] as const
 export type AiProtocol = (typeof AI_PROTOCOLS)[number]
 
+/** What happens when a project's monthly AI spend reaches its effective limit. */
+export const BUDGET_ENFORCEMENTS = ['warn', 'block'] as const
+export type BudgetEnforcement = (typeof BUDGET_ENFORCEMENTS)[number]
+
 // ---------------------------------------------------------------------------
 // Revision, impact, and fact overrides (M5)
 // ---------------------------------------------------------------------------

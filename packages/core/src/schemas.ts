@@ -3,6 +3,7 @@ import {
   AI_PROTOCOLS,
   ANALYSIS_STATUSES,
   BACKUP_REASONS,
+  BUDGET_ENFORCEMENTS,
   ANCHOR_HARDNESSES,
   ANCHOR_STATUSES,
   ANCHOR_TYPES,
@@ -63,10 +64,20 @@ import {
   type FactOverrideAction
 } from './enums'
 import type {
+  AiProviderIdInput,
   AiProviderInput,
   AiProviderView,
+  AiSetProviderEnabledInput,
   AiSettingsInput,
   AiSettingsView,
+  BudgetFeatureCost,
+  BudgetOverviewView,
+  DeleteModelPriceInput,
+  GlobalBudgetInput,
+  GlobalBudgetView,
+  ModelPriceView,
+  SaveModelPriceInput,
+  SaveProjectBudgetInput,
   AnchorRow,
   BackupListView,
   BackupView,
@@ -815,7 +826,8 @@ export const UsageFeatureSummarySchema: z.ZodType<UsageFeatureSummary> = z
   .object({
     feature: UsageFeatureSchema,
     inputTokens: z.number().int().nonnegative(),
-    outputTokens: z.number().int().nonnegative()
+    outputTokens: z.number().int().nonnegative(),
+    costEstimate: z.number().nonnegative()
   })
   .strict()
 
@@ -824,6 +836,7 @@ export const UsageSummarySchema: z.ZodType<UsageSummary> = z
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
     cachedTokens: z.number().int().nonnegative(),
+    costEstimate: z.number().nonnegative(),
     byFeature: z.array(UsageFeatureSummarySchema)
   })
   .strict()
@@ -1517,5 +1530,100 @@ export const ProjectArchiveViewSchema: z.ZodType<ProjectArchiveView> = z
 export const SetBackupRetentionInputSchema: z.ZodType<SetBackupRetentionInput> = z
   .object({
     retention: z.number().int().min(1).max(50)
+  })
+  .strict()
+
+// ---------------------------------------------------------------------------
+// Cost, budgets, and multi-provider management (M11)
+// ---------------------------------------------------------------------------
+
+const MAX_MODEL_PRICE_SCHEMA = 1_000_000
+const MAX_BUDGET_AMOUNT_SCHEMA = 1_000_000_000
+const ModelNameSchema = z.string().trim().min(1).max(100)
+const ModelPriceNumberSchema = z.number().finite().min(0).max(MAX_MODEL_PRICE_SCHEMA)
+const BudgetAmountSchema = z.number().finite().min(0).max(MAX_BUDGET_AMOUNT_SCHEMA)
+
+export const BudgetEnforcementSchema = z.enum(BUDGET_ENFORCEMENTS)
+
+export const ModelPriceViewSchema: z.ZodType<ModelPriceView> = z
+  .object({
+    model: ModelNameSchema,
+    inputPerMillion: ModelPriceNumberSchema,
+    outputPerMillion: ModelPriceNumberSchema,
+    cachedInputPerMillion: ModelPriceNumberSchema.nullable()
+  })
+  .strict()
+
+export const SaveModelPriceInputSchema: z.ZodType<SaveModelPriceInput> = z
+  .object({
+    model: ModelNameSchema,
+    inputPerMillion: ModelPriceNumberSchema,
+    outputPerMillion: ModelPriceNumberSchema,
+    cachedInputPerMillion: ModelPriceNumberSchema.nullable().optional()
+  })
+  .strict()
+
+export const DeleteModelPriceInputSchema: z.ZodType<DeleteModelPriceInput> = z
+  .object({
+    model: ModelNameSchema
+  })
+  .strict()
+
+export const AiProviderIdInputSchema: z.ZodType<AiProviderIdInput> = z
+  .object({
+    providerId: z.string().min(1)
+  })
+  .strict()
+
+export const AiSetProviderEnabledInputSchema: z.ZodType<AiSetProviderEnabledInput> = z
+  .object({
+    providerId: z.string().min(1),
+    enabled: z.boolean()
+  })
+  .strict()
+
+export const GlobalBudgetViewSchema: z.ZodType<GlobalBudgetView> = z
+  .object({
+    monthlyLimit: BudgetAmountSchema.nullable(),
+    enforcement: BudgetEnforcementSchema
+  })
+  .strict()
+
+export const GlobalBudgetInputSchema: z.ZodType<GlobalBudgetInput> = z
+  .object({
+    monthlyLimit: BudgetAmountSchema.nullable(),
+    enforcement: BudgetEnforcementSchema
+  })
+  .strict()
+
+export const SaveProjectBudgetInputSchema: z.ZodType<SaveProjectBudgetInput> = z
+  .object({
+    monthlyLimit: BudgetAmountSchema.nullable()
+  })
+  .strict()
+
+export const BudgetFeatureCostSchema: z.ZodType<BudgetFeatureCost> = z
+  .object({
+    feature: UsageFeatureSchema,
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    cachedTokens: z.number().int().nonnegative(),
+    costEstimate: z.number().nonnegative()
+  })
+  .strict()
+
+export const BudgetOverviewViewSchema: z.ZodType<BudgetOverviewView> = z
+  .object({
+    currency: z.literal('CNY'),
+    month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+    projectSpent: z.number().nonnegative(),
+    globalSpent: z.number().nonnegative(),
+    projectLimitOverride: BudgetAmountSchema.nullable(),
+    globalMonthlyLimit: BudgetAmountSchema.nullable(),
+    effectiveLimit: BudgetAmountSchema.nullable(),
+    enforcement: BudgetEnforcementSchema,
+    overBudget: z.boolean(),
+    unpricedCalls: z.number().int().nonnegative(),
+    byFeature: z.array(BudgetFeatureCostSchema)
   })
   .strict()
