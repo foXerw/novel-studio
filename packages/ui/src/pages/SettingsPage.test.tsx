@@ -3,6 +3,7 @@ import type { AiSettingsView } from '@novel-studio/core'
 import { describe, expect, it, vi } from 'vitest'
 import type { UiApi } from '../lib/api'
 import {
+  makeFeatureModelList,
   makeGlobalBudgetView,
   makeModelPriceView,
   makeProviderView,
@@ -35,6 +36,8 @@ interface RenderSettingsOptions {
   deleteProvider?: UiApi['ai']['deleteProvider']
   setDefaultProvider?: UiApi['ai']['setDefaultProvider']
   setProviderEnabled?: UiApi['ai']['setProviderEnabled']
+  getFeatureModels?: UiApi['ai']['getFeatureModels']
+  setFeatureModel?: UiApi['ai']['setFeatureModel']
   getPricing?: UiApi['cost']['getPricing']
   savePrice?: UiApi['cost']['savePrice']
   deletePrice?: UiApi['cost']['deletePrice']
@@ -51,7 +54,9 @@ function renderSettings(options: RenderSettingsOptions = {}) {
       testConnection: options.testConnection,
       deleteProvider: options.deleteProvider,
       setDefaultProvider: options.setDefaultProvider,
-      setProviderEnabled: options.setProviderEnabled
+      setProviderEnabled: options.setProviderEnabled,
+      getFeatureModels: options.getFeatureModels,
+      setFeatureModel: options.setFeatureModel
     },
     cost: {
       getPricing: options.getPricing,
@@ -805,5 +810,240 @@ describe('SettingsPage M11 sections', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
     )
+  })
+})
+
+describe('SettingsPage M12 feature model routing', () => {
+  const defaultProvider = makeProviderView({
+    id: 'p1',
+    name: '我的服务',
+    defaultModel: 'gpt-4o-mini',
+    hasKey: true,
+    keyMask: 'sk-…abcd'
+  })
+  const routingSettings = makeSettingsView({
+    providers: [defaultProvider],
+    defaultProviderId: 'p1'
+  })
+  const routingPrices = [
+    makeModelPriceView({
+      model: 'gpt-4o-mini',
+      inputPerMillion: 1,
+      outputPerMillion: 4,
+      cachedInputPerMillion: null
+    }),
+    makeModelPriceView({
+      model: 'deepseek-chat',
+      inputPerMillion: 2,
+      outputPerMillion: 8,
+      cachedInputPerMillion: 1
+    }),
+    makeModelPriceView({
+      model: 'gen-model',
+      inputPerMillion: 3,
+      outputPerMillion: 6,
+      cachedInputPerMillion: null
+    })
+  ]
+
+  function featureRow(label: string): HTMLElement {
+    const input = screen.getByLabelText(label)
+    const item = input.closest('li')
+    if (item === null) throw new Error(`missing feature row for ${label}`)
+    return item
+  }
+
+  it('renders all eight feature rows with effective model and price hints', async () => {
+    const getFeatureModels = vi.fn<UiApi['ai']['getFeatureModels']>(async () =>
+      makeFeatureModelList({ generation: 'deepseek-chat', impact: 'unpriced-model' })
+    )
+    renderSettings({
+      getSettings: async () => routingSettings,
+      getPricing: async () => routingPrices,
+      getFeatureModels
+    })
+
+    await screen.findByRole('heading', { name: '按功能模型覆盖' })
+    expect(getFeatureModels).toHaveBeenCalledTimes(1)
+
+    const labels = [
+      '蓝图模型',
+      '生成模型',
+      '抽取模型',
+      'L1 审阅模型',
+      'L2 审阅模型',
+      'L3 审阅模型',
+      '影响分析模型',
+      '故事医生模型'
+    ]
+    const inputs = labels.map((label) => screen.getByLabelText(label))
+    expect(inputs.map((input) => (input as HTMLInputElement).value)).toEqual([
+      '',
+      'deepseek-chat',
+      '',
+      '',
+      '',
+      '',
+      'unpriced-model',
+      ''
+    ])
+    for (const input of inputs) {
+      expect(input).toHaveAttribute('placeholder', '留空使用默认模型')
+    }
+
+    const blueprintRow = featureRow('蓝图模型')
+    expect(within(blueprintRow).getByText('生效模型：gpt-4o-mini')).toBeInTheDocument()
+    expect(
+      within(blueprintRow).getByText('输入 ¥1 / 百万 · 输出 ¥4 / 百万')
+    ).toBeInTheDocument()
+    expect(within(blueprintRow).getByRole('button', { name: '清除' })).toBeDisabled()
+
+    const generationRow = featureRow('生成模型')
+    expect(within(generationRow).getByText('生效模型：deepseek-chat')).toBeInTheDocument()
+    expect(
+      within(generationRow).getByText('输入 ¥2 / 百万 · 输出 ¥8 / 百万 · 缓存输入 ¥1 / 百万')
+    ).toBeInTheDocument()
+    expect(within(generationRow).getByRole('button', { name: '清除' })).toBeEnabled()
+
+    const impactRow = featureRow('影响分析模型')
+    expect(within(impactRow).getByText('生效模型：unpriced-model')).toBeInTheDocument()
+    expect(within(impactRow).getByText('未配置价格档位')).toBeInTheDocument()
+  })
+
+  it('saves a trimmed feature override and updates the effective model and price hint', async () => {
+    const setFeatureModel = vi.fn<UiApi['ai']['setFeatureModel']>(async (input) =>
+      makeFeatureModelList({ [input.feature]: input.model })
+    )
+    renderSettings({
+      getSettings: async () => routingSettings,
+      getPricing: async () => routingPrices,
+      getFeatureModels: async () => makeFeatureModelList(),
+      setFeatureModel
+    })
+    await screen.findByRole('heading', { name: '按功能模型覆盖' })
+
+    const row = featureRow('生成模型')
+    fireEvent.change(within(row).getByLabelText('生成模型'), {
+      target: { value: '  gen-model  ' }
+    })
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(setFeatureModel).toHaveBeenCalledWith({ feature: 'generation', model: 'gen-model' })
+    )
+    expect(await screen.findByText('功能模型已保存')).toBeInTheDocument()
+    expect(within(row).getByLabelText('生成模型')).toHaveValue('gen-model')
+    expect(within(row).getByText('生效模型：gen-model')).toBeInTheDocument()
+    expect(
+      within(row).getByText('输入 ¥3 / 百万 · 输出 ¥6 / 百万')
+    ).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '清除' })).toBeEnabled()
+  })
+
+  it('validates blank and oversized model names before calling the API', async () => {
+    const setFeatureModel = vi.fn<UiApi['ai']['setFeatureModel']>()
+    renderSettings({
+      getSettings: async () => routingSettings,
+      getFeatureModels: async () => makeFeatureModelList(),
+      setFeatureModel
+    })
+    await screen.findByRole('heading', { name: '按功能模型覆盖' })
+    const row = featureRow('蓝图模型')
+
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+    expect(within(row).getByText('请输入模型名称')).toBeInTheDocument()
+    expect(setFeatureModel).not.toHaveBeenCalled()
+
+    fireEvent.change(within(row).getByLabelText('蓝图模型'), {
+      target: { value: 'x'.repeat(101) }
+    })
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+    expect(within(row).getByText('模型名称不能超过 100 字')).toBeInTheDocument()
+    expect(within(row).queryByText('请输入模型名称')).not.toBeInTheDocument()
+    expect(setFeatureModel).not.toHaveBeenCalled()
+  })
+
+  it('clears an override with null and restores the provider default model', async () => {
+    const setFeatureModel = vi.fn<UiApi['ai']['setFeatureModel']>(async () =>
+      makeFeatureModelList()
+    )
+    renderSettings({
+      getSettings: async () => routingSettings,
+      getPricing: async () => routingPrices,
+      getFeatureModels: async () => makeFeatureModelList({ generation: 'gen-model' }),
+      setFeatureModel
+    })
+    await screen.findByRole('heading', { name: '按功能模型覆盖' })
+    const row = featureRow('生成模型')
+    expect(within(row).getByText('生效模型：gen-model')).toBeInTheDocument()
+
+    fireEvent.click(within(row).getByRole('button', { name: '清除' }))
+
+    await waitFor(() =>
+      expect(setFeatureModel).toHaveBeenCalledWith({ feature: 'generation', model: null })
+    )
+    expect(await screen.findByText('已恢复默认模型')).toBeInTheDocument()
+    expect(within(row).getByLabelText('生成模型')).toHaveValue('')
+    expect(within(row).getByText('生效模型：gpt-4o-mini')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '清除' })).toBeDisabled()
+  })
+
+  it('shows save and clear API errors and busy states', async () => {
+    const setFeatureModel = vi.fn<UiApi['ai']['setFeatureModel']>(async () => {
+      throw new Error('模型保存失败原因')
+    })
+    renderSettings({
+      getSettings: async () => routingSettings,
+      getFeatureModels: async () => makeFeatureModelList(),
+      setFeatureModel
+    })
+    await screen.findByRole('heading', { name: '按功能模型覆盖' })
+    const row = featureRow('生成模型')
+    fireEvent.change(within(row).getByLabelText('生成模型'), {
+      target: { value: 'gen-model' }
+    })
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('操作失败')
+    expect(alert).toHaveTextContent('保存模型失败：模型保存失败原因')
+    // The typed value survives the error.
+    expect(within(row).getByLabelText('生成模型')).toHaveValue('gen-model')
+    cleanup()
+
+    const clearModel = vi.fn<UiApi['ai']['setFeatureModel']>(async () => {
+      throw new Error('模型清除失败原因')
+    })
+    renderSettings({
+      getSettings: async () => routingSettings,
+      getFeatureModels: async () => makeFeatureModelList({ generation: 'gen-model' }),
+      setFeatureModel: clearModel
+    })
+    await screen.findByRole('heading', { name: '按功能模型覆盖' })
+    const clearRow = featureRow('生成模型')
+    fireEvent.click(within(clearRow).getByRole('button', { name: '清除' }))
+    const clearAlert = await screen.findByRole('alert')
+    expect(clearAlert).toHaveTextContent('操作失败')
+    expect(clearAlert).toHaveTextContent('清除模型失败：模型清除失败原因')
+    cleanup()
+
+    const pending = new Promise<ReturnType<UiApi['ai']['getFeatureModels']> extends Promise<infer T> ? T : never>(() => {})
+    const hanging = vi.fn<UiApi['ai']['setFeatureModel']>(async () => pending)
+    renderSettings({
+      getSettings: async () => routingSettings,
+      getFeatureModels: async () => makeFeatureModelList(),
+      setFeatureModel: hanging
+    })
+    await screen.findByRole('heading', { name: '按功能模型覆盖' })
+    const busyRow = featureRow('生成模型')
+    fireEvent.change(within(busyRow).getByLabelText('生成模型'), {
+      target: { value: 'gen-model' }
+    })
+    fireEvent.click(within(busyRow).getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(within(busyRow).getByRole('button', { name: '保存中…' })).toBeDisabled()
+    )
+    expect(within(busyRow).getByRole('button', { name: '清除' })).toBeDisabled()
+    expect(within(busyRow).getByLabelText('生成模型')).toBeDisabled()
   })
 })

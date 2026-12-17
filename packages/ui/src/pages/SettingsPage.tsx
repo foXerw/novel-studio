@@ -1,6 +1,7 @@
 import {
   newId,
   type AiConnectionTestResult,
+  type AiFeatureModelView,
   type AiProtocol,
   type AiProviderView,
   type AiSettingsInput,
@@ -23,6 +24,7 @@ import { Statusbar } from '../components/Statusbar'
 import { Topbar } from '../components/Topbar'
 import type { UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
+import { USAGE_FEATURE_LABELS } from '../lib/usageLabels'
 
 export interface SettingsPageProps {
   api: UiApi
@@ -37,6 +39,7 @@ type SettingsLoad =
       settings: AiSettingsView
       prices: ModelPriceView[]
       globalBudget: GlobalBudgetView
+      featureModels: AiFeatureModelView[]
     }
 
 type ReadyLoad = Extract<SettingsLoad, { status: 'ready' }>
@@ -84,6 +87,17 @@ function createDefaultForm(): AiProviderFormValues {
 
 function createPriceForm(): PriceFormValues {
   return { model: '', input: '', output: '', cached: '' }
+}
+
+type FeatureModelInputs = Partial<Record<AiFeatureModelView['feature'], string>>
+type FeatureModelErrors = Partial<Record<AiFeatureModelView['feature'], string>>
+
+function inputsFromFeatureModels(rows: AiFeatureModelView[]): FeatureModelInputs {
+  const inputs: FeatureModelInputs = {}
+  for (const row of rows) {
+    inputs[row.feature] = row.model ?? ''
+  }
+  return inputs
 }
 
 function formFromProvider(provider: AiProviderView): AiProviderFormValues {
@@ -178,6 +192,12 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   } | null>(null)
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null)
 
+  const [featureModelInputs, setFeatureModelInputs] = useState<FeatureModelInputs>({})
+  const [featureModelErrors, setFeatureModelErrors] = useState<FeatureModelErrors>({})
+  const [pendingFeatureModel, setPendingFeatureModel] = useState<
+    AiFeatureModelView['feature'] | null
+  >(null)
+
   const [priceForm, setPriceForm] = useState<PriceFormValues>(createPriceForm)
   const [priceErrors, setPriceErrors] = useState<PriceFormErrors>({})
   const [priceSaving, setPriceSaving] = useState(false)
@@ -192,8 +212,13 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
     let active = true
     setLoad({ status: 'loading' })
 
-    Promise.all([api.ai.getSettings(), api.cost.getPricing(), api.budget.getGlobal()])
-      .then(([settings, prices, globalBudget]) => {
+    Promise.all([
+      api.ai.getSettings(),
+      api.cost.getPricing(),
+      api.budget.getGlobal(),
+      api.ai.getFeatureModels()
+    ])
+      .then(([settings, prices, globalBudget, featureModels]) => {
         if (!active) return
         const picked = pickProvider(settings)
         setForm(picked ? formFromProvider(picked) : createDefaultForm())
@@ -203,6 +228,9 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
         setTestResult(null)
         setConfirmingClear(false)
         setConfirmDeleteProviderId(null)
+        setFeatureModelInputs(inputsFromFeatureModels(featureModels))
+        setFeatureModelErrors({})
+        setPendingFeatureModel(null)
         setPriceForm(createPriceForm())
         setPriceErrors({})
         setConfirmDeletePriceModel(null)
@@ -210,7 +238,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
           globalBudget.monthlyLimit === null ? '' : String(globalBudget.monthlyLimit)
         )
         setGlobalEnforcement(globalBudget.enforcement)
-        setLoad({ status: 'ready', settings, prices, globalBudget })
+        setLoad({ status: 'ready', settings, prices, globalBudget, featureModels })
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -224,6 +252,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
 
   const settings = load.status === 'ready' ? load.settings : null
   const prices = load.status === 'ready' ? load.prices : []
+  const featureModels = load.status === 'ready' ? load.featureModels : []
   const provider = settings?.providers.find((item) => item.id === form.id) ?? null
   const hasKey = provider?.hasKey ?? false
   const hasSavedProvider = provider !== null
@@ -459,6 +488,84 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       })
   }
 
+  function handleFeatureModelInputChange(feature: AiFeatureModelView['feature'], value: string) {
+    setFeatureModelInputs((current) => ({ ...current, [feature]: value }))
+    setFeatureModelErrors((current) => {
+      if (current[feature] === undefined) return current
+      const next = { ...current }
+      delete next[feature]
+      return next
+    })
+    setSuccess(null)
+    setActionError(null)
+  }
+
+  function handleSaveFeatureModel(feature: AiFeatureModelView['feature']) {
+    if (load.status !== 'ready' || pendingFeatureModel !== null) return
+
+    const trimmed = (featureModelInputs[feature] ?? '').trim()
+    let error: string | undefined
+    if (trimmed.length === 0) {
+      error = '请输入模型名称'
+    } else if (trimmed.length > 100) {
+      error = '模型名称不能超过 100 字'
+    }
+    if (error !== undefined) {
+      setFeatureModelErrors((current) => ({ ...current, [feature]: error }))
+      setSuccess(null)
+      setActionError(null)
+      return
+    }
+
+    setFeatureModelErrors((current) => {
+      const next = { ...current }
+      delete next[feature]
+      return next
+    })
+    setSuccess(null)
+    setActionError(null)
+    setPendingFeatureModel(feature)
+    api.ai
+      .setFeatureModel({ feature, model: trimmed })
+      .then((nextModels) => {
+        updateReady((current) => ({ ...current, featureModels: nextModels }))
+        setFeatureModelInputs(inputsFromFeatureModels(nextModels))
+        setSuccess('功能模型已保存')
+      })
+      .catch((caught: unknown) => {
+        setActionError({ title: '操作失败', message: `保存模型失败：${errorMessage(caught)}` })
+      })
+      .finally(() => {
+        setPendingFeatureModel(null)
+      })
+  }
+
+  function handleClearFeatureModel(feature: AiFeatureModelView['feature']) {
+    if (load.status !== 'ready' || pendingFeatureModel !== null) return
+
+    setFeatureModelErrors((current) => {
+      const next = { ...current }
+      delete next[feature]
+      return next
+    })
+    setSuccess(null)
+    setActionError(null)
+    setPendingFeatureModel(feature)
+    api.ai
+      .setFeatureModel({ feature, model: null })
+      .then((nextModels) => {
+        updateReady((current) => ({ ...current, featureModels: nextModels }))
+        setFeatureModelInputs(inputsFromFeatureModels(nextModels))
+        setSuccess('已恢复默认模型')
+      })
+      .catch((caught: unknown) => {
+        setActionError({ title: '操作失败', message: `清除模型失败：${errorMessage(caught)}` })
+      })
+      .finally(() => {
+        setPendingFeatureModel(null)
+      })
+  }
+
   function handlePriceFieldChange(field: keyof PriceFormValues, value: string) {
     setPriceForm((current) => ({ ...current, [field]: value }))
     setSuccess(null)
@@ -602,7 +709,15 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   }
 
   const isEmpty = settings !== null && settings.providers.length === 0
+  const defaultProvider =
+    settings === null
+      ? null
+      : (settings.providers.find((item) => item.id === settings.defaultProviderId) ??
+        settings.providers[0] ??
+        null)
+  const defaultFeatureModel = defaultProvider?.defaultModel ?? null
   const providerListId = `${baseId}-provider-list`
+  const featureModelTitleId = `${baseId}-feature-models`
   const pricingTitleId = `${baseId}-pricing`
   const budgetTitleId = `${baseId}-budget`
   const priceModelId = `${baseId}-price-model`
@@ -822,6 +937,86 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
                 <span>{testResult.message}</span>
               </div>
             ) : null}
+
+            <section className="settings-card" aria-labelledby={featureModelTitleId}>
+              <h2 id={featureModelTitleId} className="settings-card-title">
+                按功能模型覆盖
+              </h2>
+              <p className="settings-hint">
+                为不同 AI 功能指定不同模型；清除后使用默认服务商的默认模型。
+              </p>
+              <ul className="settings-list">
+                {featureModels.map((row) => {
+                  const label = USAGE_FEATURE_LABELS[row.feature]
+                  const inputId = `${baseId}-feature-${row.feature}`
+                  const effective = row.model ?? defaultFeatureModel
+                  const price =
+                    effective === null
+                      ? null
+                      : (prices.find((candidate) => candidate.model === effective) ?? null)
+                  const rowBusy = pendingFeatureModel !== null
+                  const isPending = pendingFeatureModel === row.feature
+                  const rowError = featureModelErrors[row.feature]
+                  return (
+                    <li key={row.feature} className="settings-list-item">
+                      <div className="settings-list-main">
+                        <div className="settings-list-title">
+                          <strong>{label}</strong>
+                        </div>
+                        <p className="settings-list-meta">生效模型：{effective ?? '未配置'}</p>
+                        {effective !== null ? (
+                          <p className="settings-list-meta">
+                            {price === null
+                              ? '未配置价格档位'
+                              : `输入 ¥${price.inputPerMillion} / 百万 · 输出 ¥${price.outputPerMillion} / 百万${
+                                  price.cachedInputPerMillion !== null
+                                    ? ` · 缓存输入 ¥${price.cachedInputPerMillion} / 百万`
+                                    : ''
+                                }`}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="settings-feature-form">
+                        <label className="settings-label" htmlFor={inputId}>
+                          {label}模型
+                        </label>
+                        <div className="settings-feature-row">
+                          <input
+                            id={inputId}
+                            className="settings-input"
+                            placeholder="留空使用默认模型"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={featureModelInputs[row.feature] ?? ''}
+                            disabled={rowBusy}
+                            aria-invalid={rowError ? true : undefined}
+                            onChange={(event) =>
+                              handleFeatureModelInputChange(row.feature, event.target.value)
+                            }
+                          />
+                          <Button
+                            size="sm"
+                            onClick={() => handleSaveFeatureModel(row.feature)}
+                            disabled={rowBusy}
+                          >
+                            {isPending ? '保存中…' : '保存'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleClearFeatureModel(row.feature)}
+                            disabled={rowBusy || row.model === null}
+                          >
+                            清除
+                          </Button>
+                        </div>
+                        {rowError ? <p className="settings-field-error">{rowError}</p> : null}
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
 
             <section className="settings-card" aria-labelledby={pricingTitleId}>
               <h2 id={pricingTitleId} className="settings-card-title">
