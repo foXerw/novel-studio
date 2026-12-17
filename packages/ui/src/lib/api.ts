@@ -169,6 +169,9 @@ export interface UiApi {
     inboxDismiss(
       input: IpcInput<'reviews:inboxDismiss'>
     ): Promise<IpcOutput<'reviews:inboxDismiss'>>
+    inboxDismissMany(
+      input: IpcInput<'reviews:inboxDismissMany'>
+    ): Promise<IpcOutput<'reviews:inboxDismissMany'>>
   }
   candidates: {
     accept(input: IpcInput<'candidates:accept'>): Promise<IpcOutput<'candidates:accept'>>
@@ -303,7 +306,8 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       inbox: () => call('reviews:inbox', undefined),
       runVolume: (input) => call('reviews:runVolume', input),
       runBook: () => call('reviews:runBook', undefined),
-      inboxDismiss: (input) => call('reviews:inboxDismiss', input)
+      inboxDismiss: (input) => call('reviews:inboxDismiss', input),
+      inboxDismissMany: (input) => call('reviews:inboxDismissMany', input)
     },
     candidates: {
       accept: (input) => call('candidates:accept', input),

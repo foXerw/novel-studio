@@ -1234,9 +1234,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 82 contracted channels', () => {
+  it('registers exactly the 83 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(82)
+    expect(channels).toHaveLength(83)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -3489,6 +3489,132 @@ describe('createIpcHandlers', () => {
     expect(
       await fixture.handlers[IpcChannels.reviewsInboxDismiss]({
         issueId: open.issueId,
+        reason: '再次驳回'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能驳回未处理的问题' }
+    })
+  })
+
+  it('bulk-dismisses inbox issues atomically through IPC with strict validation', async () => {
+    const revisionId = seedReviewDraft(fixture)
+    const first = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L1',
+      severity: 'high',
+      title: '批量一'
+    })
+    const second = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L1',
+      severity: 'medium',
+      title: '批量二'
+    })
+    const untouched = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L1',
+      severity: 'low',
+      title: '保持待处理'
+    })
+    const blocker = insertReviewIssue(fixture.activeDb, {
+      chapterId: 'p1',
+      revisionId,
+      layer: 'L0',
+      severity: 'blocker',
+      title: '批量阻断'
+    })
+
+    const invalidInputs: unknown[] = [
+      { issueIds: [], reason: '误报' },
+      { issueIds: [first.issueId], reason: '误报', extra: true },
+      { issueIds: [''], reason: '误报' },
+      { issueIds: Array.from({ length: 501 }, (_, index) => `id-${index}`), reason: '误报' },
+      { issueIds: [first.issueId], reason: 'x'.repeat(1001) },
+      { issueIds: first.issueId, reason: '误报' },
+      { reason: '误报' },
+      null
+    ]
+    for (const input of invalidInputs) {
+      expect(await fixture.handlers[IpcChannels.reviewsInboxDismissMany](input)).toEqual(
+        INVALID_INPUT
+      )
+    }
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismissMany]({
+        issueIds: [first.issueId],
+        reason: '   '
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '驳回理由不能为空' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismissMany]({
+        issueIds: [first.issueId, 'missing-issue'],
+        reason: '误报'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '问题不存在' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismissMany]({
+        issueIds: [first.issueId, blocker.issueId],
+        reason: '误报'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: 'L0 硬冲突不能驳回，请修复或标为例外' }
+    })
+
+    const before = await fixture.handlers[IpcChannels.reviewsInbox](undefined)
+    if (!before.ok) throw new Error('expected inbox')
+    const beforeIssues = (before.data as ReviewInboxView).issues
+    expect(beforeIssues.find((issue) => issue.id === first.issueId)).toMatchObject({
+      status: 'open',
+      resolutionReason: null
+    })
+    expect(beforeIssues.find((issue) => issue.id === second.issueId)).toMatchObject({
+      status: 'open'
+    })
+
+    const dismissed = await fixture.handlers[IpcChannels.reviewsInboxDismissMany]({
+      issueIds: [first.issueId, second.issueId, first.issueId],
+      reason: '  批量误报  '
+    })
+    if (!dismissed.ok) {
+      throw new Error(`expected bulk dismissal to succeed: ${JSON.stringify(dismissed.error)}`)
+    }
+    const inbox = dismissed.data as ReviewInboxView
+    expect(inbox.issues).toContainEqual(
+      expect.objectContaining({
+        id: first.issueId,
+        status: 'dismissed',
+        resolutionReason: '批量误报'
+      })
+    )
+    expect(inbox.issues).toContainEqual(
+      expect.objectContaining({
+        id: second.issueId,
+        status: 'dismissed',
+        resolutionReason: '批量误报'
+      })
+    )
+    expect(inbox.issues).toContainEqual(
+      expect.objectContaining({ id: untouched.issueId, status: 'open' })
+    )
+    expect(inbox.issues).toContainEqual(
+      expect.objectContaining({ id: blocker.issueId, status: 'open' })
+    )
+
+    expect(
+      await fixture.handlers[IpcChannels.reviewsInboxDismissMany]({
+        issueIds: [first.issueId],
         reason: '再次驳回'
       })
     ).toEqual({

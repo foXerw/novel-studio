@@ -1000,6 +1000,7 @@ export interface MockReviewsOverrides {
   runVolume?: UiApi['reviews']['runVolume']
   runBook?: UiApi['reviews']['runBook']
   inboxDismiss?: UiApi['reviews']['inboxDismiss']
+  inboxDismissMany?: UiApi['reviews']['inboxDismissMany']
 }
 
 export interface MockCandidatesOverrides {
@@ -1310,7 +1311,21 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       reviews.runBook ??
       (async () =>
         makeJob({ id: 'job-book-review', type: 'review', inputJson: JSON.stringify({}) })),
-    inboxDismiss: reviews.inboxDismiss ?? (async () => makeReviewInboxView())
+    inboxDismiss: reviews.inboxDismiss ?? (async () => makeReviewInboxView()),
+    inboxDismissMany:
+      reviews.inboxDismissMany ??
+      (async (input) => {
+        const base = makeReviewInboxView()
+        const reason = input.reason.trim()
+        return {
+          ...base,
+          issues: base.issues.map((issue) =>
+            input.issueIds.includes(issue.id)
+              ? { ...issue, status: 'dismissed' as const, resolutionReason: reason }
+              : issue
+          )
+        }
+      })
   }
 
   const candidatesApi: UiApi['candidates'] = {

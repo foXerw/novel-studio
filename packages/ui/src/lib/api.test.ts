@@ -438,6 +438,13 @@ const INVOCATIONS: Invocation[] = [
     payload: { issueId: 'i1', reason: '已确认误报' }
   },
   {
+    name: 'reviews.inboxDismissMany',
+    run: (api) =>
+      api.reviews.inboxDismissMany({ issueIds: ['i1', 'i2'], reason: '批量误报' }),
+    channel: 'reviews:inboxDismissMany',
+    payload: { issueIds: ['i1', 'i2'], reason: '批量误报' }
+  },
+  {
     name: 'candidates.accept',
     run: (api) => api.candidates.accept({ candidateId: 'cand1' }),
     channel: 'candidates:accept',

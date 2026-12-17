@@ -22,6 +22,7 @@ import {
   ConsistencyExceptionScopeSchema,
   ConsistencyOverviewSchema,
   DeleteModelPriceInputSchema,
+  DismissInboxManyInputSchema,
   EXPORT_FORMATS,
   ExportArchiveInputSchema,
   ExportResultViewSchema,
@@ -1086,6 +1087,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       DismissInboxIssueInput,
       ReviewInboxOutput,
       (input) => getRuntime().longReviews.dismissIssue(input.issueId, input.reason)
+    ),
+
+    [IpcChannels.reviewsInboxDismissMany]: handle(
+      DismissInboxManyInputSchema,
+      ReviewInboxOutput,
+      (input) => getRuntime().longReviews.dismissIssues(input.issueIds, input.reason)
     ),
 
     [IpcChannels.candidatesAccept]: handle(
