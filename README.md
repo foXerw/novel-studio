@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M19 AI 调用自动重试**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M20 自动备份开关**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -69,13 +69,17 @@ v4 迁移（重建 `backups` 加入 `pinned` 列与 `pre_restore` 备份原因�
 AI 调用遇到请求超时、HTTP 429 或 HTTP 5xx 时按指数退避（500ms × 2^尝试次数）自动重试并在每次
 重试前重新经过预算守卫，取消信号在退避等待中立即生效（`AI_CANCELLED`），认证失败（401）、
 输出校验失败、预算阻断等不可重试错误不做重试；新增 `ai:getRetryPolicy`/`ai:setRetryPolicy`
-通道（IPC 86 → 88，无 schema 迁移/新依赖）。
+通道（IPC 86 → 88，无 schema 迁移/新依赖）之上，M20 再加入自动备份开关：开关存于
+`library.db.app_settings.backup.autoEnabled`（默认开启，缺失/损坏回退开启），关闭后打开/关闭项目
+与每日首次打开不再自动创建 `daily`/`auto_open`/`auto_close` 备份，手动备份、迁移前备份与恢复前
+快照不受影响；新增 `backups:getAutoBackup`/`backups:setAutoBackup` 通道（IPC 88 → 90，无 schema
+迁移/新依赖），“备份与分享”页新增“启用自动备份”复选框与“保存自动备份设置”按钮。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、评测 harness、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M20+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M21+。
 
 ## 环境要求
 
@@ -443,7 +447,13 @@ npm run typecheck && npm test && npm run lint && npm run build
 46. M19 重试与取消/预算：把失败重试次数设为 5；若 AI 任务进入重试等待，点击取消应使任务立即
     取消且不再重试；把全局预算设为“阻断”且为 0 后再次运行 AI 任务，确认立即提示预算用尽且不
     发起任何 AI 调用。
-47. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+47. M20 自动备份开关：打开“备份与分享”页，确认“启用自动备份”已勾选；取消勾选并点“保存自动
+    备份设置”，确认提示 `自动备份设置已保存`；关闭并重新打开该项目，确认不会新增“打开前自动
+    备份/每日备份/关闭时自动备份”记录（手动“立即备份”仍可用，恢复前仍会生成 `恢复前备份`）。
+    刷新/重开应用后复选框仍为未勾选；重新勾选并保存，确认再次关闭/打开项目时自动备份恢复。
+48. M20 迁移前备份不受开关影响（可选）：在关闭自动备份的情况下打开一个旧 schema 项目，确认仍
+    先生成 `迁移前备份` 再继续迁移。
+49. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -1716,7 +1726,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   （`ai:testConnection`）与无效输出修复重试不经过该包装器；无重试次数/成功率统计或审计；取消
   信号仅在每次尝试前与退避等待中检查，不中断进行中的 HTTP 请求（由 provider 自身信号处理）。
 - **M20+ 推迟**：跨服务商故障切换/降级、按功能/按任务重试策略、`Retry-After`/随机抖动、重试
-  指标与告警；独立于打开的后台定时备份、自动备份开关与每 K 天保留策略、恢复审计；故事医生批量
+  指标与告警；独立于打开的后台定时备份、每 K 天保留策略、恢复审计（自动备份开关已在 M20 落地，
+  见下节）；故事医生批量
   动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除节点、排序/重排、beats 与
   状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；自动模型路由
   （启发式/按复杂度）、按功能/按项目选择不同服务商、L1 上下文 token 预算、调用前成本预估与
@@ -1729,8 +1740,48 @@ npm run typecheck && npm test && npm run lint && npm run build
   手动冒烟（不启动 Electron 且无真实 provider/key），M19 行为由 `retry.test.ts`、`settings.test.ts`、
   `handlers.test.ts`、`m19Flow.test.ts`、`SettingsPage.test.tsx` 与构建覆盖。
 
+## M20 范围与限制
+
+- **已实现（M20）**：自动备份总开关（默认开启）。
+  - **存储与校验**：`library.db.app_settings` 键 `backup.autoEnabled` 存 JSON 布尔值；
+    `ProjectRegistry.getBackupAutoBackup()`（缺失/非布尔/损坏回退 `true`）、
+    `setBackupAutoBackup(enabled)`（非布尔抛 `INVALID_INPUT('自动备份设置无效')`，upsert 并更新
+    `updated_at`）；无 schema 迁移（`library.db` v4、`project.db` v8）。
+  - **自动备份门禁**：`openProject` 在开关关闭时跳过 `daily`/`auto_open`（`pre_migration` 严格备份
+    始终执行且在迁移前失败会中止打开）；`closeActive(true)` 在开关关闭时跳过 `auto_close`；
+    手动 `backup()`、`restoreBackup` 的 `pre_restore` 快照、保留清理与锁定规则均不受开关影响；
+    内部关闭/重开（恢复流程）本就跳过自动备份。
+  - **IPC 与界面**：新增 `backups:getAutoBackup`（void → `BackupAutoBackupView { autoBackup }`）
+    与 `backups:setAutoBackup`（`SetBackupAutoBackupInput { autoBackup }` → 视图，严格布尔 schema，
+    非法载荷 `INVALID_INPUT('输入参数无效')`），IPC 88 → 90，两者都要求活动项目
+    （`NO_ACTIVE_PROJECT`）；`BackupPage` 与备份列表并行载入开关，在“备份与恢复”卡片新增
+    `启用自动备份` 复选框（任一操作进行中禁用）、`保存自动备份设置`/`保存中…` 按钮、成功
+    `自动备份设置已保存`、失败 `保存失败` 告警（保留用户选择以便重试）及说明文案。
+- **测试**：`packages/core/src/schemas.test.ts` +2、`ipc.test.ts` 通道计数 88 → 90；
+  `registry.test.ts` +1（默认开启/非法值、关闭后打开/关闭不生成自动备份、手动/`pre_restore`/
+  `pre_migration` 仍生效、重新开启恢复、损坏值回退开启）；`handlers.test.ts` 101 → 102（IPC
+  读写/非法载荷/无活动项目/90 通道计数）；UI `api.test.ts` +2、`BackupPage.test.tsx` 16 → 18
+  （+2：开关载入/切换保存/忙碌与成功状态、保存失败告警与保留选择）。其余既有测试保持通过。
+- **限制与边界**：开关为库级全局设置，不按项目单独配置；仅控制打开/关闭/每日首次打开三类自动
+  备份，不影响迁移前备份、手动备份与恢复前快照；不提供独立于项目打开的后台定时备份、每 K 天
+  保留策略、恢复审计或自动备份时间窗口；关闭后已有的自动备份不会被删除；开关变更立即生效于
+  下一次打开/关闭。
+- **M21+ 推迟**：独立于打开的后台定时备份、自动备份开关的按项目覆盖、每 K 天保留策略、恢复
+  审计；跨服务商故障切换/降级、按功能/按任务重试策略、`Retry-After`/随机抖动、重试指标与告警；
+  故事医生批量动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除节点、排序/
+  重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与
+  合并；自动模型路由（启发式/按复杂度）、按功能/按项目选择不同服务商、L1 上下文 token 预算、
+  调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化
+  与字体/版式设置、封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成、DOCX
+  内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
+  LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；
+  新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M20，可选）**：见上方“手动冒烟（Electron）”步骤 47–48；本环境未执行 Electron
+  手动冒烟（不启动 Electron 且无真实 provider/key），M20 行为由 `registry.test.ts`、
+  `handlers.test.ts`、`BackupPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M19 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M20 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

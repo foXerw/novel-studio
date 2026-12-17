@@ -2624,7 +2624,35 @@ M19 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v4�
   同模型重试）；无按功能/按任务策略；无重试统计/审计；无活动项目也可配置；首次已被服务端计费的
   超时重试可能重复计费；取消不中断进行中的 HTTP 请求。
 - **M20+ 推迟**：跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标；其余同
-  §4.25 的 M19+ 列表中未在 M19 落地者。
+  §4.25 的 M19+ 列表中未在 M19 落地者（自动备份开关已在 M20 落地，见 §4.27）。
+
+### 4.27 M20 自动备份开关
+
+M20 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v4）、不新增依赖，IPC 88 → 90。
+
+- **存储（`library.db.app_settings`）**：键 `backup.autoEnabled`，值为 JSON 布尔（默认开启）。
+  `ProjectRegistry.getBackupAutoBackup()`：缺失、非布尔、损坏 JSON 均回退 `true`；
+  `setBackupAutoBackup(enabled)`：`typeof enabled !== 'boolean'` 抛
+  `INVALID_INPUT('自动备份设置无效')`，否则标准 upsert 写入 JSON 布尔并更新 `updated_at`，
+  返回 `enabled`。
+- **门禁**：`openProject(projectId, autoBackup=true)` 中仅当 `getBackupAutoBackup()` 为真才创建
+  `daily`（当日首份且无当日 daily 时）或 `auto_open`；旧 schema 项目的 `pre_migration` 严格备份
+  始终执行（开关关闭时迁移后也不创建当日 `daily`）；`closeActive(true)` 仅当开关为真才创建
+  `auto_close`；`closeActive(false)`、`openProject(..., false)`（内部恢复流程）本就跳过；手动
+  `backup()`、`restoreBackup()` 的 `pre_restore` 快照、`pruneBackups` 与锁定规则不受影响。
+- **IPC**：`backups:getAutoBackup`（void → `BackupAutoBackupView { autoBackup: boolean }`）、
+  `backups:setAutoBackup`（`SetBackupAutoBackupInput { autoBackup: boolean }` → 视图）；严格布尔
+  schema，非法载荷 `INVALID_INPUT('输入参数无效')`；两个通道均要求活动项目
+  （`NO_ACTIVE_PROJECT`）。
+- **界面（`BackupPage`）**：初始载入与 `backups.list` 并行调用 `getAutoBackup`；“备份与恢复”卡片
+  新增复选框 `启用自动备份`（`checked` 绑定本地状态，任一操作进行中禁用，变更时清除该区块的
+  成功/错误提示）、说明文案（手动备份、迁移前备份与恢复前备份不受影响）、按钮
+  `保存自动备份设置`/`保存中…`（保存中纳入 `anyBusy`，其余操作按钮随之禁用）、成功提示
+  `自动备份设置已保存`、失败告警 `保存失败` + 原因（保留用户选择以便重试）。
+- **限制**：库级全局开关、不按项目覆盖；不删除已存在的自动备份；不提供后台定时备份、K 天保留、
+  恢复审计或时间窗口；开关在下一次打开/关闭时生效。
+- **M21+ 推迟**：独立于打开的后台定时备份、按项目覆盖开关、每 K 天保留策略、恢复审计；其余同
+  §4.26 的 M20+ 列表中未在 M20 落地者。
 
 ---
 
