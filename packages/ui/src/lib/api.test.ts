@@ -541,6 +541,19 @@ const INVOCATIONS: Invocation[] = [
     payload: { feature: 'generation', model: 'gen-model' }
   },
   {
+    name: 'ai.getProjectFeatureModels',
+    run: (api) => api.ai.getProjectFeatureModels(),
+    channel: 'ai:getProjectFeatureModels',
+    payload: undefined
+  },
+  {
+    name: 'ai.setProjectFeatureModel',
+    run: (api) =>
+      api.ai.setProjectFeatureModel({ feature: 'blueprint', model: 'project-bp' }),
+    channel: 'ai:setProjectFeatureModel',
+    payload: { feature: 'blueprint', model: 'project-bp' }
+  },
+  {
     name: 'cost.getPricing',
     run: (api) => api.cost.getPricing(),
     channel: 'cost:getPricing',

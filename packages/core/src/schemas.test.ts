@@ -49,6 +49,7 @@ import type {
   ManuscriptChapterPreview,
   ModelPriceView,
   ManuscriptPreviewView,
+  ProjectFeatureModelView,
   PickPathInput,
   PickPathKind,
   ProjectArchiveView,

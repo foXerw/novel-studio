@@ -40,6 +40,7 @@ import {
   PickPathInputSchema,
   ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
+  ProjectFeatureModelViewSchema,
   ProjectSummarySchema,
   ReviewInboxViewSchema,
   SaveModelPriceInputSchema,
@@ -77,6 +78,7 @@ import {
   type PickPathInput,
   type ProjectArchiveView,
   type ProjectCreateInput,
+  type ProjectFeatureModelView,
   type ProjectSummary,
   type ReviewInboxView,
   type StoryDoctorRunDetailView,
@@ -153,8 +155,16 @@ export interface AiSettingsLike {
   setProviderEnabled(providerId: string, enabled: boolean): Promise<AiSettingsView>
   getFeatureModels(): Promise<AiFeatureModelView[]>
   setFeatureModel(input: SetAiFeatureModelInput): Promise<AiFeatureModelView[]>
+  getProjectFeatureModels(projectDb: SqliteDatabase): Promise<ProjectFeatureModelView[]>
+  setProjectFeatureModel(
+    projectDb: SqliteDatabase,
+    input: SetAiFeatureModelInput
+  ): Promise<ProjectFeatureModelView[]>
   resolve(providerId?: string, modelOverride?: string): Promise<AiResolvedProvider>
-  resolveForFeature(feature: AiRoutingFeature): Promise<AiResolvedProvider>
+  resolveForFeature(
+    feature: AiRoutingFeature,
+    projectDb?: SqliteDatabase
+  ): Promise<AiResolvedProvider>
 }
 
 export interface IpcHandlerDeps {
@@ -354,6 +364,9 @@ const BackupListViewOutput: z.ZodType<BackupListView> = BackupListViewSchema
 const ProjectArchiveViewOutput: z.ZodType<ProjectArchiveView> = ProjectArchiveViewSchema
 const ModelPriceListOutput: z.ZodType<ModelPriceView[]> = z.array(ModelPriceViewSchema)
 const FeatureModelListOutput: z.ZodType<AiFeatureModelView[]> = z.array(AiFeatureModelViewSchema)
+const ProjectFeatureModelListOutput: z.ZodType<ProjectFeatureModelView[]> = z.array(
+  ProjectFeatureModelViewSchema
+)
 const GlobalBudgetViewOutput: z.ZodType<GlobalBudgetView> = GlobalBudgetViewSchema
 const BudgetOverviewViewOutput: z.ZodType<BudgetOverviewView> = BudgetOverviewViewSchema
 const VoidOutput = z.void()
@@ -494,7 +507,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     // Every AI job call resolves its feature-specific model and then passes
     // through the budget guard, so routing composes with the monthly limit.
     const resolveAi = async (feature: AiRoutingFeature): Promise<AiResolvedProvider> => {
-      const resolved = await deps.aiSettings.resolveForFeature(feature)
+      const resolved = await deps.aiSettings.resolveForFeature(feature, activeDb)
       return {
         ...resolved,
         provider: guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId)
@@ -839,6 +852,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       SetAiFeatureModelInputSchema,
       FeatureModelListOutput,
       (input) => deps.aiSettings.setFeatureModel(input)
+    ),
+
+    [IpcChannels.aiGetProjectFeatureModels]: handle(
+      VoidInput,
+      ProjectFeatureModelListOutput,
+      () => {
+        const active = requireActiveProject()
+        return deps.aiSettings.getProjectFeatureModels(active.db)
+      }
+    ),
+
+    [IpcChannels.aiSetProjectFeatureModel]: handle(
+      SetAiFeatureModelInputSchema,
+      ProjectFeatureModelListOutput,
+      (input) => {
+        const active = requireActiveProject()
+        return deps.aiSettings.setProjectFeatureModel(active.db, input)
+      }
     ),
 
     [IpcChannels.costGetPricing]: handle(VoidInput, ModelPriceListOutput, () =>

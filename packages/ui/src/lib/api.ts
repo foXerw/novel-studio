@@ -75,6 +75,10 @@ export interface UiApi {
     setFeatureModel(
       input: IpcInput<'ai:setFeatureModel'>
     ): Promise<IpcOutput<'ai:setFeatureModel'>>
+    getProjectFeatureModels(): Promise<IpcOutput<'ai:getProjectFeatureModels'>>
+    setProjectFeatureModel(
+      input: IpcInput<'ai:setProjectFeatureModel'>
+    ): Promise<IpcOutput<'ai:setProjectFeatureModel'>>
   }
   cost: {
     getPricing(): Promise<IpcOutput<'cost:getPricing'>>
@@ -236,7 +240,9 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       setDefaultProvider: (input) => call('ai:setDefaultProvider', input),
       setProviderEnabled: (input) => call('ai:setProviderEnabled', input),
       getFeatureModels: () => call('ai:getFeatureModels', undefined),
-      setFeatureModel: (input) => call('ai:setFeatureModel', input)
+      setFeatureModel: (input) => call('ai:setFeatureModel', input),
+      getProjectFeatureModels: () => call('ai:getProjectFeatureModels', undefined),
+      setProjectFeatureModel: (input) => call('ai:setProjectFeatureModel', input)
     },
     cost: {
       getPricing: () => call('cost:getPricing', undefined),

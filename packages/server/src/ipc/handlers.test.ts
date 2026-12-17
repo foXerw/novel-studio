@@ -44,6 +44,7 @@ import {
   type LongReviewIssuePayload,
   type PickPathInput,
   type ProjectArchiveView,
+  type ProjectFeatureModelView,
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
@@ -426,9 +427,31 @@ class StubAiSettings implements AiSettingsLike {
     }))
   }
 
-  async resolveForFeature(feature: AiRoutingFeature): Promise<AiResolvedProvider> {
+  async resolveForFeature(feature: AiRoutingFeature, projectDb?: SqliteDatabase): Promise<AiResolvedProvider> {
     void feature
+    void projectDb
     return this.resolve()
+  }
+
+  async getProjectFeatureModels(projectDb: SqliteDatabase): Promise<ProjectFeatureModelView[]> {
+    void projectDb
+    return AI_ROUTING_FEATURES.map((feature) => ({
+      feature,
+      globalModel: null,
+      projectModel: null
+    }))
+  }
+
+  async setProjectFeatureModel(
+    projectDb: SqliteDatabase,
+    input: SetAiFeatureModelInput
+  ): Promise<ProjectFeatureModelView[]> {
+    void projectDb
+    return AI_ROUTING_FEATURES.map((feature) => ({
+      feature,
+      globalModel: null,
+      projectModel: feature === input.feature ? input.model : null
+    }))
   }
 }
 
@@ -1234,9 +1257,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 83 contracted channels', () => {
+  it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(83)
+    expect(channels).toHaveLength(85)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -5309,6 +5332,193 @@ describe('createIpcHandlers', () => {
       )
       expect(blocked.error).toBe('本月 AI 预算已用尽（已用 ¥0.00 / 预算 ¥0.00），本次调用已阻止')
       expect(provider.calls).toHaveLength(2)
+    })
+  })
+
+  describe('M15 project feature model override channels', () => {
+    const INTAKE_AI = {
+      premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
+      anchors: [
+        {
+          title: '雨夜初遇',
+          description: '少年第一次听见影子说话',
+          type: 'event',
+          hardness: 'must'
+        }
+      ],
+      gaps: ['影子的真实身份'],
+      directions: [
+        {
+          id: 'd1',
+          title: '光与影的平衡',
+          tone: '温暖而神秘',
+          summary: '少年学会与影子共存。'
+        }
+      ]
+    }
+    const providerA = {
+      id: 'pa',
+      name: '项目路由服务',
+      protocol: 'openai_compatible' as const,
+      baseUrl: 'https://a.example.com/v1',
+      apiKey: RAW_KEY,
+      defaultModel: 'default-model'
+    }
+    const expectedRows = (
+      overrides: Partial<Record<(typeof AI_ROUTING_FEATURES)[number], { globalModel?: string | null; projectModel?: string | null }>> = {}
+    ): ProjectFeatureModelView[] =>
+      AI_ROUTING_FEATURES.map((feature) => ({
+        feature,
+        globalModel: overrides[feature]?.globalModel ?? null,
+        projectModel: overrides[feature]?.projectModel ?? null
+      }))
+
+    it('lists, sets, clears, validates, and gates project feature overrides', async () => {
+      expect(await fixture.handlers[IpcChannels.aiGetProjectFeatureModels](undefined)).toEqual({
+        ok: true,
+        data: expectedRows()
+      })
+
+      await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+        feature: 'blueprint',
+        model: 'global-bp'
+      })
+      expect(await fixture.handlers[IpcChannels.aiGetProjectFeatureModels](undefined)).toEqual({
+        ok: true,
+        data: expectedRows({ blueprint: { globalModel: 'global-bp' } })
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.aiSetProjectFeatureModel]({
+          feature: 'blueprint',
+          model: '  project-bp  '
+        })
+      ).toEqual({
+        ok: true,
+        data: expectedRows({
+          blueprint: { globalModel: 'global-bp', projectModel: 'project-bp' }
+        })
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.aiSetProjectFeatureModel]({
+          feature: 'generation',
+          model: 'project-gen'
+        })
+      ).toEqual({
+        ok: true,
+        data: expectedRows({
+          blueprint: { globalModel: 'global-bp', projectModel: 'project-bp' },
+          generation: { projectModel: 'project-gen' }
+        })
+      })
+
+      expect(
+        await fixture.handlers[IpcChannels.aiSetProjectFeatureModel]({
+          feature: 'blueprint',
+          model: null
+        })
+      ).toEqual({
+        ok: true,
+        data: expectedRows({
+          blueprint: { globalModel: 'global-bp' },
+          generation: { projectModel: 'project-gen' }
+        })
+      })
+
+      for (const input of [
+        { feature: 'plan', model: 'm' },
+        { feature: 'blueprint', model: '   ' },
+        { feature: 'blueprint', model: 'x'.repeat(101) },
+        { feature: 'blueprint' },
+        { feature: 'blueprint', model: 'm', extra: true },
+        null
+      ]) {
+        expect(await fixture.handlers[IpcChannels.aiSetProjectFeatureModel](input)).toEqual(
+          INVALID_INPUT
+        )
+      }
+      expect(
+        await fixture.handlers[IpcChannels.aiGetProjectFeatureModels]({ extra: true })
+      ).toEqual(INVALID_INPUT)
+
+      fixture.registry.activeProject = null
+      expect(
+        await fixture.handlers[IpcChannels.aiGetProjectFeatureModels](undefined)
+      ).toEqual(NO_ACTIVE_PROJECT)
+      expect(
+        await fixture.handlers[IpcChannels.aiSetProjectFeatureModel]({
+          feature: 'blueprint',
+          model: 'm'
+        })
+      ).toEqual(NO_ACTIVE_PROJECT)
+    })
+
+    it('routes AI jobs by project override first, then global override, then provider default while keeping budget blocking', async () => {
+      const provider = new FakeAiProvider()
+      replaceFixture({ providerFactory: () => provider })
+      await fixture.handlers[IpcChannels.aiSaveSettings]({ provider: providerA })
+      await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+        feature: 'blueprint',
+        model: 'global-bp'
+      })
+      await fixture.handlers[IpcChannels.aiSetProjectFeatureModel]({
+        feature: 'blueprint',
+        model: 'project-bp'
+      })
+
+      const runIntake = async (seed: string): Promise<void> => {
+        provider.enqueue(INTAKE_AI, { inputTokens: 10, outputTokens: 5 })
+        const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed })
+        if (!started.ok) throw new Error('expected intake job to start')
+        await waitForJob(fixture.jobRepo, (started.data as JobRecord).id, 'done')
+      }
+
+      await runIntake('项目覆盖')
+      expect(provider.calls.map((call) => call.model)).toEqual(['project-bp'])
+      expect(fixture.usage.list(fixture.project.id)).toContainEqual(
+        expect.objectContaining({ feature: 'blueprint', model: 'project-bp' })
+      )
+
+      await fixture.handlers[IpcChannels.aiSetProjectFeatureModel]({
+        feature: 'blueprint',
+        model: null
+      })
+      await runIntake('全局覆盖')
+      expect(provider.calls.map((call) => call.model)).toEqual(['project-bp', 'global-bp'])
+      expect(fixture.usage.list(fixture.project.id)).toContainEqual(
+        expect.objectContaining({ feature: 'blueprint', model: 'global-bp' })
+      )
+
+      await fixture.handlers[IpcChannels.aiSetFeatureModel]({
+        feature: 'blueprint',
+        model: null
+      })
+      await runIntake('默认模型')
+      expect(provider.calls.map((call) => call.model)).toEqual([
+        'project-bp',
+        'global-bp',
+        'default-model'
+      ])
+
+      // Budget blocking still applies to the project-routed provider.
+      await fixture.handlers[IpcChannels.aiSetProjectFeatureModel]({
+        feature: 'blueprint',
+        model: 'project-bp-blocked'
+      })
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: 0,
+        enforcement: 'block'
+      })
+      const blockedStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '阻断' })
+      if (!blockedStart.ok) throw new Error('expected intake job to start')
+      const blocked = await waitForJob(
+        fixture.jobRepo,
+        (blockedStart.data as JobRecord).id,
+        'error'
+      )
+      expect(blocked.error).toBe('本月 AI 预算已用尽（已用 ¥0.00 / 预算 ¥0.00），本次调用已阻止')
+      expect(provider.calls).toHaveLength(3)
     })
   })
 

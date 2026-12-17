@@ -36,6 +36,7 @@ import type {
   ManuscriptPreviewView,
   ModelPriceView,
   PlanItemRow,
+  ProjectFeatureModelView,
   ProjectArchiveView,
   ProjectReviewIssueView,
   ProjectReviewRunView,
@@ -159,6 +160,28 @@ export function makeFeatureModelList(
   return AI_ROUTING_FEATURES.map((feature) => ({
     feature,
     model: models[feature] ?? null
+  }))
+}
+
+export function makeProjectFeatureModelView(
+  overrides: Partial<ProjectFeatureModelView> = {}
+): ProjectFeatureModelView {
+  return { feature: 'blueprint', globalModel: null, projectModel: null, ...overrides }
+}
+
+/** One row per routing feature with optional global/project model maps. */
+export function makeProjectFeatureModelList(
+  models: Partial<
+    Record<
+      ProjectFeatureModelView['feature'],
+      { globalModel?: string | null; projectModel?: string | null }
+    >
+  > = {}
+): ProjectFeatureModelView[] {
+  return AI_ROUTING_FEATURES.map((feature) => ({
+    feature,
+    globalModel: models[feature]?.globalModel ?? null,
+    projectModel: models[feature]?.projectModel ?? null
   }))
 }
 
@@ -915,6 +938,8 @@ export interface MockAiOverrides {
   setProviderEnabled?: UiApi['ai']['setProviderEnabled']
   getFeatureModels?: UiApi['ai']['getFeatureModels']
   setFeatureModel?: UiApi['ai']['setFeatureModel']
+  getProjectFeatureModels?: UiApi['ai']['getProjectFeatureModels']
+  setProjectFeatureModel?: UiApi['ai']['setProjectFeatureModel']
 }
 
 export interface MockCostOverrides {
@@ -1130,6 +1155,15 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       (async (input) =>
         makeFeatureModelList({
           [input.feature]: input.model === null ? null : input.model.trim()
+        })),
+    getProjectFeatureModels: ai.getProjectFeatureModels ?? (async () => makeProjectFeatureModelList()),
+    setProjectFeatureModel:
+      ai.setProjectFeatureModel ??
+      (async (input) =>
+        makeProjectFeatureModelList({
+          [input.feature]: {
+            projectModel: input.model === null ? null : input.model.trim()
+          }
         }))
   }
 
