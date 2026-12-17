@@ -49,7 +49,7 @@ function replaceUnsafeFilenameChars(title: string): string {
  * `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, matched case-insensitively as
  * the whole stem or before the first dot) are prefixed with `_`.
  */
-export function safeBookFileName(title: string, format: 'docx' | 'epub'): string {
+export function safeBookFileName(title: string, format: 'docx' | 'epub' | 'pdf'): string {
   const replaced = replaceUnsafeFilenameChars(title)
   const cleaned = replaced.trim().replace(/[. ]+$/, '')
   let stem = cleaned

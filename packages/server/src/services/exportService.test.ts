@@ -14,7 +14,8 @@ import {
   AppError,
   ExportRecordViewSchema,
   ExportResultViewSchema,
-  newId
+  newId,
+  type ExportFormat
 } from '@novel-studio/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
@@ -24,9 +25,13 @@ import { ExportRecordRepository } from '../repositories/exportRecordRepository'
 import { ExportRepository } from '../repositories/exportRepository'
 import { ImpactRepository } from '../repositories/impactRepository'
 import { ExportService } from './exportService'
+import { PDF_FONT_NOT_FOUND_MESSAGE } from './pdfFont'
+import { buildTestTrueTypeFont, decodePdfTextForTest } from './pdfTestUtils'
+import { parseTrueTypeFont, type TrueTypeFont } from './truetypeFont'
 
 const BASE_TIME = '2026-01-01T00:00:00.000Z'
 const LATER_TIME = '2026-01-02T00:00:00.000Z'
+const TEST_PDF_FONT: TrueTypeFont = parseTrueTypeFont(buildTestTrueTypeFont())
 
 interface Fixture {
   root: string
@@ -64,7 +69,9 @@ function insertLibraryProject(
     .run(id, name, folderPath, BASE_TIME, BASE_TIME)
 }
 
-function createFixture(options: { seed?: boolean } = {}): Fixture {
+function createFixture(
+  options: { seed?: boolean; loadPdfFont?: () => TrueTypeFont } = {}
+): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'novel-studio-export-service-'))
   const projectFolder = join(root, 'project')
   mkdirSync(projectFolder, { recursive: true })
@@ -88,7 +95,8 @@ function createFixture(options: { seed?: boolean } = {}): Fixture {
     projectFolder,
     exports: exportsRepo,
     repository: repo,
-    impact
+    impact,
+    loadPdfFont: options.loadPdfFont ?? (() => TEST_PDF_FONT)
   })
   const fixture: Fixture = {
     root,
@@ -1379,6 +1387,78 @@ describe('ExportService', () => {
     expect(ExportRecordViewSchema.parse(rows[0])).toEqual(rows[0])
   })
 
+  it('writes a pdf book with embedded font, manifest, and a done ledger row', async () => {
+    const fixture = createFixture()
+    const result = await fixture.service.exportSnapshot({ format: 'pdf' })
+
+    expect(ExportResultViewSchema.parse(result)).toEqual(result)
+    expect(result.format).toBe('pdf')
+    expect(result.status).toBe('done')
+    expect(dirname(result.path)).toBe(join(fixture.projectFolder, 'exports'))
+    expect(Number.isNaN(Date.parse(result.createdAt))).toBe(false)
+    expect(existsSync(result.path)).toBe(true)
+
+    expect(await listRelativeFiles(result.path)).toEqual([
+      'manifest.json',
+      '星海拾遗.pdf'
+    ])
+
+    const manifestRaw = await readFile(join(result.path, 'manifest.json'), 'utf8')
+    const manifest = JSON.parse(manifestRaw) as {
+      schemaVersion: number
+      projectId: string
+      title: string
+      format: string
+      exportedAt: string
+      files: string[]
+    }
+    expect(manifest.exportedAt).toMatch(ISO_PATTERN)
+    const expectedManifest = {
+      schemaVersion: 1,
+      projectId: fixture.projectId,
+      title: '星海拾遗',
+      format: 'pdf',
+      exportedAt: manifest.exportedAt,
+      files: ['manifest.json', '星海拾遗.pdf']
+    }
+    expect(manifest).toEqual(expectedManifest)
+    expect(manifestRaw).toBe(`${JSON.stringify(expectedManifest, null, 2)}\n`)
+
+    const book = await readFile(join(result.path, '星海拾遗.pdf'))
+    expect(book.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4')
+    const normalizedText = decodePdfTextForTest(book).replace(/\s+/g, '')
+    expect(normalizedText).toContain('星海拾遗')
+    expect(normalizedText).toContain('第1章第一章雨夜')
+    expect(normalizedText).toContain('雨夜降临。')
+    expect(normalizedText).toContain('##第一节')
+    expect(normalizedText).toContain('影子开口了。')
+    expect(normalizedText).toContain('第2章第二章无光之城')
+    expect(normalizedText).toContain('第二章正文。')
+    for (const excluded of [
+      '旧定稿正文',
+      '草稿正文不应导出',
+      '第三章 草稿',
+      '草稿摘要不应导出',
+      '旧事实'
+    ]) {
+      expect(normalizedText).not.toContain(excluded.replace(/\s+/g, ''))
+    }
+
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toEqual([
+      {
+        id: result.id,
+        projectId: fixture.projectId,
+        format: 'pdf',
+        path: result.path,
+        status: 'done',
+        error: null,
+        createdAt: result.createdAt
+      }
+    ])
+    expect(ExportRecordViewSchema.parse(rows[0])).toEqual(rows[0])
+  })
+
   it('escapes XML and uses safe book filenames when exporting docx and epub', async () => {
     const fixture = createFixture({ seed: false })
     const sqlite = fixture.projectSqlite
@@ -1618,38 +1698,30 @@ describe('ExportService', () => {
     ])
   })
 
-  it('validates the format before the impact gate', async () => {
+  it('rejects unknown formats before the impact gate and ledger start', async () => {
     const fixture = createFixture()
     insertImpactItem(fixture, { severity: 'blocker', status: 'pending' })
     const overviewSpy = vi.spyOn(fixture.impact, 'getOverview')
 
     const error = await captureExportError(
-      fixture.service.exportSnapshot({ format: 'pdf' })
+      fixture.service.exportSnapshot({ format: 'txt' as ExportFormat })
     )
     expect(error).toBeInstanceOf(AppError)
     expect(error.code).toBe('INVALID_INPUT')
-    expect(error.message).toBe('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')
+    expect(error.message).toBe('只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照')
     expect(overviewSpy).not.toHaveBeenCalled()
-    const rows = fixture.exportsRepo.list()
-    expect(rows).toHaveLength(1)
-    expect(rows.map((row) => row.format)).toEqual(['pdf'])
-    expect(rows[0]).toMatchObject({
-      status: 'error',
-      error: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
-    })
-    expect(dirname(rows[0]!.path)).toBe(join(fixture.projectFolder, 'exports'))
-    expect(existsSync(rows[0]!.path)).toBe(false)
+    expect(fixture.exportsRepo.list()).toEqual([])
     expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
   })
 
-  it('gates docx and epub exports on pending blockers and allows them after resolution', async () => {
+  it('gates docx, epub, and pdf exports on pending blockers and allows them after resolution', async () => {
     const fixture = createFixture()
     const blockerId = insertImpactItem(fixture, {
       severity: 'blocker',
       status: 'pending'
     })
 
-    for (const format of ['docx', 'epub'] as const) {
+    for (const format of ['docx', 'epub', 'pdf'] as const) {
       const error = await captureExportError(
         fixture.service.exportSnapshot({ format })
       )
@@ -1658,8 +1730,8 @@ describe('ExportService', () => {
       expect(error.message).toBe('存在未解决的高严重度一致性影响项，暂不能导出')
     }
     const blockedRows = fixture.exportsRepo.list(fixture.projectId)
-    expect(blockedRows).toHaveLength(2)
-    expect(blockedRows.map((row) => row.format).sort()).toEqual(['docx', 'epub'])
+    expect(blockedRows).toHaveLength(3)
+    expect(blockedRows.map((row) => row.format).sort()).toEqual(['docx', 'epub', 'pdf'])
     expect(
       blockedRows.every(
         (row) =>
@@ -1679,16 +1751,19 @@ describe('ExportService', () => {
 
     const docx = await fixture.service.exportSnapshot({ format: 'docx' })
     const epub = await fixture.service.exportSnapshot({ format: 'epub' })
+    const pdf = await fixture.service.exportSnapshot({ format: 'pdf' })
     expect(docx).toMatchObject({ status: 'done', format: 'docx' })
     expect(epub).toMatchObject({ status: 'done', format: 'epub' })
+    expect(pdf).toMatchObject({ status: 'done', format: 'pdf' })
     expect(existsSync(join(docx.path, '星海拾遗.docx'))).toBe(true)
     expect(existsSync(join(epub.path, '星海拾遗.epub'))).toBe(true)
+    expect(existsSync(join(pdf.path, '星海拾遗.pdf'))).toBe(true)
     const doneRows = fixture.exportsRepo
       .list(fixture.projectId)
       .filter((row) => row.status === 'done')
-    expect(doneRows.map((row) => row.format).sort()).toEqual(['docx', 'epub'])
+    expect(doneRows.map((row) => row.format).sort()).toEqual(['docx', 'epub', 'pdf'])
     expect(doneRows.map((row) => row.path).sort()).toEqual(
-      [docx.path, epub.path].sort()
+      [docx.path, epub.path, pdf.path].sort()
     )
   })
 
@@ -1787,6 +1862,31 @@ describe('ExportService', () => {
     expect(dirname(row.path)).toBe(exportsPath)
     expect(existsSync(row.path)).toBe(false)
     expect(lstatSync(exportsPath).isFile()).toBe(true)
+  })
+
+  it('records the font discovery error and throws INTERNAL when no PDF font is available', async () => {
+    const fixture = createFixture({
+      loadPdfFont: () => {
+        throw new AppError('INVALID_INPUT', PDF_FONT_NOT_FOUND_MESSAGE)
+      }
+    })
+
+    const error = await captureExportError(
+      fixture.service.exportSnapshot({ format: 'pdf' })
+    )
+    expect(error).toBeInstanceOf(AppError)
+    expect(error.code).toBe('INTERNAL')
+    expect(error.message).toBe('导出失败，请稍后重试')
+
+    const rows = fixture.exportsRepo.list(fixture.projectId)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      format: 'pdf',
+      status: 'error',
+      error: PDF_FONT_NOT_FOUND_MESSAGE
+    })
+    expect(existsSync(rows[0]!.path)).toBe(false)
+    expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
   })
 
   it('still throws the typed INTERNAL error when recording the failure row fails', async () => {

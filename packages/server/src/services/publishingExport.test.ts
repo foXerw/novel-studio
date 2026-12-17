@@ -188,6 +188,15 @@ const SAMPLE_CHAPTERS: PublishingChapter[] = [
 ]
 
 describe('safeBookFileName', () => {
+  it('supports the pdf extension with the same safety rules', () => {
+    expect(safeBookFileName('星海拾遗', 'pdf')).toBe('星海拾遗.pdf')
+    expect(safeBookFileName('a/b:c*?', 'pdf')).toBe('a_b_c__.pdf')
+    expect(safeBookFileName('', 'pdf')).toBe('book.pdf')
+    expect(safeBookFileName('CON', 'pdf')).toBe('_CON.pdf')
+    expect(safeBookFileName('长'.repeat(70), 'pdf')).toBe(`${'长'.repeat(60)}.pdf`)
+    expect(safeBookFileName('..\\..\\evil', 'pdf')).toBe('.._.._evil.pdf')
+  })
+
   it('replaces unsafe and control characters and appends the format extension', () => {
     expect(safeBookFileName('星海拾遗', 'docx')).toBe('星海拾遗.docx')
     expect(safeBookFileName('星海拾遗', 'epub')).toBe('星海拾遗.epub')

@@ -14,11 +14,14 @@ import type {
   ExportSnapshotData
 } from '../repositories/exportRepository'
 import type { ImpactRepository } from '../repositories/impactRepository'
+import { discoverPdfFont } from './pdfFont'
+import { buildPdfBuffer } from './pdfExport'
 import {
   buildDocxBuffer,
   buildEpubBuffer,
   safeBookFileName
 } from './publishingExport'
+import type { TrueTypeFont } from './truetypeFont'
 
 /** Dependencies for `ExportService`. */
 export interface ExportServiceDeps {
@@ -27,6 +30,8 @@ export interface ExportServiceDeps {
   exports: ExportRecordRepository
   repository: ExportRepository
   impact: ImpactRepository
+  /** Injectable PDF font loader (defaults to system TrueType font discovery). */
+  loadPdfFont?: () => TrueTypeFont
 }
 
 interface ExportFile {
@@ -34,7 +39,14 @@ interface ExportFile {
   content: string | Buffer
 }
 
-const UNSUPPORTED_FORMAT_MESSAGE = '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
+const UNSUPPORTED_FORMAT_MESSAGE = '只支持导出 Markdown、JSON、DOCX、ePub 或 PDF 快照'
+const SUPPORTED_FORMATS: ReadonlySet<ExportFormat> = new Set([
+  'markdown',
+  'json',
+  'docx',
+  'epub',
+  'pdf'
+])
 const BLOCKER_GATE_MESSAGE = '存在未解决的高严重度一致性影响项，暂不能导出'
 const NO_CANON_CHAPTERS_MESSAGE = '没有可导出的已定稿章节'
 const EXPORT_FAILED_MESSAGE = '导出失败，请稍后重试'
@@ -248,11 +260,45 @@ function buildEpubFiles(
   ]
 }
 
+function buildPdfFiles(
+  snapshot: ExportSnapshotData,
+  projectId: string,
+  exportedAt: string,
+  loadPdfFont: () => TrueTypeFont
+): ExportFile[] {
+  const bookFile = safeBookFileName(snapshot.project.title, 'pdf')
+  const font = loadPdfFont()
+  const book = buildPdfBuffer({
+    title: snapshot.project.title,
+    chapters: snapshot.chapters.map((chapter) => ({
+      order: chapter.order,
+      title: chapter.title,
+      content: chapter.content
+    })),
+    font,
+    modifiedAt: new Date(exportedAt)
+  })
+  const files = [bookFile, 'manifest.json'].sort()
+  const manifest = {
+    schemaVersion: 1,
+    projectId,
+    title: snapshot.project.title,
+    format: 'pdf',
+    exportedAt,
+    files
+  }
+  return [
+    { relativePath: bookFile, content: book },
+    { relativePath: 'manifest.json', content: prettyJson(manifest) }
+  ]
+}
+
 function buildSnapshotFiles(
   format: ExportFormat,
   snapshot: ExportSnapshotData,
   projectId: string,
-  exportedAt: string
+  exportedAt: string,
+  loadPdfFont: () => TrueTypeFont
 ): ExportFile[] {
   switch (format) {
     case 'markdown':
@@ -263,6 +309,8 @@ function buildSnapshotFiles(
       return buildDocxFiles(snapshot, projectId, exportedAt)
     case 'epub':
       return buildEpubFiles(snapshot, projectId, exportedAt)
+    case 'pdf':
+      return buildPdfFiles(snapshot, projectId, exportedAt, loadPdfFont)
     default:
       throw new AppError('INVALID_INPUT', UNSUPPORTED_FORMAT_MESSAGE)
   }
@@ -302,6 +350,7 @@ export class ExportService {
   private readonly records: ExportRecordRepository
   private readonly repository: ExportRepository
   private readonly impact: ImpactRepository
+  private readonly loadPdfFont: () => TrueTypeFont
 
   constructor(deps: ExportServiceDeps) {
     this.projectId = deps.projectId
@@ -309,6 +358,7 @@ export class ExportService {
     this.records = deps.exports
     this.repository = deps.repository
     this.impact = deps.impact
+    this.loadPdfFont = deps.loadPdfFont ?? discoverPdfFont
   }
 
   /**
@@ -323,6 +373,9 @@ export class ExportService {
    */
   async exportSnapshot(input: { format: ExportFormat }): Promise<ExportResultView> {
     const { format } = input
+    if (!SUPPORTED_FORMATS.has(format)) {
+      throw new AppError('INVALID_INPUT', UNSUPPORTED_FORMAT_MESSAGE)
+    }
     const exportId = newId()
     const dir = join(this.projectFolder, 'exports', exportId)
     const exportedAt = nowIso()
@@ -355,28 +408,19 @@ export class ExportService {
     type PreflightResult = { snapshot: ExportSnapshotData } | { rejection: string }
     let preflight: PreflightResult
     try {
+      const overview = this.impact.getOverview()
       if (
-        format !== 'markdown' &&
-        format !== 'json' &&
-        format !== 'docx' &&
-        format !== 'epub'
+        overview.impactItems.some(
+          (item) => item.status === 'pending' && item.severity === 'blocker'
+        )
       ) {
-        preflight = { rejection: UNSUPPORTED_FORMAT_MESSAGE }
+        preflight = { rejection: BLOCKER_GATE_MESSAGE }
       } else {
-        const overview = this.impact.getOverview()
-        if (
-          overview.impactItems.some(
-            (item) => item.status === 'pending' && item.severity === 'blocker'
-          )
-        ) {
-          preflight = { rejection: BLOCKER_GATE_MESSAGE }
-        } else {
-          const collected = this.repository.collectSnapshot()
-          preflight =
-            collected.chapters.length === 0
-              ? { rejection: NO_CANON_CHAPTERS_MESSAGE }
-              : { snapshot: collected }
-        }
+        const collected = this.repository.collectSnapshot()
+        preflight =
+          collected.chapters.length === 0
+            ? { rejection: NO_CANON_CHAPTERS_MESSAGE }
+            : { snapshot: collected }
       }
     } catch (error) {
       return failInternal(error)
@@ -389,7 +433,13 @@ export class ExportService {
     const snapshot = preflight.snapshot
 
     try {
-      const files = buildSnapshotFiles(format, snapshot, this.projectId, exportedAt)
+      const files = buildSnapshotFiles(
+        format,
+        snapshot,
+        this.projectId,
+        exportedAt,
+        this.loadPdfFont
+      )
       await writeExportFiles(dir, files)
       this.records.finish(started.id, { status: 'done', error: null })
     } catch (error) {
