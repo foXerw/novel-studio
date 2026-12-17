@@ -47,6 +47,8 @@ import {
   SaveProjectBudgetInputSchema,
   AiRetryPolicyViewSchema,
   SetAiRetryPolicyInputSchema,
+  BackupAutoBackupViewSchema,
+  SetBackupAutoBackupInputSchema,
   SetBackupPinnedInputSchema,
   SetBackupRetentionInputSchema,
   StoryDoctorRunDetailViewSchema,
@@ -150,6 +152,8 @@ export interface ProjectRegistryLike {
   deleteBackup(backupId: string): void
   setBackupRetention(retention: number): number
   setBackupPinned(backupId: string, pinned: boolean): void
+  getBackupAutoBackup(): boolean
+  setBackupAutoBackup(enabled: boolean): boolean
 }
 
 export interface AiSettingsLike {
@@ -829,6 +833,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
         }
         deps.registry.setBackupPinned(input.backupId, input.pinned)
         return deps.registry.getBackupListView(active.summary.id)
+      }
+    ),
+
+    [IpcChannels.backupsGetAutoBackup]: handle(
+      VoidInput,
+      BackupAutoBackupViewSchema,
+      () => {
+        requireActiveProject()
+        return { autoBackup: deps.registry.getBackupAutoBackup() }
+      }
+    ),
+
+    [IpcChannels.backupsSetAutoBackup]: handle(
+      SetBackupAutoBackupInputSchema,
+      BackupAutoBackupViewSchema,
+      (input) => {
+        requireActiveProject()
+        return { autoBackup: deps.registry.setBackupAutoBackup(input.autoBackup) }
       }
     ),
 

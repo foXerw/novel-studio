@@ -177,6 +177,8 @@ class FakeProjectRegistry implements ProjectRegistryLike {
     deleteBackup: 0,
     setBackupRetention: 0,
     setBackupPinned: 0,
+    getBackupAutoBackup: 0,
+    setBackupAutoBackup: 0,
     getBackupListView: 0
   }
   readonly importedFolders: string[] = []
@@ -188,6 +190,7 @@ class FakeProjectRegistry implements ProjectRegistryLike {
   readonly restoredBackupIds: string[] = []
   readonly deletedBackupIds: string[] = []
   readonly pinnedRequests: Array<{ backupId: string; pinned: boolean }> = []
+  autoBackup = true
   retention = 5
   readonly backupViews = new Map<string, BackupListView>()
 
@@ -327,6 +330,17 @@ class FakeProjectRegistry implements ProjectRegistryLike {
         })
       }
     }
+  }
+
+  getBackupAutoBackup(): boolean {
+    this.calls.getBackupAutoBackup += 1
+    return this.autoBackup
+  }
+
+  setBackupAutoBackup(enabled: boolean): boolean {
+    this.calls.setBackupAutoBackup += 1
+    this.autoBackup = enabled
+    return this.autoBackup
   }
 
   setBackupPinned(backupId: string, pinned: boolean): void {
@@ -1294,7 +1308,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(88)
+    expect(channels).toHaveLength(90)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -4795,6 +4809,52 @@ describe('createIpcHandlers', () => {
       expect(await fixture.handlers[IpcChannels.backupsSetPinned](payload)).toEqual(INVALID_INPUT)
     }
     expect(fixture.registry.pinnedRequests).toHaveLength(2)
+  })
+
+  it('exposes and updates the automatic backup switch through the IPC envelope', async () => {
+    expect(await fixture.handlers[IpcChannels.backupsGetAutoBackup](undefined)).toEqual({
+      ok: true,
+      data: { autoBackup: true }
+    })
+    expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup]({ autoBackup: false })).toEqual({
+      ok: true,
+      data: { autoBackup: false }
+    })
+    expect(fixture.registry.autoBackup).toBe(false)
+    expect(await fixture.handlers[IpcChannels.backupsGetAutoBackup](undefined)).toEqual({
+      ok: true,
+      data: { autoBackup: false }
+    })
+    expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup]({ autoBackup: true })).toEqual({
+      ok: true,
+      data: { autoBackup: true }
+    })
+
+    for (const payload of [
+      undefined,
+      {},
+      { autoBackup: 'no' },
+      { autoBackup: 0 },
+      { autoBackup: null },
+      { autoBackup: false, extra: true },
+      null
+    ]) {
+      expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+    expect(await fixture.handlers[IpcChannels.backupsGetAutoBackup]({ extra: true })).toEqual(
+      INVALID_INPUT
+    )
+
+    fixture.registry.activeProject = null
+    expect(await fixture.handlers[IpcChannels.backupsGetAutoBackup](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup]({ autoBackup: false })).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(fixture.registry.autoBackup).toBe(true)
   })
 
   it('requires an active project for backup list, create, restore, delete, and retention', async () => {
