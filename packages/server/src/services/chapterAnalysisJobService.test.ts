@@ -5,6 +5,7 @@ import {
   AppError,
   newId,
   nowIso,
+  type AiRoutingFeature,
   type BlueprintDraft,
   type ChapterExtraction,
   type JobRecord
@@ -228,6 +229,7 @@ interface AnalysisJobFixture {
   usage: UsageRepository
   service: ChapterAnalysisJobService
   provider: FakeAiProvider
+  resolvedFeatures: AiRoutingFeature[]
 }
 
 function createFixture(): AnalysisJobFixture {
@@ -300,13 +302,17 @@ function createFixture(): AnalysisJobFixture {
   const runner = new JobRunner(projectSqlite)
   const usage = new UsageRepository(librarySqlite)
   const provider = new FakeAiProvider()
+  const resolvedFeatures: AiRoutingFeature[] = []
   const service = new ChapterAnalysisJobService({
     projectId,
     analysis,
     chapters: chapterService,
     jobs: runner,
     usage,
-    resolveAi: async () => ({ provider, model: 'test-model', providerId: 'provider-1' })
+    resolveAi: async (feature: AiRoutingFeature) => {
+      resolvedFeatures.push(feature)
+      return { provider, model: 'test-model', providerId: 'provider-1' }
+    }
   })
 
   return {
@@ -323,7 +329,8 @@ function createFixture(): AnalysisJobFixture {
     runner,
     usage,
     service,
-    provider
+    provider,
+    resolvedFeatures
   }
 }
 
@@ -534,4 +541,16 @@ describe('ChapterAnalysisJobService.startAnalyze', () => {
       dispose(fixture)
     }
   })
+  it('resolves the extraction feature for analysis jobs', async () => {
+    const fixture = createFixture()
+    try {
+      fixture.provider.enqueue(makeExtraction(fixture.ids), { inputTokens: 10, outputTokens: 5 })
+      const job = fixture.service.startAnalyze({ chapterId: fixture.chapterId })
+      await waitForJob(fixture, job.id, 'done')
+      expect(fixture.resolvedFeatures).toEqual(['extraction'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })

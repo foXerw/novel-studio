@@ -1,4 +1,9 @@
-import { AppError, type ChapterGenerateInput, type JobRecord } from '@novel-studio/core'
+import {
+  AppError,
+  type AiRoutingFeature,
+  type ChapterGenerateInput,
+  type JobRecord
+} from '@novel-studio/core'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
 import { UsageRepository } from '../ai/usage'
 import { JobRunner } from '../jobs/jobRunner'
@@ -13,7 +18,7 @@ export interface ChapterJobServiceDeps {
   analysis: ChapterAnalysisService
   jobs: JobRunner
   usage: UsageRepository
-  resolveAi: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
+  resolveAi: (feature: AiRoutingFeature) => Promise<{ provider: AiProvider; model: string; providerId: string }>
 }
 
 /**
@@ -59,7 +64,7 @@ export class ChapterJobService {
       jobInput,
       async (ctx) => {
         ctx.progress(0.05)
-        const resolved = await this.resolveAi()
+        const resolved = await this.resolveAi('generation')
         ctx.progress(0.15)
 
         const generated = await this.chapters.generateDraft({
@@ -77,16 +82,19 @@ export class ChapterJobService {
         }
         const revisionId = generated.revision.id
 
+        // Extraction is routed separately from generation: a job may draft
+        // with a strong model and analyze with a cheaper one.
+        const extractResolved = await this.resolveAi('extraction')
         // Analyze in the same job so Canon commit can require a ready revision.
         // An analysis failure keeps the saved draft and fails the job.
         await this.analysis.analyze({
           chapterId,
           revisionId,
-          provider: resolved.provider,
-          model: resolved.model,
+          provider: extractResolved.provider,
+          model: extractResolved.model,
           signal: ctx.signal,
           onUsage: (usage) => {
-            this.recordUsage(resolved, usage, 'extraction')
+            this.recordUsage(extractResolved, usage, 'extraction')
             // The extraction provider call has returned; L0/persistence follow.
             ctx.progress(0.85)
           }

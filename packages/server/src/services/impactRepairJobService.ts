@@ -1,6 +1,7 @@
 import {
   AppError,
   ChapterDraftSchema,
+  type AiRoutingFeature,
   type ImpactItemView,
   type JobRecord
 } from '@novel-studio/core'
@@ -28,7 +29,7 @@ export interface ImpactRepairJobServiceDeps {
   analysis: ChapterAnalysisService
   jobs: JobRunner
   usage: UsageRepository
-  resolveAi: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
+  resolveAi: (feature: AiRoutingFeature) => Promise<{ provider: AiProvider; model: string; providerId: string }>
 }
 
 /**
@@ -88,7 +89,7 @@ export class ImpactRepairJobService {
       { impactItemId },
       async (ctx) => {
         ctx.progress(0.05)
-        const resolved = await this.resolveAi()
+        const resolved = await this.resolveAi('impact')
         ctx.progress(0.15)
 
         // Re-check inside the handler: the item may have been resolved and the
@@ -137,16 +138,18 @@ export class ImpactRepairJobService {
         }
         ctx.progress(0.7)
 
+        // Analysis is routed separately from the repair draft itself.
+        const extractResolved = await this.resolveAi('extraction')
         // Analyze the draft so Canon commit can require a ready revision. An
         // analysis failure keeps the saved draft and fails the job.
         await this.analysis.analyze({
           chapterId,
           revisionId,
-          provider: resolved.provider,
-          model: resolved.model,
+          provider: extractResolved.provider,
+          model: extractResolved.model,
           signal: ctx.signal,
           onUsage: (usage) => {
-            this.recordUsage(resolved, usage, 'extraction')
+            this.recordUsage(extractResolved, usage, 'extraction')
             ctx.progress(0.9)
           }
         })

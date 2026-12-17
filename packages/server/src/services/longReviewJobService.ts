@@ -1,4 +1,4 @@
-import { AppError, type JobRecord } from '@novel-studio/core'
+import { AppError, type AiRoutingFeature, type JobRecord } from '@novel-studio/core'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
 import type { UsageRepository } from '../ai/usage'
 import type { JobRunner } from '../jobs/jobRunner'
@@ -11,7 +11,7 @@ export interface LongReviewJobServiceDeps {
   reviews: LongReviewService
   jobs: JobRunner
   usage: UsageRepository
-  resolveAi: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
+  resolveAi: (feature: AiRoutingFeature) => Promise<{ provider: AiProvider; model: string; providerId: string }>
 }
 
 /** Request for running a volume-level (L2) review. */
@@ -49,7 +49,7 @@ export class LongReviewJobService {
       { volumeId },
       async (ctx) => {
         ctx.progress(0.05)
-        const resolved = await this.resolveAi()
+        const resolved = await this.resolveAi('review_l2')
         ctx.progress(0.15)
 
         const inbox = await this.reviews.runVolume({
@@ -90,7 +90,7 @@ export class LongReviewJobService {
       {},
       async (ctx) => {
         ctx.progress(0.05)
-        const resolved = await this.resolveAi()
+        const resolved = await this.resolveAi('review_l3')
         ctx.progress(0.15)
 
         const inbox = await this.reviews.runBook({

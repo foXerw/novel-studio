@@ -5,6 +5,7 @@ import {
   AppError,
   newId,
   nowIso,
+  type AiRoutingFeature,
   type FactPredicate,
   type JobRecord,
   type NarrativeMode,
@@ -369,7 +370,7 @@ function createFixture(options: FixtureOptions = {}): JobFixture {
 function createJobService(
   fixture: JobFixture,
   provider: AiProvider,
-  options: { model?: string; providerId?: string } = {}
+  options: { model?: string; providerId?: string; features?: AiRoutingFeature[] } = {}
 ): StoryDoctorJobService {
   const model = options.model ?? 'test-model'
   const providerId = options.providerId ?? 'provider-1'
@@ -378,7 +379,10 @@ function createJobService(
     doctorService: fixture.doctorService,
     jobs: fixture.jobs,
     usage: fixture.usage,
-    resolveAi: async () => ({ provider, model, providerId })
+    resolveAi: async (feature: AiRoutingFeature) => {
+      options.features?.push(feature)
+      return { provider, model, providerId }
+    }
   })
 }
 
@@ -861,4 +865,15 @@ describe('StoryDoctorJobService.startProposal', () => {
     expect(fixture.usage.list(fixture.projectId)).toEqual([])
     expect(snapshotChapterContent(fixture)).toEqual(chaptersBefore)
   })
+  it('resolves the story_doctor feature for proposals', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    provider.enqueue(suppressResponse(), { inputTokens: 10, outputTokens: 5 })
+    const features: AiRoutingFeature[] = []
+    const service = createJobService(fixture, provider, { features })
+    const job = service.startProposal({ message: '移除林昼的灵视' })
+    await waitForJob(fixture, job.id, 'done')
+    expect(features).toEqual(['story_doctor'])
+  })
+
 })

@@ -1,5 +1,6 @@
 import {
   AppError,
+  type AiRoutingFeature,
   type BlueprintDirection,
   type BlueprintIntake,
   type JobRecord
@@ -14,7 +15,7 @@ export interface BlueprintJobServiceDeps {
   repo: BlueprintRepository
   jobs: JobRunner
   usage: UsageRepository
-  resolveAi: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
+  resolveAi: (feature: AiRoutingFeature) => Promise<{ provider: AiProvider; model: string; providerId: string }>
 }
 
 export interface StartBlueprintIntakeInput {
@@ -60,7 +61,7 @@ export class BlueprintJobService {
       jobInput,
       async (ctx) => {
         ctx.progress(0.05)
-        const resolved = await this.resolveAi()
+        const resolved = await this.resolveAi('blueprint')
         ctx.progress(0.2)
 
         const intake = await this.blueprint.intake({
@@ -87,7 +88,7 @@ export class BlueprintJobService {
       jobInput,
       async (ctx) => {
         ctx.progress(0.05)
-        const resolved = await this.resolveAi()
+        const resolved = await this.resolveAi('blueprint')
         ctx.progress(0.2)
 
         const draft = await this.blueprint.generate({

@@ -5,6 +5,7 @@ import {
   AppError,
   newId,
   nowIso,
+  type AiRoutingFeature,
   type BlueprintDraft,
   type ChapterContextPreview,
   type ChapterExtraction,
@@ -224,7 +225,7 @@ function commitChapter(
 
 interface RepairFixtureOptions {
   provider?: AiProvider
-  resolveAi?: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
+  resolveAi?: (feature: AiRoutingFeature) => Promise<{ provider: AiProvider; model: string; providerId: string }>
 }
 
 interface RepairFixture {
@@ -953,4 +954,42 @@ describe('ImpactRepairJobService.startRepair', () => {
       dispose(fixture)
     }
   })
+  it('resolves impact and extraction separately and records each model and usage row', async () => {
+    const provider = new FakeAiProvider()
+    const features: AiRoutingFeature[] = []
+    const fixture = createRepairFixture({
+      provider,
+      resolveAi: async (feature) => {
+        features.push(feature)
+        return {
+          provider,
+          model: feature === 'impact' ? 'impact-model' : 'extract-model',
+          providerId: 'provider-1'
+        }
+      }
+    })
+    try {
+      provider.enqueue(repairDraftResponse, { inputTokens: 120, outputTokens: 60, cachedTokens: 10 })
+      provider.enqueue(makeExtraction(fixture.heroId), { inputTokens: 80, outputTokens: 30 })
+      const job = fixture.service.startRepair(fixture.impactItemId)
+      const done = await waitForJob(fixture, job.id, 'done')
+      expect(features).toEqual(['impact', 'extraction'])
+      expect(provider.calls.map((call) => call.model)).toEqual(['impact-model', 'extract-model'])
+      const output = JSON.parse(done.outputJson ?? 'null') as { chapterId: string; revisionId: string }
+      expect(fixture.chapters.get(output.chapterId).revision).toMatchObject({
+        id: output.revisionId,
+        model: 'impact-model'
+      })
+      const rows = fixture.usage.list(fixture.projectId)
+      expect(rows).toContainEqual(
+        expect.objectContaining({ feature: 'impact', model: 'impact-model', providerId: 'provider-1' })
+      )
+      expect(rows).toContainEqual(
+        expect.objectContaining({ feature: 'extraction', model: 'extract-model', providerId: 'provider-1' })
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })

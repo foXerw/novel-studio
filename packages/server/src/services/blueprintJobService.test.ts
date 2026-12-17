@@ -5,6 +5,7 @@ import {
   AppError,
   newId,
   nowIso,
+  type AiRoutingFeature,
   type BlueprintDirection,
   type BlueprintDraft,
   type BlueprintIntake,
@@ -177,7 +178,7 @@ function dispose(fixture: JobServiceFixture): void {
 function createService(
   fixture: JobServiceFixture,
   provider: AiProvider,
-  options: { model?: string; providerId?: string } = {}
+  options: { model?: string; providerId?: string; features?: AiRoutingFeature[] } = {}
 ): BlueprintJobService {
   const model = options.model ?? 'test-model'
   const providerId = options.providerId ?? 'provider-1'
@@ -185,7 +186,10 @@ function createService(
     repo: fixture.repo,
     jobs: fixture.jobs,
     usage: fixture.usage,
-    resolveAi: async () => ({ provider, model, providerId })
+    resolveAi: async (feature: AiRoutingFeature) => {
+      options.features?.push(feature)
+      return { provider, model, providerId }
+    }
   })
 }
 
@@ -437,4 +441,26 @@ describe('BlueprintJobService generate', () => {
       dispose(fixture)
     }
   })
+  it('resolves the blueprint feature for intake and generate', async () => {
+    const fixture = createFixture()
+    try {
+      const provider = new FakeAiProvider()
+      const features: AiRoutingFeature[] = []
+      const service = createService(fixture, provider, { features })
+      provider.enqueue(intake, { inputTokens: 1, outputTokens: 1 })
+      const intakeJob = service.startIntake({ seed: '雨夜', projectId: fixture.projectId })
+      await waitForJob(fixture, intakeJob.id, 'done')
+      provider.enqueue(draft, { inputTokens: 1, outputTokens: 1 })
+      const generateJob = service.startGenerate({
+        intake,
+        direction: intake.directions[0]!,
+        projectId: fixture.projectId
+      })
+      await waitForJob(fixture, generateJob.id, 'done')
+      expect(features).toEqual(['blueprint', 'blueprint'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })

@@ -1,4 +1,4 @@
-import { AppError, type JobRecord } from '@novel-studio/core'
+import { AppError, type AiRoutingFeature, type JobRecord } from '@novel-studio/core'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
 import type { UsageRepository } from '../ai/usage'
 import type { JobRunner } from '../jobs/jobRunner'
@@ -19,7 +19,7 @@ export interface ChapterReviewJobServiceDeps {
   chapters: ChapterService
   jobs: JobRunner
   usage: UsageRepository
-  resolveAi: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
+  resolveAi: (feature: AiRoutingFeature) => Promise<{ provider: AiProvider; model: string; providerId: string }>
 }
 
 /**
@@ -62,7 +62,7 @@ export class ChapterReviewJobService {
       jobInput,
       async (ctx) => {
         ctx.progress(0.05)
-        const resolved = await this.resolveAi()
+        const resolved = await this.resolveAi('review_l1')
         ctx.progress(0.15)
 
         const reviewView = await this.review.run({

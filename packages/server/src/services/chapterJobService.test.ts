@@ -5,6 +5,7 @@ import {
   AppError,
   newId,
   nowIso,
+  type AiRoutingFeature,
   type BlueprintDraft,
   type ChapterExtraction,
   type JobRecord
@@ -133,7 +134,7 @@ interface JobFixtureOptions {
   /** Provider used by the job; defaults to a fake with one valid response queued. */
   provider?: AiProvider
   /** Override AI resolution so tests can force a setup failure. */
-  resolveAi?: () => Promise<{ provider: AiProvider; model: string; providerId: string }>
+  resolveAi?: (feature: AiRoutingFeature) => Promise<{ provider: AiProvider; model: string; providerId: string }>
 }
 
 interface JobFixture {
@@ -622,4 +623,47 @@ describe('ChapterJobService', () => {
       dispose(fixture)
     }
   })
+  it('resolves generation and extraction separately and records each model and usage row', async () => {
+    const provider = new FakeAiProvider()
+    const features: AiRoutingFeature[] = []
+    const fixture = createJobFixture({
+      provider,
+      resolveAi: async (feature) => {
+        features.push(feature)
+        return {
+          provider,
+          model: feature === 'generation' ? 'gen-model' : 'extract-model',
+          providerId: 'provider-1'
+        }
+      }
+    })
+    try {
+      const hero = fixture.projectSqlite
+        .prepare<[], { id: string }>("SELECT id FROM entities WHERE name = '林昼'")
+        .get()
+      if (hero === undefined) throw new Error('missing hero entity')
+      provider.enqueue(validDraftResponse, { inputTokens: 40, outputTokens: 20 })
+      provider.enqueue(makeExtraction(hero.id), { inputTokens: 80, outputTokens: 30 })
+
+      const job = fixture.jobs.startGenerate({ chapterId: fixture.chapterId })
+      const done = await waitForJob(fixture, job.id, 'done')
+      expect(features).toEqual(['generation', 'extraction'])
+      expect(provider.calls.map((call) => call.model)).toEqual(['gen-model', 'extract-model'])
+      const output = JSON.parse(done.outputJson ?? 'null') as { revisionId: string }
+      expect(fixture.chapters.get(fixture.chapterId).revision).toMatchObject({
+        id: output.revisionId,
+        model: 'gen-model'
+      })
+      const rows = fixture.usage.list(fixture.projectId)
+      expect(rows).toContainEqual(
+        expect.objectContaining({ feature: 'generation', model: 'gen-model', providerId: 'provider-1' })
+      )
+      expect(rows).toContainEqual(
+        expect.objectContaining({ feature: 'extraction', model: 'extract-model', providerId: 'provider-1' })
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })

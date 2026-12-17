@@ -5,6 +5,7 @@ import {
   AppError,
   newId,
   nowIso,
+  type AiRoutingFeature,
   type BlueprintDraft,
   type ChapterTime,
   type ExtractionCandidate,
@@ -217,6 +218,7 @@ interface LongReviewJobFixture {
   service: LongReviewJobService
   chapterIds: { c1: string; c2: string; c3: string }
   volumeIds: { v1: string; v2: string }
+  resolvedFeatures: AiRoutingFeature[]
 }
 
 const activeFixtures: LongReviewJobFixture[] = []
@@ -298,6 +300,7 @@ function createFixture(options: FixtureOptions = {}): LongReviewJobFixture {
   const usage = new UsageRepository(librarySqlite)
   const runner = new JobRunner(projectSqlite)
   const provider = new FakeAiProvider()
+  const resolvedFeatures: AiRoutingFeature[] = []
   const review = new LongReviewService({
     projectId,
     chapters,
@@ -310,7 +313,10 @@ function createFixture(options: FixtureOptions = {}): LongReviewJobFixture {
     reviews: review,
     jobs: runner,
     usage,
-    resolveAi: async () => ({ provider, model: 'review-model', providerId: 'provider-1' })
+    resolveAi: async (feature: AiRoutingFeature) => {
+      resolvedFeatures.push(feature)
+      return { provider, model: 'review-model', providerId: 'provider-1' }
+    }
   })
 
   const fixture: LongReviewJobFixture = {
@@ -328,7 +334,8 @@ function createFixture(options: FixtureOptions = {}): LongReviewJobFixture {
     review,
     service,
     chapterIds,
-    volumeIds
+    volumeIds,
+    resolvedFeatures
   }
   activeFixtures.push(fixture)
   return fixture
@@ -689,4 +696,15 @@ describe('LongReviewJobService.startBookReview', () => {
     expect(prompt).toContain('## 全书概要')
     expect(prompt).toContain('第一卷 雨夜启程')
   })
+  it('resolves review_l2 for volume reviews and review_l3 for book reviews', async () => {
+    const fixture = createFixture()
+    fixture.provider.enqueue({ issues: [] }, { inputTokens: 5, outputTokens: 2 })
+    const volumeJob = fixture.service.startVolumeReview({ volumeId: fixture.volumeIds.v1 })
+    await waitForJob(fixture, volumeJob.id, 'done')
+    fixture.provider.enqueue({ issues: [] }, { inputTokens: 5, outputTokens: 2 })
+    const bookJob = fixture.service.startBookReview()
+    await waitForJob(fixture, bookJob.id, 'done')
+    expect(fixture.resolvedFeatures).toEqual(['review_l2', 'review_l3'])
+  })
+
 })

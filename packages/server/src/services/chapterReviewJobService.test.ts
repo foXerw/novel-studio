@@ -5,6 +5,7 @@ import {
   AppError,
   newId,
   nowIso,
+  type AiRoutingFeature,
   type BlueprintDraft,
   type JobRecord,
   type L1IssuePayload
@@ -128,6 +129,7 @@ interface ReviewJobFixture {
   review: ChapterReviewService
   service: ChapterReviewJobService
   provider: FakeAiProvider
+  resolvedFeatures: AiRoutingFeature[]
 }
 
 function createFixture(): ReviewJobFixture {
@@ -186,13 +188,17 @@ function createFixture(): ReviewJobFixture {
   })
   const runner = new JobRunner(projectSqlite)
   const provider = new FakeAiProvider()
+  const resolvedFeatures: AiRoutingFeature[] = []
   const service = new ChapterReviewJobService({
     projectId,
     review,
     chapters: chapterService,
     jobs: runner,
     usage,
-    resolveAi: async () => ({ provider, model: 'review-model', providerId: 'provider-1' })
+    resolveAi: async (feature: AiRoutingFeature) => {
+      resolvedFeatures.push(feature)
+      return { provider, model: 'review-model', providerId: 'provider-1' }
+    }
   })
 
   return {
@@ -208,7 +214,8 @@ function createFixture(): ReviewJobFixture {
     usage,
     review,
     service,
-    provider
+    provider,
+    resolvedFeatures
   }
 }
 
@@ -413,4 +420,19 @@ describe('ChapterReviewJobService.startReview', () => {
       dispose(fixture)
     }
   })
+  it('resolves the review_l1 feature for chapter review jobs', async () => {
+    const fixture = createFixture()
+    try {
+      fixture.provider.enqueue({ issues: [makeIssue()] }, { inputTokens: 10, outputTokens: 5 })
+      const job = fixture.service.startReview({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId
+      })
+      await waitForJob(fixture, job.id, 'done')
+      expect(fixture.resolvedFeatures).toEqual(['review_l1'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })
