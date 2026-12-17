@@ -22,7 +22,6 @@ import type {
   ChapterRevisionView,
   ChapterView,
   ConsistencyOverview,
-  DeleteModelPriceInput,
   ExtractionCandidate,
   ExportRecordView,
   ExportResultView,
@@ -3081,7 +3080,8 @@ describe('UsageSummarySchema cost fields (M11)', () => {
     expect(
       UsageSummarySchema.safeParse({ ...validUsageSummary, costEstimate: -0.01 }).success
     ).toBe(false)
-    const { costEstimate: _omitted, ...withoutTotalCost } = validUsageSummary
+    const withoutTotalCost: Partial<UsageSummary> = { ...validUsageSummary }
+    delete withoutTotalCost.costEstimate
     expect(UsageSummarySchema.safeParse(withoutTotalCost).success).toBe(false)
     expect(
       UsageSummarySchema.safeParse({
