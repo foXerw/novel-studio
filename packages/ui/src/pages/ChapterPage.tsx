@@ -24,6 +24,7 @@ import { useJob } from '../hooks/useJob'
 import { UiError, type UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
 import { formatLastOpened, formatWordCount } from '../lib/format'
+import { diffLines, type DiffLineKind } from '../lib/textDiff'
 
 export interface ChapterPageProps {
   api: UiApi
@@ -122,6 +123,13 @@ const REVISION_SOURCE_LABELS: Record<ChapterRevisionSource, string> = {
 }
 
 const ROLLBACK_SUCCESS_NOTICE = '已创建回滚草稿：使用历史版本正文，请分析后定稿。'
+
+/** Sign column for the revision diff viewer (current revision → historical). */
+const DIFF_SIGNS: Record<DiffLineKind, string> = {
+  same: ' ',
+  added: '+',
+  removed: '-'
+}
 const ROLLBACK_DISABLED_HINT = '只有已定稿章节可以回滚'
 
 function formatCreatedAt(iso: string | null): string {
@@ -234,6 +242,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   const [historyNotice, setHistoryNotice] = useState<string | null>(null)
   const [rollbackConfirmId, setRollbackConfirmId] = useState<string | null>(null)
   const [rollbackBusy, setRollbackBusy] = useState(false)
+  const [diffRevisionId, setDiffRevisionId] = useState<string | null>(null)
 
   const contentId = useId()
   const planHeadingId = useId()
@@ -367,6 +376,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     setHistoryNotice(null)
     setRollbackConfirmId(null)
     setRollbackBusy(false)
+    setDiffRevisionId(null)
     rollbackInFlightRef.current = false
     historyRequestRef.current += 1
     historyLoadedChapterRef.current = null
@@ -575,6 +585,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
         ? historyTargetKey(current)
         : null
     setHistoryState({ status: 'loading' })
+    // A reload (rollback, commit, revision change) invalidates any open diff.
+    setDiffRevisionId(null)
 
     try {
       const revisions = await api.chapters.revisions({ chapterId: targetChapterId })
@@ -1562,6 +1574,18 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                       const rollbackDisabled = !isCanon || rollbackBusy
                       const model =
                         item.model !== null && item.model.trim().length > 0 ? item.model : null
+                      // Diffs compare the current saved revision (old side) to
+                      // the selected historical revision (new side).
+                      const currentContent = revision !== null ? revision.content : null
+                      const canDiff = !isCurrent && currentContent !== null
+                      const diffOpen = canDiff && diffRevisionId === item.id
+                      const diff =
+                        diffOpen && currentContent !== null
+                          ? diffLines(currentContent, item.content)
+                          : []
+                      const addedCount = diff.filter((line) => line.kind === 'added').length
+                      const removedCount = diff.filter((line) => line.kind === 'removed').length
+                      const hasDiffChanges = addedCount > 0 || removedCount > 0
                       return (
                         <li
                           key={item.id}
@@ -1629,6 +1653,54 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                                 </Button>
                               </div>
                             )
+                          ) : null}
+
+                          {canDiff ? (
+                            <div className="editor-history-actions">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={rollbackBusy}
+                                aria-expanded={diffOpen}
+                                onClick={() => setDiffRevisionId(diffOpen ? null : item.id)}
+                              >
+                                {diffOpen ? '收起差异' : '查看差异'}
+                              </Button>
+                            </div>
+                          ) : null}
+
+                          {diffOpen ? (
+                            <div
+                              className="editor-history-diff"
+                              role="region"
+                              aria-label={`版本差异：第 ${item.revisionNo} 版`}
+                            >
+                              <p className="editor-history-diff-title">
+                                {`版本差异（当前版本 → 第 ${item.revisionNo} 版）`}
+                              </p>
+                              <p className="editor-history-diff-summary">
+                                {`+${addedCount} 行 / -${removedCount} 行`}
+                              </p>
+                              {hasDiffChanges ? (
+                                <ul className="editor-history-diff-lines" aria-label="差异行">
+                                  {diff.map((line, index) => (
+                                    <li
+                                      key={`${line.kind}-${index}`}
+                                      className={`editor-history-diff-line editor-history-diff-${line.kind}`}
+                                    >
+                                      <span className="editor-history-diff-sign">
+                                        {DIFF_SIGNS[line.kind]}
+                                      </span>
+                                      <span className="editor-history-diff-text">
+                                        {line.text.length > 0 ? line.text : ' '}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="editor-history-diff-empty">两个版本内容相同。</p>
+                              )}
+                            </div>
                           ) : null}
                         </li>
                       )

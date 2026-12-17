@@ -1976,4 +1976,413 @@ describe('ChapterPage', () => {
     expect(revisions).toHaveBeenLastCalledWith({ chapterId: 'chapter-2' })
     expect(screen.queryByText('第 2 版')).not.toBeInTheDocument()
   })
+
+  function historyViewWithContent(
+    content: string,
+    id: string = 'rev-current',
+    revisionNo: number = 2
+  ): ChapterView {
+    return makeChapterView({
+      chapter: makeChapterDetail({
+        id: 'chapter-1',
+        title: '第一章 雨夜',
+        status: 'canon',
+        canonRevisionId: id,
+        wordCount: countCharacters(content)
+      }),
+      plan: PLAN,
+      revision: makeChapterRevision({
+        id,
+        chapterId: 'chapter-1',
+        revisionNo,
+        content,
+        status: 'canon',
+        wordCount: countCharacters(content),
+        analysisStatus: 'ready'
+      }),
+      summary: '林昼遇见旧友，铜铃示警。'
+    })
+  }
+
+  it('shows an inline diff between the current revision and a historical revision', async () => {
+    const currentContent = '第一行。\n第二行。\n第三行。'
+    const historicalContent = '第一行。\n旧的第二行。\n第三行。\n新增的第四行。'
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async () => [
+      makeChapterRevision({
+        id: 'rev-current',
+        chapterId: 'chapter-1',
+        revisionNo: 2,
+        content: currentContent,
+        status: 'canon',
+        wordCount: countCharacters(currentContent),
+        analysisStatus: 'ready'
+      }),
+      makeChapterRevision({
+        id: 'rev-1',
+        chapterId: 'chapter-1',
+        revisionNo: 1,
+        content: historicalContent,
+        status: 'superseded',
+        wordCount: countCharacters(historicalContent),
+        analysisStatus: 'none'
+      })
+    ])
+
+    renderEditor({ view: historyViewWithContent(currentContent), revisions })
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    const rows = within(panel).getAllByRole('listitem')
+    const historicalRow = rows[1]!
+    const toggle = within(historicalRow).getByRole('button', { name: '查看差异' })
+    expect(toggle).toBeEnabled()
+
+    fireEvent.click(toggle)
+
+    const region = within(panel).getByRole('region', { name: '版本差异：第 1 版' })
+    expect(within(region).getByText('版本差异（当前版本 → 第 1 版）')).toBeInTheDocument()
+    expect(within(region).getByText('+2 行 / -1 行')).toBeInTheDocument()
+    expect(within(historicalRow).getByRole('button', { name: '收起差异' })).toBeInTheDocument()
+
+    const list = within(region).getByRole('list', { name: '差异行' })
+    const diffRows = within(list).getAllByRole('listitem')
+    expect(diffRows).toHaveLength(5)
+    expect(diffRows[0]!.className).toBe('editor-history-diff-line editor-history-diff-same')
+    expect(diffRows[0]!).toHaveTextContent('第一行。')
+    expect(diffRows[1]!.className).toBe('editor-history-diff-line editor-history-diff-removed')
+    expect(diffRows[1]!).toHaveTextContent('-第二行。')
+    expect(diffRows[2]!.className).toBe('editor-history-diff-line editor-history-diff-added')
+    expect(diffRows[2]!).toHaveTextContent('+旧的第二行。')
+    expect(diffRows[3]!.className).toBe('editor-history-diff-line editor-history-diff-same')
+    expect(diffRows[3]!).toHaveTextContent('第三行。')
+    expect(diffRows[4]!.className).toBe('editor-history-diff-line editor-history-diff-added')
+    expect(diffRows[4]!).toHaveTextContent('+新增的第四行。')
+
+    // The diff is scoped to the selected historical revision only.
+    expect(
+      within(panel).queryByRole('region', { name: '版本差异：第 2 版' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('toggles diffs closed, hides the diff action on the current revision, and switches revisions', async () => {
+    const currentContent = '当前正文。'
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async () => [
+      makeChapterRevision({
+        id: 'rev-3',
+        chapterId: 'chapter-1',
+        revisionNo: 3,
+        content: '第三版正文。',
+        status: 'draft',
+        source: 'ai',
+        model: 'gpt-4o',
+        wordCount: countCharacters('第三版正文。'),
+        analysisStatus: 'none'
+      }),
+      makeChapterRevision({
+        id: 'rev-current',
+        chapterId: 'chapter-1',
+        revisionNo: 2,
+        content: currentContent,
+        status: 'canon',
+        source: 'human',
+        model: null,
+        wordCount: countCharacters(currentContent),
+        analysisStatus: 'ready'
+      }),
+      makeChapterRevision({
+        id: 'rev-1',
+        chapterId: 'chapter-1',
+        revisionNo: 1,
+        content: '第一版正文。',
+        status: 'superseded',
+        source: 'ai',
+        model: 'gpt-4o-mini',
+        wordCount: countCharacters('第一版正文。'),
+        analysisStatus: 'none'
+      })
+    ])
+
+    renderEditor({ view: historyViewWithContent(currentContent, 'rev-current'), revisions })
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    const rows = within(panel).getAllByRole('listitem')
+    expect(rows).toHaveLength(3)
+
+    // The current revision (第 2 版) has no diff action.
+    expect(within(rows[1]!).queryByRole('button', { name: '查看差异' })).not.toBeInTheDocument()
+    expect(within(rows[1]!).queryByRole('button', { name: '收起差异' })).not.toBeInTheDocument()
+
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: '查看差异' }))
+    expect(within(panel).getByRole('region', { name: '版本差异：第 3 版' })).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('button', { name: '收起差异' })).toBeInTheDocument()
+
+    // Opening another revision's diff switches the open region.
+    fireEvent.click(within(rows[2]!).getByRole('button', { name: '查看差异' }))
+    expect(
+      within(panel).queryByRole('region', { name: '版本差异：第 3 版' })
+    ).not.toBeInTheDocument()
+    expect(within(panel).getByRole('region', { name: '版本差异：第 1 版' })).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('button', { name: '查看差异' })).toBeInTheDocument()
+
+    // Activating the open revision's toggle collapses the diff.
+    fireEvent.click(within(rows[2]!).getByRole('button', { name: '收起差异' }))
+    expect(within(panel).queryByRole('region')).not.toBeInTheDocument()
+    expect(within(rows[2]!).getByRole('button', { name: '查看差异' })).toBeInTheDocument()
+  })
+
+  it('resets the open diff when the chapter id changes', async () => {
+    const chapter2 = makeChapterView({
+      chapter: makeChapterDetail({
+        id: 'chapter-2',
+        order: 2,
+        title: '第二章 回声',
+        status: 'drafting',
+        wordCount: countCharacters('第二章正文。')
+      }),
+      plan: { ...PLAN, id: 'chapter-2', title: '第二章 回声' },
+      revision: makeChapterRevision({
+        id: 'rev-2-2',
+        chapterId: 'chapter-2',
+        revisionNo: 2,
+        content: '第二章正文。',
+        status: 'draft',
+        source: 'ai',
+        wordCount: countCharacters('第二章正文。'),
+        analysisStatus: 'ready'
+      }),
+      summary: null
+    })
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async ({ chapterId }) =>
+      chapterId === 'chapter-1'
+        ? [
+            makeChapterRevision({
+              id: 'rev-canon',
+              chapterId: 'chapter-1',
+              revisionNo: 2,
+              content: '第一章当前正文。',
+              status: 'canon',
+              wordCount: countCharacters('第一章当前正文。'),
+              analysisStatus: 'ready'
+            }),
+            makeChapterRevision({
+              id: 'rev-1',
+              chapterId: 'chapter-1',
+              revisionNo: 1,
+              content: '第一章旧正文。',
+              status: 'superseded',
+              wordCount: countCharacters('第一章旧正文。'),
+              analysisStatus: 'none'
+            })
+          ]
+        : [
+            makeChapterRevision({
+              id: 'rev-2-2',
+              chapterId: 'chapter-2',
+              revisionNo: 2,
+              content: '第二章正文。',
+              status: 'draft',
+              source: 'ai',
+              wordCount: countCharacters('第二章正文。'),
+              analysisStatus: 'ready'
+            }),
+            makeChapterRevision({
+              id: 'rev-2-1',
+              chapterId: 'chapter-2',
+              revisionNo: 1,
+              content: '第二章旧正文。',
+              status: 'superseded',
+              source: 'ai',
+              wordCount: countCharacters('第二章旧正文。'),
+              analysisStatus: 'none'
+            })
+          ]
+    )
+    const api = mockApi({
+      chapters: {
+        get: async ({ chapterId }) =>
+          chapterId === 'chapter-1' ? historyViewWithContent('第一章当前正文。', 'rev-canon') : chapter2,
+        revisions
+      }
+    })
+    const onBack = vi.fn()
+
+    const { rerender } = render(
+      <ChapterPage api={api} chapterId="chapter-1" onBack={onBack} />
+    )
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    const rows = within(panel).getAllByRole('listitem')
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: '查看差异' }))
+    expect(within(panel).getByRole('region', { name: '版本差异：第 1 版' })).toBeInTheDocument()
+
+    rerender(<ChapterPage api={api} chapterId="chapter-2" onBack={onBack} />)
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('正文')).toHaveValue('第二章正文。')
+    )
+    expect(screen.queryByTestId('chapter-history')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+    const nextPanel = historyPanel()
+    expect(await within(nextPanel).findByText('第 1 版')).toBeInTheDocument()
+    const nextRows = within(nextPanel).getAllByRole('listitem')
+    expect(within(nextRows[1]!).getByRole('button', { name: '查看差异' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /版本差异/ })).not.toBeInTheDocument()
+  })
+
+  it('clears the open diff when version history reloads after a rollback', async () => {
+    const initialRevisions = [
+      makeChapterRevision({
+        id: 'rev-canon',
+        chapterId: 'chapter-1',
+        revisionNo: 2,
+        content: '当前定稿。',
+        status: 'canon',
+        source: 'human',
+        wordCount: countCharacters('当前定稿。'),
+        analysisStatus: 'ready'
+      }),
+      makeChapterRevision({
+        id: 'rev-1',
+        chapterId: 'chapter-1',
+        revisionNo: 1,
+        content: '历史正文。',
+        status: 'superseded',
+        source: 'ai',
+        model: 'gpt-4o-mini',
+        wordCount: countCharacters('历史正文。'),
+        analysisStatus: 'none'
+      })
+    ]
+    const updatedRevisions = [
+      makeChapterRevision({
+        id: 'rev-rollback',
+        chapterId: 'chapter-1',
+        revisionNo: 3,
+        content: '历史正文。',
+        status: 'draft',
+        source: 'human',
+        wordCount: countCharacters('历史正文。'),
+        analysisStatus: 'none',
+        diffSummary: '回滚自第 1 版'
+      }),
+      ...initialRevisions
+    ]
+    let resolveRollback: ((view: ChapterView) => void) | undefined
+    const pendingRollback = new Promise<ChapterView>((resolve) => {
+      resolveRollback = resolve
+    })
+    const rolledBackView = makeChapterView({
+      chapter: makeChapterDetail({
+        id: 'chapter-1',
+        title: '第一章 雨夜',
+        status: 'drafting',
+        canonRevisionId: 'rev-canon',
+        wordCount: countCharacters('历史正文。')
+      }),
+      plan: PLAN,
+      revision: makeChapterRevision({
+        id: 'rev-rollback',
+        chapterId: 'chapter-1',
+        revisionNo: 3,
+        parentRevisionId: 'rev-canon',
+        rootRevisionId: 'rev-canon',
+        content: '历史正文。',
+        status: 'draft',
+        source: 'human',
+        wordCount: countCharacters('历史正文。'),
+        analysisStatus: 'none',
+        diffSummary: '回滚自第 1 版'
+      }),
+      summary: '林昼遇见旧友，铜铃示警。'
+    })
+    const revisions = vi
+      .fn<UiApi['chapters']['revisions']>()
+      .mockResolvedValueOnce(initialRevisions)
+      .mockResolvedValueOnce(updatedRevisions)
+    const rollback = vi.fn<UiApi['chapters']['rollback']>(async () => pendingRollback)
+    const analysis = vi
+      .fn<UiApi['chapters']['analysis']>()
+      .mockResolvedValueOnce(readyAnalysis({ revisionId: 'rev-canon' }))
+      .mockResolvedValue(readyAnalysis({ revisionId: 'rev-rollback', status: 'none' }))
+    const review = vi.fn<UiApi['chapters']['review']>(async () => makeChapterReviewView())
+
+    renderEditor({
+      view: historyViewWithContent('当前定稿。', 'rev-canon'),
+      revisions,
+      rollback,
+      analysis,
+      review
+    })
+
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    const rows = within(panel).getAllByRole('listitem')
+    const supersededRow = rows[1]!
+    fireEvent.click(within(supersededRow).getByRole('button', { name: '查看差异' }))
+    expect(within(supersededRow).getByRole('region', { name: '版本差异：第 1 版' })).toBeInTheDocument()
+
+    fireEvent.click(within(supersededRow).getByRole('button', { name: '回滚到此版本' }))
+    fireEvent.click(within(panel).getByRole('button', { name: '确认回滚' }))
+
+    // A rollback in flight disables the diff toggle until history reloads.
+    expect(within(supersededRow).getByRole('button', { name: '收起差异' })).toBeDisabled()
+
+    await act(async () => {
+      resolveRollback?.(rolledBackView)
+    })
+
+    await waitFor(() => expect(revisions).toHaveBeenCalledTimes(2))
+    expect(await within(historyPanel()).findByText('第 3 版')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /版本差异/ })).not.toBeInTheDocument()
+  })
+
+  it('shows the identical-content message when a historical revision matches the current one', async () => {
+    const content = '同样的正文。'
+    const revisions = vi.fn<UiApi['chapters']['revisions']>(async () => [
+      makeChapterRevision({
+        id: 'rev-canon',
+        chapterId: 'chapter-1',
+        revisionNo: 2,
+        content,
+        status: 'canon',
+        wordCount: countCharacters(content),
+        analysisStatus: 'ready'
+      }),
+      makeChapterRevision({
+        id: 'rev-1',
+        chapterId: 'chapter-1',
+        revisionNo: 1,
+        content,
+        status: 'superseded',
+        wordCount: countCharacters(content),
+        analysisStatus: 'none'
+      })
+    ])
+
+    renderEditor({ view: historyViewWithContent(content, 'rev-canon'), revisions })
+    await screen.findByLabelText('正文')
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }))
+
+    const panel = historyPanel()
+    expect(await within(panel).findByText('第 1 版')).toBeInTheDocument()
+    const rows = within(panel).getAllByRole('listitem')
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: '查看差异' }))
+
+    const region = within(panel).getByRole('region', { name: '版本差异：第 1 版' })
+    expect(within(region).getByText('版本差异（当前版本 → 第 1 版）')).toBeInTheDocument()
+    expect(within(region).getByText('+0 行 / -0 行')).toBeInTheDocument()
+    expect(within(region).getByText('两个版本内容相同。')).toBeInTheDocument()
+    expect(within(region).queryByRole('list', { name: '差异行' })).not.toBeInTheDocument()
+  })
 })
