@@ -154,6 +154,8 @@ import type {
   ReviewInboxVolumeView,
   ReviewIssueView,
   ReviewRunView,
+  BackupAutoBackupView,
+  SetBackupAutoBackupInput,
   SetBackupPinnedInput,
   SetBackupRetentionInput,
   StaleChapterView,
@@ -1546,6 +1548,18 @@ export const SetBackupPinnedInputSchema: z.ZodType<SetBackupPinnedInput> = z
   .object({
     backupId: z.string().min(1),
     pinned: z.boolean()
+  })
+  .strict()
+
+export const BackupAutoBackupViewSchema: z.ZodType<BackupAutoBackupView> = z
+  .object({
+    autoBackup: z.boolean()
+  })
+  .strict()
+
+export const SetBackupAutoBackupInputSchema: z.ZodType<SetBackupAutoBackupInput> = z
+  .object({
+    autoBackup: z.boolean()
   })
   .strict()
 

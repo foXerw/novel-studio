@@ -1056,6 +1056,16 @@ export interface SetBackupPinnedInput {
   pinned: boolean
 }
 
+/** Whether automatic open/close/daily backups are enabled. */
+export interface BackupAutoBackupView {
+  autoBackup: boolean
+}
+
+/** Input for enabling or disabling automatic open/close/daily backups. */
+export interface SetBackupAutoBackupInput {
+  autoBackup: boolean
+}
+
 // ---------------------------------------------------------------------------
 // Cost, budgets, and multi-provider management (M11)
 // ---------------------------------------------------------------------------

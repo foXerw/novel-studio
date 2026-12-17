@@ -65,6 +65,8 @@ import type {
   AiRetryPolicyView,
   SetAiFeatureModelInput,
   SetAiRetryPolicyInput,
+  BackupAutoBackupView,
+  SetBackupAutoBackupInput,
   SetBackupPinnedInput,
   SetBackupRetentionInput,
   StaleChapterView,
@@ -144,6 +146,8 @@ import {
   ReviewRunViewSchema,
   SaveModelPriceInputSchema,
   SaveProjectBudgetInputSchema,
+  BackupAutoBackupViewSchema,
+  SetBackupAutoBackupInputSchema,
   SetBackupPinnedInputSchema,
   SetBackupRetentionInputSchema,
   StaleChapterViewSchema,
@@ -3253,6 +3257,23 @@ describe('AiRetryPolicyViewSchema / SetAiRetryPolicyInputSchema (M19)', () => {
     for (const shape of [{}, { maxRetries: 1, extra: true }, null, []]) {
       expect(AiRetryPolicyViewSchema.safeParse(shape).success).toBe(false)
       expect(SetAiRetryPolicyInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('BackupAutoBackupViewSchema / SetBackupAutoBackupInputSchema (M20)', () => {
+  it('accepts boolean auto-backup views and inputs', () => {
+    const view: BackupAutoBackupView = { autoBackup: true }
+    const input: SetBackupAutoBackupInput = { autoBackup: false }
+    expect(BackupAutoBackupViewSchema.parse(view)).toEqual(view)
+    expect(SetBackupAutoBackupInputSchema.parse(input)).toEqual(input)
+    expect(BackupAutoBackupViewSchema.parse({ autoBackup: false })).toEqual({ autoBackup: false })
+  })
+
+  it('rejects missing, mistyped, and unknown fields', () => {
+    for (const shape of [{}, { autoBackup: 'yes' }, { autoBackup: 1 }, { autoBackup: null }, { autoBackup: true, extra: true }, null, []]) {
+      expect(BackupAutoBackupViewSchema.safeParse(shape).success).toBe(false)
+      expect(SetBackupAutoBackupInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

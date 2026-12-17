@@ -53,6 +53,8 @@ import type {
   AiRetryPolicyView,
   SetAiFeatureModelInput,
   SetAiRetryPolicyInput,
+  BackupAutoBackupView,
+  SetBackupAutoBackupInput,
   SetBackupPinnedInput,
   SetBackupRetentionInput,
   StoryDoctorRunDetailView,
@@ -90,6 +92,8 @@ export const IpcChannels = {
   backupsDelete: 'backups:delete',
   backupsSetRetention: 'backups:setRetention',
   backupsSetPinned: 'backups:setPinned',
+  backupsGetAutoBackup: 'backups:getAutoBackup',
+  backupsSetAutoBackup: 'backups:setAutoBackup',
   aiGetSettings: 'ai:getSettings',
   aiSaveSettings: 'ai:saveSettings',
   aiClearKey: 'ai:clearKey',
@@ -181,6 +185,8 @@ export type IpcContract = {
   [IpcChannels.backupsDelete]: IpcMethod<{ backupId: string }, BackupListView>
   [IpcChannels.backupsSetRetention]: IpcMethod<SetBackupRetentionInput, BackupListView>
   [IpcChannels.backupsSetPinned]: IpcMethod<SetBackupPinnedInput, BackupListView>
+  [IpcChannels.backupsGetAutoBackup]: IpcMethod<void, BackupAutoBackupView>
+  [IpcChannels.backupsSetAutoBackup]: IpcMethod<SetBackupAutoBackupInput, BackupAutoBackupView>
   [IpcChannels.aiGetSettings]: IpcMethod<void, AiSettingsView>
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>
