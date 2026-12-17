@@ -15,6 +15,10 @@ function textFile(fileName: string, content: string): ParseManuscriptFile {
   return { fileName, content, kind: 'text' }
 }
 
+function docxFile(fileName: string, content: string): ParseManuscriptFile {
+  return { fileName, content, kind: 'docx' }
+}
+
 function chapter(
   title: string,
   content: string
@@ -473,6 +477,7 @@ describe('combineManuscriptFiles', () => {
       ['  My Novel.MD  ', 'My Novel'],
       ['story.markdown', 'story'],
       ['notes.Txt', 'notes'],
+      ['manuscript.DOCX', 'manuscript'],
       ['book.v2', 'book.v2'],
       ['archive.md.zip', 'archive.md.zip']
     ]
@@ -606,5 +611,55 @@ describe('combineManuscriptFiles', () => {
     expect(first).not.toBe(second)
     expect(first.chapters).not.toBe(second.chapters)
     expect(first.chapters[0]).not.toBe(second.chapters[0])
+  })
+})
+
+describe('splitManuscriptChapterFile — docx', () => {
+  it('splits converted DOCX headings and Chinese chapter-heading paragraphs', () => {
+    const chapters = splitManuscriptChapterFile(
+      docxFile(
+        '星海.docx',
+        [
+          '# 第一章 启程',
+          '',
+          '第一段。',
+          '',
+          '## 途中',
+          '',
+          '第二段。',
+          '',
+          '第三章 归途',
+          '',
+          '第三段。'
+        ].join('\n')
+      )
+    )
+
+    expect(chapters).toEqual([
+      chapter('第一章 启程', '第一段。'),
+      chapter('途中', '第二段。'),
+      chapter('第三章 归途', '第三段。')
+    ])
+  })
+
+  it('uses the file basename for preamble text and falls back to one chapter without headings', () => {
+    const withPreamble = splitManuscriptChapterFile(
+      docxFile('长夜.docx', '序言段落。\n\n第 2 章 正文\n\n正文内容。')
+    )
+    expect(withPreamble).toEqual([
+      chapter('长夜', '序言段落。'),
+      chapter('第 2 章 正文', '正文内容。')
+    ])
+
+    expect(splitManuscriptChapterFile(docxFile('无标题.docx', '只有正文。\n第二行。'))).toEqual([
+      chapter('无标题', '只有正文。\n第二行。')
+    ])
+  })
+
+  it('drops empty docx chapters', () => {
+    const chapters = splitManuscriptChapterFile(
+      docxFile('空章.docx', '# 空章节\n\n   \n\n# 有效\n\n内容。')
+    )
+    expect(chapters).toEqual([chapter('有效', '内容。')])
   })
 })

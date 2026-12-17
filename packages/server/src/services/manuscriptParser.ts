@@ -11,12 +11,12 @@ export interface ParsedManuscriptChapter {
 export interface ParseManuscriptFile {
   fileName: string
   content: string
-  kind: 'markdown' | 'text'
+  kind: 'markdown' | 'text' | 'docx'
 }
 
 const DEFAULT_TITLE = '导入手稿'
 const MAX_SUGGESTED_TITLE_LENGTH = 100
-const SUPPORTED_EXTENSIONS = ['.markdown', '.md', '.txt'] as const
+const SUPPORTED_EXTENSIONS = ['.markdown', '.md', '.txt', '.docx'] as const
 const MARKDOWN_HEADING = /^#{1,3}\s+(.+?)\s*#*\s*$/
 const TEXT_HEADING =
   /^\s*第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章节回卷](?:[\s:：、.-]+(.*))?$/
@@ -84,6 +84,10 @@ function matchTextHeading(line: string): string | null {
   return TEXT_HEADING.test(line) ? line.trim() : null
 }
 
+function matchDocxHeading(line: string): string | null {
+  return matchMarkdownHeading(line) ?? matchTextHeading(line)
+}
+
 function splitIntoSections(
   lines: readonly string[],
   matchHeading: (line: string) => string | null
@@ -114,8 +118,10 @@ function splitIntoSections(
  *
  * A leading UTF-8 BOM is stripped before line-break normalization. Markdown
  * files split on ATX heading lines (`#`–`###`); text files split on Chinese
- * chapter headings (`第一章 ...`, `第12章 ...`, `第一卷 ...`). Content before
- * the first heading becomes a chapter titled after the file basename, and a
+ * chapter headings (`第一章 ...`, `第12章 ...`, `第一卷 ...`); DOCX files
+ * (already converted to Markdown-like text with `#` headings) split on both.
+ * Content before the first heading becomes a chapter titled after the file
+ * basename, and a
  * file with no headings becomes one chapter with the whole content. Chapters
  * with empty trimmed content are dropped; empty titles fall back to `第 N 章`
  * using the chapter's 1-based position among the kept chapters.
@@ -126,7 +132,11 @@ export function splitManuscriptChapterFile(
   const lines = normalizeLineBreaks(file.content).split('\n')
   const baseTitle = baseNameWithoutExtension(file.fileName)
   const matchHeading =
-    file.kind === 'markdown' ? matchMarkdownHeading : matchTextHeading
+    file.kind === 'markdown'
+      ? matchMarkdownHeading
+      : file.kind === 'docx'
+        ? matchDocxHeading
+        : matchTextHeading
 
   const { preamble, sections } = splitIntoSections(lines, matchHeading)
   const rawChapters: RawChapter[] = []

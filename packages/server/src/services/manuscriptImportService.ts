@@ -12,13 +12,14 @@ import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { PROJECT_DB_FILE } from '../projects/workspace'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
+import { convertDocxToManuscriptText } from './docxManuscript'
 import {
   combineManuscriptFiles,
   type ParsedManuscriptChapter,
   type ParseManuscriptFile
 } from './manuscriptParser'
 
-const SUPPORTED_EXTENSIONS: readonly string[] = ['.md', '.markdown', '.txt']
+const SUPPORTED_EXTENSIONS: readonly string[] = ['.md', '.markdown', '.txt', '.docx']
 const SUMMARY_MAX_CHARACTERS = 200
 const MAX_TITLE_LENGTH = 100
 const MAX_GENRE_LENGTH = 50
@@ -56,7 +57,16 @@ function manuscriptKindFor(fileName: string): ParseManuscriptFile['kind'] | null
   if (!SUPPORTED_EXTENSIONS.includes(extension)) {
     return null
   }
+  if (extension === '.docx') {
+    return 'docx'
+  }
   return extension === '.txt' ? 'text' : 'markdown'
+}
+
+/** Reads one manuscript file: DOCX is converted to text; Markdown/text must be UTF-8. */
+function readManuscriptContent(filePath: string, kind: ParseManuscriptFile['kind']): string {
+  const buffer = readFileSync(filePath)
+  return kind === 'docx' ? convertDocxToManuscriptText(buffer) : decodeUtf8Manuscript(buffer)
 }
 
 /** Deterministic file ordering: zh-CN collation with a code-unit tie-break. */
@@ -157,8 +167,8 @@ function parseSourcePreview(
 }
 
 /**
- * Imports a Markdown/text manuscript file or a flat folder of such files into
- * a new project: validates and parses the source, creates the project, builds
+ * Imports a Markdown/text/DOCX manuscript file or a flat folder of such files
+ * into a new project: validates and parses the source, creates the project, builds
  * and approves the minimal blueprint, materializes planned chapters, and
  * stores every parsed chapter as canon with a deterministic active summary.
  * No AI calls or consistency ledger rows are produced.
@@ -288,7 +298,7 @@ export class ManuscriptImportService {
       return this.readFolder(trimmedPath)
     }
     if (!stats.isFile()) {
-      throw new AppError('INVALID_INPUT', '只支持 Markdown 或纯文本手稿')
+      throw new AppError('INVALID_INPUT', '只支持 Markdown、纯文本或 DOCX 手稿')
     }
     return this.readFile(trimmedPath)
   }
@@ -296,10 +306,10 @@ export class ManuscriptImportService {
   private readFile(filePath: string): ParsedManuscriptSource {
     const kind = manuscriptKindFor(filePath)
     if (kind === null) {
-      throw new AppError('INVALID_INPUT', '只支持 Markdown 或纯文本手稿')
+      throw new AppError('INVALID_INPUT', '只支持 Markdown、纯文本或 DOCX 手稿')
     }
     const fileName = basename(filePath)
-    const content = decodeUtf8Manuscript(readFileSync(filePath))
+    const content = readManuscriptContent(filePath, kind)
     return parseSourcePreview(fileName, [{ fileName, content, kind }], 'file')
   }
 
@@ -314,12 +324,12 @@ export class ManuscriptImportService {
       .sort((left, right) => compareFileNames(left.fileName, right.fileName))
       .map(({ fileName, kind }) => ({
         fileName,
-        content: decodeUtf8Manuscript(readFileSync(join(directoryPath, fileName))),
+        content: readManuscriptContent(join(directoryPath, fileName), kind),
         kind
       }))
 
     if (files.length === 0) {
-      throw new AppError('INVALID_INPUT', '只支持 Markdown 或纯文本手稿')
+      throw new AppError('INVALID_INPUT', '只支持 Markdown、纯文本或 DOCX 手稿')
     }
     return parseSourcePreview(basename(directoryPath), files, 'folder')
   }

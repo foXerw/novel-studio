@@ -17,6 +17,8 @@ import { PROJECT_DB_FILE } from '../projects/workspace'
 import { BlueprintRepository } from '../repositories/blueprintRepository'
 import { ChapterRepository } from '../repositories/chapterRepository'
 import { ManuscriptImportService } from './manuscriptImportService'
+import { DOCX_INVALID_MESSAGE } from './docxManuscript'
+import { buildZip } from './zipWriter'
 
 interface Fixture {
   root: string
@@ -133,6 +135,28 @@ function writeSource(fixture: Fixture, relativePath: string, content: string): s
   mkdirSync(dirname(fullPath), { recursive: true })
   writeFileSync(fullPath, content, 'utf8')
   return fullPath
+}
+
+function writeBinarySource(fixture: Fixture, relativePath: string, content: Buffer): string {
+  const fullPath = join(fixture.sourcesDir, relativePath)
+  mkdirSync(dirname(fullPath), { recursive: true })
+  writeFileSync(fullPath, content)
+  return fullPath
+}
+
+function docxParagraph(style: string | null, text: string): string {
+  const styleXml = style === null ? '' : `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>`
+  return `<w:p>${styleXml}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`
+}
+
+function writeDocxSource(fixture: Fixture, relativePath: string, bodyXml: string): string {
+  const archive = buildZip([
+    {
+      path: 'word/document.xml',
+      content: `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyXml}</w:body></w:document>`
+    }
+  ])
+  return writeBinarySource(fixture, relativePath, archive)
 }
 
 function captureError(action: () => unknown): unknown {
@@ -256,6 +280,88 @@ describe('ManuscriptImportService.previewManuscript', () => {
     })
   })
 
+  it('previews a DOCX file with styled headings and Chinese chapter headings', () => {
+    const fixture = useFixture()
+    const path = writeDocxSource(
+      fixture,
+      '星海.DOCX',
+      docxParagraph('Heading1', '第一章 启程') +
+        docxParagraph(null, '第一段。') +
+        docxParagraph('Heading2', '归来') +
+        docxParagraph(null, '第二段。') +
+        docxParagraph(null, '第二章 归途') +
+        docxParagraph(null, '第三段。')
+    )
+
+    const preview = fixture.service.previewManuscript(path)
+
+    expect(preview).toEqual({
+      suggestedTitle: '星海',
+      chapters: [
+        { title: '第一章 启程', wordCount: countCharacters('第一段。') },
+        { title: '归来', wordCount: countCharacters('第二段。') },
+        { title: '第二章 归途', wordCount: countCharacters('第三段。') }
+      ],
+      totalWords:
+        countCharacters('第一段。') +
+        countCharacters('第二段。') +
+        countCharacters('第三段。'),
+      sourceKind: 'file'
+    })
+  })
+
+  it('previews a folder mixing DOCX, Markdown, and text files in file-name order', () => {
+    const fixture = useFixture()
+    writeSource(fixture, '合集/01-开篇.md', '# 甲章\n\n甲文。')
+    writeDocxSource(
+      fixture,
+      '合集/02-正文.docx',
+      docxParagraph('Heading1', '乙章') + docxParagraph(null, '乙文。')
+    )
+    writeSource(fixture, '合集/03-结尾.txt', '第一章 丙\n丙文。')
+
+    const preview = fixture.service.previewManuscript(join(fixture.sourcesDir, '合集'))
+
+    expect(preview).toEqual({
+      suggestedTitle: '合集',
+      chapters: [
+        { title: '甲章', wordCount: countCharacters('甲文。') },
+        { title: '乙章', wordCount: countCharacters('乙文。') },
+        { title: '第一章 丙', wordCount: countCharacters('丙文。') }
+      ],
+      totalWords:
+        countCharacters('甲文。') + countCharacters('乙文。') + countCharacters('丙文。'),
+      sourceKind: 'folder'
+    })
+  })
+
+  it('treats an empty valid DOCX as empty content and rejects corrupt DOCX files', () => {
+    const fixture = useFixture()
+    const emptyDocx = writeDocxSource(fixture, '空.docx', '<w:p/>')
+    expectAppError(
+      () => fixture.service.previewManuscript(emptyDocx),
+      'INVALID_INPUT',
+      '手稿内容为空'
+    )
+
+    const notZip = writeBinarySource(fixture, '坏.docx', Buffer.from('nope'))
+    expectAppError(
+      () => fixture.service.previewManuscript(notZip),
+      'INVALID_INPUT',
+      DOCX_INVALID_MESSAGE
+    )
+    const missingDocument = writeBinarySource(
+      fixture,
+      '缺正文.docx',
+      buildZip([{ path: 'word/styles.xml', content: '<w:styles/>' }])
+    )
+    expectAppError(
+      () => fixture.service.previewManuscript(missingDocument),
+      'INVALID_INPUT',
+      DOCX_INVALID_MESSAGE
+    )
+  })
+
   it('rejects blank, missing, unsupported, and empty sources with exact messages', () => {
     const fixture = useFixture()
 
@@ -279,7 +385,7 @@ describe('ManuscriptImportService.previewManuscript', () => {
     expectAppError(
       () => fixture.service.previewManuscript(unsupported),
       'INVALID_INPUT',
-      '只支持 Markdown 或纯文本手稿'
+      '只支持 Markdown、纯文本或 DOCX 手稿'
     )
 
     const noSupported = join(fixture.sourcesDir, '无支持文件')
@@ -289,7 +395,7 @@ describe('ManuscriptImportService.previewManuscript', () => {
     expectAppError(
       () => fixture.service.previewManuscript(noSupported),
       'INVALID_INPUT',
-      '只支持 Markdown 或纯文本手稿'
+      '只支持 Markdown、纯文本或 DOCX 手稿'
     )
 
     const emptySources: [string, string][] = [
@@ -817,6 +923,41 @@ describe('ManuscriptImportService.importManuscript', () => {
     }
   })
 
+  it('imports a DOCX manuscript with canon chapters and synced counts', () => {
+    const fixture = useFixture()
+    const path = writeDocxSource(
+      fixture,
+      '雨夜.docx',
+      docxParagraph('Heading1', '第一章 雨夜') +
+        `<w:p><w:r><w:t>雨落在城墙</w:t><w:br/><w:t>上。</w:t></w:r></w:p>` +
+        docxParagraph(null, '第二段。') +
+        docxParagraph(null, '第二章 归途') +
+        docxParagraph(null, '归途正文。')
+    )
+    const firstContent = '雨落在城墙\n上。\n\n第二段。'
+    const secondContent = '归途正文。'
+    const totalWords = countCharacters(firstContent) + countCharacters(secondContent)
+
+    const summary = fixture.service.importManuscript({ path })
+
+    expect(summary).toMatchObject({
+      name: '雨夜',
+      wordCount: totalWords,
+      chapterCount: 2
+    })
+    const db = openSqlite(join(summary.folderPath, PROJECT_DB_FILE))
+    try {
+      const chapters = new ChapterRepository(db)
+      const list = chapters.list()
+      expect(list.map((item) => item.title)).toEqual(['第一章 雨夜', '第二章 归途'])
+      expect(list.every((item) => item.status === 'canon')).toBe(true)
+      expect(chapters.get(list[0]!.id).revision?.content).toBe(firstContent)
+      expect(chapters.get(list[1]!.id).revision?.content).toBe(secondContent)
+    } finally {
+      db.close()
+    }
+  })
+
   it('creates no project when source validation fails', () => {
     const fixture = useFixture()
 
@@ -830,11 +971,17 @@ describe('ManuscriptImportService.importManuscript', () => {
       'NOT_FOUND',
       '手稿路径不存在'
     )
-    const unsupported = writeSource(fixture, '手稿.docx', '# 标题\n\n正文。')
+    const unsupported = writeSource(fixture, '手稿.pdf', '# 标题\n\n正文。')
     expectAppError(
       () => fixture.service.importManuscript({ path: unsupported }),
       'INVALID_INPUT',
-      '只支持 Markdown 或纯文本手稿'
+      '只支持 Markdown、纯文本或 DOCX 手稿'
+    )
+    const invalidDocx = writeBinarySource(fixture, '坏.docx', Buffer.from('not a zip'))
+    expectAppError(
+      () => fixture.service.importManuscript({ path: invalidDocx }),
+      'INVALID_INPUT',
+      DOCX_INVALID_MESSAGE
     )
     const empty = writeSource(fixture, '空.md', '   \n\n')
     expectAppError(
