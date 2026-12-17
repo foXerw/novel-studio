@@ -136,7 +136,7 @@ M9 起启用（无 schema 变更）：快照文件位于 `<项目文件夹>/back
 | value_json | TEXT | |
 | updated_at | TEXT | |
 
-常见键：`theme`、`language`、`workspace_path`、`default_provider_id`、`default_review_preset`、`telemetry_enabled`、`backup_retention`、`auto_update`，以及 M11 新增的 `pricing.models`（模型价格档位 JSON 数组）、`budget.monthlyLimit`（全局月度预算，可为 `null`）、`budget.enforcement`（`warn`/`block`）。
+常见键：`theme`、`language`、`workspace_path`、`default_provider_id`、`default_review_preset`、`telemetry_enabled`、`backup_retention`、`auto_update`，以及 M11 新增的 `pricing.models`（模型价格档位 JSON 数组）、`budget.monthlyLimit`（全局月度预算，可为 `null`）、`budget.enforcement`（`warn`/`block`）与 M12 新增的 `ai.featureModels`（按功能模型覆盖的稀疏 JSON 对象 `{ feature: model }`）。
 
 ### 2.6 `ai_providers`
 
@@ -2250,14 +2250,72 @@ AI 调用估算花费写入既有 `usage_ledger.cost_estimate`。IPC 从 70 增�
   （留空跟随全局，成功 `项目预算已保存`）。`ChapterReviewPanel` 成本页显示 `估算花费 ¥x.xx` 与
   各功能行 CNY 金额；`formatCurrency` 统一 `¥` + 两位小数（无千分位，负数 `-¥x.xx`，非有限值
   `¥0.00`）；`lib/usageLabels.ts` 共享功能中文标签与 token 千分位格式。无新依赖、无 Tailwind。
-- **M11 明确未实现 / M12+ 推迟**：按功能模型覆盖与自动模型路由（`project.ai_settings_json` 中
-  `budget` 之外仍为预留结构）；调用前成本预估/Token 预算上限；多币种与汇率；超预算通知/图表/
+- **M11 明确未实现 / M12+ 推迟**：自动模型路由（启发式/按复杂度）、按项目模型覆盖（全局按
+  功能模型覆盖已在 M12 落地，见 §4.19；`project.ai_settings_json` 中 `budget` 之外仍为预留
+  结构）；服务商故障切换/重试；调用前成本预估/Token 预算上限；多币种与汇率；超预算通知/图表/
   导出报表；价格档位预设或从服务商拉取价格；按服务商独立开关的预算；L1 审阅上下文 token 预算；
   字体子集化与版式设置；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/置顶、独立后台
   定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩
   算法；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；批量收件箱动作与
   导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；
   故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+
+### 4.19 M12 按功能模型路由实现说明
+
+M12 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v3）：按功能模型覆盖存于
+`library.db.app_settings` 键 `ai.featureModels`；AI 任务服务改为按每次调用的功能解析模型；
+IPC 从 80 增至 82 个通道。
+
+- **可路由功能**：核心枚举 `AI_ROUTING_FEATURES = ['blueprint', 'generation', 'extraction',
+  'review_l1', 'review_l2', 'review_l3', 'impact', 'story_doctor'] as const`（顺序即展示/存储
+  规范顺序）；类型 `AiRoutingFeature`。`plan`/`summary`/`import`/`other` 当前无 AI 任务，不在
+  可路由列表。
+- **存储与校验（`AiSettingsService`）**：`ai.featureModels` 为稀疏 JSON 对象，仅包含非空覆盖
+  `{ feature: trimmedModel }`。`getFeatureModels()` 返回按枚举顺序的 8 行
+  `AiFeatureModelView { feature, model: string | null }`；读取时忽略损坏 JSON、非对象、未知
+  功能键、非字符串、trim 后为空或超过 100 字的条目，合法值 trim 后采用。`setFeatureModel(
+  input: SetAiFeatureModelInput)`：非法功能抛 `INVALID_INPUT('AI 功能无效')`；`model === null`
+  删除该功能覆盖，字符串 trim 后须 1–100 字否则抛
+  `INVALID_INPUT('模型名称不能为空且不超过 100 字')`；以 `nowIso()` 写入 `updated_at` 并返回
+  刷新后的 8 行列表（全空覆盖持久化为 `{}`）。`resolveForFeature(feature)` 取该功能覆盖作为
+  `modelOverride` 调用既有 `resolve(undefined, override)`（无覆盖时回退服务商 `defaultModel`），
+  保留服务商不存在/未配置 Key/已停用（`AI_NOT_CONFIGURED`）与默认服务商选择逻辑；显式
+  `resolve(providerId?, modelOverride?)` 行为不变且不受覆盖影响。
+- **任务调用映射**：`resolveAi` 依赖类型为 `(feature: AiRoutingFeature) => Promise<{ provider,
+  model, providerId }>`。`BlueprintJobService` 的 `startIntake`/`startGenerate` → `blueprint`；
+  `ChapterAnalysisJobService.startAnalyze` → `extraction`；`ChapterReviewJobService.startReview`
+  → `review_l1`；`StoryDoctorJobService.startProposal` → `story_doctor`；
+  `LongReviewJobService.startVolumeReview` → `review_l2`、`startBookReview` → `review_l3`。
+  双用途任务分别解析：`ChapterJobService.startGenerate` 生成草稿前 `resolveAi('generation')`，
+  草稿保存后在分析前 `resolveAi('extraction')`（分析与抽取用量行使用抽取模型/provider，草稿
+  revision 的 `model` 元数据为生成模型）；`ImpactRepairJobService.startRepair` 修复前
+  `resolveAi('impact')`，分析前 `resolveAi('extraction')`（修复草稿 `model` 为影响修复模型）。
+  每次 `resolveAi` 返回值用于 provider 调用与 `usage_ledger` 的 `model`/`provider_id`，
+  `cost_estimate` 按实际模型的价格档位由 `UsageRepository.record` 自动计算。IPC 运行时
+  `resolveAi(feature)` = `deps.aiSettings.resolveForFeature(feature)` 后用 `guardAiProvider`
+  包装 provider，预算守卫（§4.18）仍对每个功能调用先生效；被阻断时不调用 provider、不写用量行。
+- **IPC 与界面**：新增 `ai:getFeatureModels`（`void` → `AiFeatureModelView[]`）与
+  `ai:setFeatureModel`（`SetAiFeatureModelInput` → `AiFeatureModelView[]`）。核心 schema：
+  `AiRoutingFeatureSchema = z.enum(AI_ROUTING_FEATURES)`、`AiFeatureModelViewSchema` 与
+  `SetAiFeatureModelInputSchema`（`feature` 枚举、`model: z.string().trim().min(1).max(100)
+  .nullable()`，`.strict()`）；非法输入在 IPC 层返回通用 `INVALID_INPUT('输入参数无效')`。
+  `AiSettingsLike` 新增 `getFeatureModels`/`setFeatureModel`/`resolveForFeature`。`SettingsPage`
+  并行加载设置、价格、全局预算、功能模型，新增“按功能模型覆盖”卡片：每行显示功能中文标签、
+  `<功能>模型` 输入框（placeholder `留空使用默认模型`）、`生效模型：<row.model ?? 默认服务商
+  defaultModel ?? 未配置>`、生效模型价格提示（找到价格档位时 `输入 ¥x / 百万 · 输出 ¥y / 百万`，
+  有缓存输入价追加 ` · 缓存输入 ¥z / 百万`；未找到显示 `未配置价格档位`）；`保存` 本地校验
+  `请输入模型名称` / `模型名称不能超过 100 字` 后调用 `ai:setFeatureModel`（成功 `功能模型已保存`）；
+  `清除` 仅在存在覆盖时可用，调用 `model: null`（成功 `已恢复默认模型`）；API 失败在共享告警中
+  显示 `操作失败` + `保存模型失败：<msg>` / `清除模型失败：<msg>`；请求进行中禁用整组功能行输入与
+  按钮，该行保存按钮显示 `保存中…`。
+- **M12 明确未实现 / M13+ 推迟**：自动模型路由（按复杂度/成本启发式）、服务商级故障切换/重试/
+  降级、按功能选择不同服务商、按项目模型覆盖（`project.ai_settings_json.modelOverrides` 未启用）、
+  L1 审阅上下文 token 预算、调用前成本预估与 Token 上限、多币种/汇率、价格预设/自动拉取、成本
+  告警/报表；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/置顶、独立后台定时备份、自动备份
+  开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
+  Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；批量收件箱动作与导出取消；自动 L2 触发；
+  新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；故事医生批量/取消 UI 与回滚
+  diff 查看器；userData 路径迁移/清理；字体子集化与版式设置；PDF 加密等。
 
 ---
 
