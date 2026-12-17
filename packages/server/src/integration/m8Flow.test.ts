@@ -40,9 +40,10 @@ import { ChapterContextService } from '../services/chapterContext'
 import { ExportService } from '../services/exportService'
 import { ImpactService } from '../services/impactService'
 import { ManuscriptImportService } from '../services/manuscriptImportService'
+import { buildTestTrueTypeFont, decodePdfTextForTest } from '../services/pdfTestUtils'
+import { parseTrueTypeFont, type TrueTypeFont } from '../services/truetypeFont'
 
 const BLOCKER_GATE_MESSAGE = '存在未解决的高严重度一致性影响项，暂不能导出'
-const UNSUPPORTED_FORMAT_MESSAGE = '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
 
 const CH1_PARAGRAPH_1 = '雨落在无光之城的城墙上。'
 const CH1_PARAGRAPH_2 = '少年听见影子低语。'
@@ -50,6 +51,7 @@ const CH1_CONTENT = `${CH1_PARAGRAPH_1}\n\n${CH1_PARAGRAPH_2}`
 const CH1_SUMMARY = '雨落在无光之城的城墙上。 少年听见影子低语。'
 const CH2_CONTENT = '少年推开城门，走进无光之城。'
 const DRAFT_MARKER = '草稿内容不应进入出版导出：DRAFT_MARKER_林昼尚未归来。'
+const TEST_PDF_FONT: TrueTypeFont = parseTrueTypeFont(buildTestTrueTypeFont())
 
 interface BaseWorkspace {
   root: string
@@ -1124,7 +1126,8 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         projectFolder,
         exports: exportRecords,
         repository: new ExportRepository(db),
-        impact
+        impact,
+        loadPdfFont: () => TEST_PDF_FONT
       })
       const impactService = new ImpactService({ chapters, impact })
 
@@ -1357,30 +1360,64 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       )
       expect(await readFile(join(json.path, 'facts.jsonl'), 'utf8')).toBe('')
 
-      // --- PDF remains rejected with the new typed copy ---
-      const pdfError = await captureRejection(
-        exportService.exportSnapshot({ format: 'pdf' })
+      // --- PDF export ---
+      const pdf = await exportService.exportSnapshot({ format: 'pdf' })
+      expect(pdf).toMatchObject({ format: 'pdf', status: 'done' })
+      expect(dirname(pdf.path)).toBe(exportsDir)
+      const pdfBookFile = '星海.pdf'
+      const pdfFiles = await listRelativeFiles(pdf.path)
+      const pdfManifestRaw = await readFile(join(pdf.path, 'manifest.json'), 'utf8')
+      const pdfManifest = JSON.parse(pdfManifestRaw) as {
+        schemaVersion: number
+        projectId: string
+        title: string
+        format: string
+        exportedAt: string
+        files: string[]
+      }
+      expect(Number.isNaN(Date.parse(pdfManifest.exportedAt))).toBe(false)
+      const expectedPdfManifest = {
+        schemaVersion: 1,
+        projectId,
+        title: '星海',
+        format: 'pdf',
+        exportedAt: pdfManifest.exportedAt,
+        files: [pdfBookFile, 'manifest.json'].sort()
+      }
+      expect(pdfManifest).toEqual(expectedPdfManifest)
+      expect(pdfManifestRaw).toBe(
+        `${JSON.stringify(expectedPdfManifest, null, 2)}\n`
       )
-      expect(pdfError).toBeInstanceOf(AppError)
-      expect(pdfError.code).toBe('INVALID_INPUT')
-      expect(pdfError.message).toBe(UNSUPPORTED_FORMAT_MESSAGE)
+      expect(pdfFiles).toEqual(expectedPdfManifest.files)
+      const pdfBook = await readFile(join(pdf.path, pdfBookFile))
+      expect(pdfBook.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4')
+      const normalizedPdfText = decodePdfTextForTest(pdfBook).replace(/\s+/g, '')
+      expect(normalizedPdfText).toContain('星海')
+      expect(normalizedPdfText).toContain('第1章雨夜')
+      expect(normalizedPdfText).toContain(CH1_PARAGRAPH_1)
+      expect(normalizedPdfText).toContain(CH1_PARAGRAPH_2)
+      expect(normalizedPdfText).not.toContain('归途')
+      expect(normalizedPdfText).not.toContain(CH2_CONTENT)
+      expect(normalizedPdfText).not.toContain(DRAFT_MARKER)
+      expect(normalizedPdfText).not.toContain('第2章')
 
       const rows = exportRecords.list(projectId)
       expect(rows).toHaveLength(7)
       expect(exportRecords.list()).toHaveLength(7)
       expect(rows.some((row) => row.status === 'running')).toBe(false)
       const doneRows = rows.filter((row) => row.status === 'done')
-      expect(doneRows).toHaveLength(4)
+      expect(doneRows).toHaveLength(5)
       expect(doneRows.every((row) => row.projectId === projectId)).toBe(true)
       expect(doneRows.every((row) => row.error === null)).toBe(true)
       expect(doneRows.map((row) => row.format).sort()).toEqual([
         'docx',
         'epub',
         'json',
-        'markdown'
+        'markdown',
+        'pdf'
       ])
       expect(doneRows.map((row) => row.path).sort()).toEqual(
-        [docx.path, epub.path, markdown.path, json.path].sort()
+        [docx.path, epub.path, markdown.path, json.path, pdf.path].sort()
       )
       expect(doneRows.every((row) => existsSync(row.path))).toBe(true)
       const findDone = (format: string) => doneRows.find((row) => row.format === format)
@@ -1388,22 +1425,18 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(findDone('epub')).toMatchObject({ id: epub.id, path: epub.path })
       expect(findDone('markdown')).toMatchObject({ id: markdown.id, path: markdown.path })
       expect(findDone('json')).toMatchObject({ id: json.id, path: json.path })
+      expect(findDone('pdf')).toMatchObject({ id: pdf.id, path: pdf.path })
 
       const errorRows = rows.filter((row) => row.status === 'error')
-      expect(errorRows).toHaveLength(3)
+      expect(errorRows).toHaveLength(2)
       const gateErrorRows = errorRows.filter(
         (row) => row.format === 'docx' || row.format === 'epub'
       )
       expect(gateErrorRows).toHaveLength(2)
       expect(gateErrorRows.every((row) => row.error === BLOCKER_GATE_MESSAGE)).toBe(true)
-      expect(errorRows.find((row) => row.format === 'pdf')).toMatchObject({
-        projectId,
-        status: 'error',
-        error: UNSUPPORTED_FORMAT_MESSAGE
-      })
       expect(errorRows.every((row) => !existsSync(row.path))).toBe(true)
       expect((await readdir(exportsDir)).sort()).toEqual(
-        [docx.path, epub.path, markdown.path, json.path]
+        [docx.path, epub.path, markdown.path, json.path, pdf.path]
           .map((path) => basename(path))
           .sort()
       )

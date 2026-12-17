@@ -53,9 +53,12 @@ import { ExtractionService } from '../services/extractionService'
 import { ImpactService } from '../services/impactService'
 import { LongReviewJobService } from '../services/longReviewJobService'
 import { LongReviewService } from '../services/longReviewService'
+import { buildTestTrueTypeFont, decodePdfTextForTest } from '../services/pdfTestUtils'
+import { parseTrueTypeFont, type TrueTypeFont } from '../services/truetypeFont'
 
 const FAKE_MODEL = 'fake-model'
 const FAKE_PROVIDER_ID = 'fake-provider'
+const TEST_PDF_FONT: TrueTypeFont = parseTrueTypeFont(buildTestTrueTypeFont())
 
 const PROJECT_TITLE = 'M6 长线审阅流程'
 const VOLUME1_TITLE = '第一卷 雨夜启程'
@@ -788,7 +791,8 @@ function createM6Flow(): M6Flow {
       projectFolder,
       exports: exportRecords,
       repository: exportRepository,
-      impact
+      impact,
+      loadPdfFont: () => TEST_PDF_FONT
     })
 
     const chapterList = chapterService.list()
@@ -1727,32 +1731,71 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
       ).toBe(true)
       expect(doneRows.some((row) => row.id === json.id && row.path === json.path)).toBe(true)
 
-      // Unsupported formats are rejected with typed copy, leave an error row,
-      // and create no snapshot directory.
-      const pdfError = await captureRejection(
-        flow.exportsService.exportSnapshot({ format: 'pdf' })
-      )
-      expect(pdfError).toBeInstanceOf(AppError)
-      expect(pdfError.code).toBe('INVALID_INPUT')
-      expect(pdfError.message).toBe('只支持导出 Markdown、JSON、DOCX 或 ePub 快照')
+      // --- PDF snapshot ---
+      const pdf = await flow.exportsService.exportSnapshot({ format: 'pdf' })
+      expect(pdf).toMatchObject({ status: 'done', format: 'pdf' })
+      expect(dirname(pdf.path)).toBe(exportsDir)
+      const pdfBookFile = `${PROJECT_TITLE}.pdf`
+      const pdfFiles = await listRelativeFiles(pdf.path)
+      const pdfManifestRaw = await readFile(join(pdf.path, 'manifest.json'), 'utf8')
+      const pdfManifest = JSON.parse(pdfManifestRaw) as {
+        schemaVersion: number
+        projectId: string
+        title: string
+        format: string
+        exportedAt: string
+        files: string[]
+      }
+      expect(Number.isNaN(Date.parse(pdfManifest.exportedAt))).toBe(false)
+      const expectedPdfManifest = {
+        schemaVersion: 1,
+        projectId: flow.projectId,
+        title: PROJECT_TITLE,
+        format: 'pdf',
+        exportedAt: pdfManifest.exportedAt,
+        files: [pdfBookFile, 'manifest.json'].sort()
+      }
+      expect(pdfManifest).toEqual(expectedPdfManifest)
+      expect(pdfManifestRaw).toBe(`${JSON.stringify(expectedPdfManifest, null, 2)}\n`)
+      expect(pdfFiles).toEqual(expectedPdfManifest.files)
+      const pdfBook = await readFile(join(pdf.path, pdfBookFile))
+      expect(pdfBook.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4')
+      const normalizedPdfText = decodePdfTextForTest(pdfBook).replace(/\s+/g, '')
+      expect(normalizedPdfText).toContain(PROJECT_TITLE.replace(/\s+/g, ''))
+      expect(normalizedPdfText).toContain('第1章第一章雨夜')
+      expect(normalizedPdfText).toContain(HERO_ABILITY_QUOTE)
+      expect(normalizedPdfText).toContain(FORESHADOW_QUOTE)
+      expect(normalizedPdfText).toContain(CH2_USE_QUOTE)
+      expect(normalizedPdfText).toContain(CH3_STATUS_QUOTE)
+      expect(normalizedPdfText).not.toContain(DRAFT_CHAPTER_CONTENT.replace(/\s+/g, ''))
+      expect(normalizedPdfText).not.toContain('第四章')
 
       const rows = flow.exportRecords.list(flow.projectId)
       expect(rows).toHaveLength(4)
       expect(flow.exportRecords.list()).toHaveLength(4)
       expect(rows.some((row) => row.status === 'running')).toBe(false)
       const errorRows = rows.filter((row) => row.status === 'error')
-      expect(errorRows).toHaveLength(2)
-      expect(errorRows.find((row) => row.format === 'markdown')).toMatchObject({
+      expect(errorRows).toHaveLength(1)
+      expect(errorRows[0]).toMatchObject({
+        format: 'markdown',
         status: 'error',
         error: '存在未解决的高严重度一致性影响项，暂不能导出'
       })
-      expect(errorRows.find((row) => row.format === 'pdf')).toMatchObject({
-        status: 'error',
-        error: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
-      })
-      expect(errorRows.every((row) => !existsSync(row.path))).toBe(true)
+      expect(existsSync(errorRows[0]!.path)).toBe(false)
+      const finalDoneRows = rows.filter((row) => row.status === 'done')
+      expect(finalDoneRows).toHaveLength(3)
+      expect(finalDoneRows.map((row) => row.format).sort()).toEqual(['json', 'markdown', 'pdf'])
+      expect(finalDoneRows.map((row) => row.path).sort()).toEqual(
+        [markdown.path, json.path, pdf.path].sort()
+      )
+      expect(finalDoneRows.every((row) => existsSync(row.path))).toBe(true)
+      expect(
+        finalDoneRows.some((row) => row.id === pdf.id && row.path === pdf.path)
+      ).toBe(true)
       expect((await readdir(exportsDir)).sort()).toEqual(
-        [markdown.path, json.path].map((path) => path.split(/[\\/]/).at(-1)!).sort()
+        [markdown.path, json.path, pdf.path]
+          .map((path) => path.split(/[\\/]/).at(-1)!)
+          .sort()
       )
     } finally {
       flow.dispose()
