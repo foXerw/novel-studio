@@ -341,6 +341,46 @@ export class LongReviewService {
     return this.getInbox()
   }
 
+  /**
+   * Dismisses many open issues with one shared reason. The selection is
+   * deduplicated (first-seen order) and every target is validated before any
+   * row changes, so one invalid id leaves the whole batch untouched.
+   */
+  dismissIssues(issueIds: readonly string[], reason: string): ReviewInboxView {
+    const trimmed = reason.trim()
+    if (trimmed === '') {
+      throw new AppError('INVALID_INPUT', '驳回理由不能为空')
+    }
+
+    const uniqueIds: string[] = []
+    const seen = new Set<string>()
+    for (const issueId of issueIds) {
+      if (!seen.has(issueId)) {
+        seen.add(issueId)
+        uniqueIds.push(issueId)
+      }
+    }
+    if (uniqueIds.length === 0) {
+      throw new AppError('INVALID_INPUT', '请选择要驳回的问题')
+    }
+
+    for (const issueId of uniqueIds) {
+      const issue = this.inbox.getIssue(issueId)
+      if (issue === null) {
+        throw new AppError('NOT_FOUND', '问题不存在')
+      }
+      if (issue.status !== 'open') {
+        throw new AppError('INVALID_INPUT', '只能驳回未处理的问题')
+      }
+      if (issue.layer === 'L0' && issue.severity === 'blocker') {
+        throw new AppError('INVALID_INPUT', 'L0 硬冲突不能驳回，请修复或标为例外')
+      }
+    }
+
+    this.inbox.dismissIssues(uniqueIds, trimmed)
+    return this.getInbox()
+  }
+
   private requireApprovedBlueprint(): BlueprintView {
     const blueprint = this.blueprints.get()
     if (blueprint === null) {

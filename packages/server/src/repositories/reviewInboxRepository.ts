@@ -411,6 +411,19 @@ export class ReviewInboxRepository {
       .run()
   }
 
+  /** Dismisses every listed issue with the same reason in one transaction. */
+  dismissIssues(issueIds: readonly string[], reason: string): void {
+    const updatedAt = nowIso()
+    this.db.transaction((tx) => {
+      for (const issueId of issueIds) {
+        tx.update(reviewIssues)
+          .set({ status: 'dismissed', resolutionReason: reason, updatedAt })
+          .where(eq(reviewIssues.id, issueId))
+          .run()
+      }
+    })
+  }
+
   /**
    * Project-wide review inbox: issues across L0-L3 resolved to chapter/volume
    * context, L2/L3 runs with scope target titles, all volumes with canon

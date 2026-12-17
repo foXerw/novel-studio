@@ -1448,3 +1448,118 @@ describe('LongReviewService ledger and canon safety', () => {
     expect(longRuns(fixture.sqlite).map((run) => run.status)).toEqual(['done', 'done'])
   })
 })
+
+describe('LongReviewService.dismissIssues', () => {
+  it('validates reason and empty selections before touching any issue', () => {
+    const fixture = createFixture()
+    const highId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'high', 'L0 高危批量一')
+
+    expectAppError(
+      captureError(() => fixture.service.dismissIssues([highId], '   ')),
+      'INVALID_INPUT',
+      '驳回理由不能为空'
+    )
+    expectAppError(
+      captureError(() => fixture.service.dismissIssues([], '统一原因')),
+      'INVALID_INPUT',
+      '请选择要驳回的问题'
+    )
+    expect(fixture.inbox.getIssue(highId)).toMatchObject({ status: 'open' })
+  })
+
+  it('dismisses multiple issues with one trimmed reason, dedupes ids, and leaves others open', () => {
+    const fixture = createFixture()
+    const firstId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'high', 'L0 高危批量二')
+    const secondId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'medium', 'L0 中危批量三')
+    const untouchedId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'low', 'L0 低危批量四')
+
+    const view = fixture.service.dismissIssues([firstId, secondId, firstId], '  批量误报  ')
+
+    expect(view.issues.find((issue) => issue.id === firstId)).toMatchObject({
+      status: 'dismissed',
+      resolutionReason: '批量误报'
+    })
+    expect(view.issues.find((issue) => issue.id === secondId)).toMatchObject({
+      status: 'dismissed',
+      resolutionReason: '批量误报'
+    })
+    expect(view.issues.find((issue) => issue.id === untouchedId)).toMatchObject({
+      status: 'open',
+      resolutionReason: null
+    })
+  })
+
+  it('rejects the whole batch without partial updates for missing, resolved, or blocked targets', () => {
+    const fixture = createFixture()
+    const openId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'high', 'L0 高危批量五')
+    const blockerId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'blocker', 'L0 硬冲突批量')
+    const alreadyDismissedId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'low', 'L0 已驳回批量')
+    fixture.service.dismissIssue(alreadyDismissedId, '先前已驳回')
+
+    expectAppError(
+      captureError(() => fixture.service.dismissIssues([openId, 'missing-issue'], '原因')),
+      'NOT_FOUND',
+      '问题不存在'
+    )
+    expect(
+      fixture.service.getInbox().issues.find((issue) => issue.id === openId)
+    ).toMatchObject({ status: 'open', resolutionReason: null })
+
+    expectAppError(
+      captureError(() => fixture.service.dismissIssues([openId, blockerId], '原因')),
+      'INVALID_INPUT',
+      'L0 硬冲突不能驳回，请修复或标为例外'
+    )
+    expect(
+      fixture.service.getInbox().issues.find((issue) => issue.id === openId)
+    ).toMatchObject({ status: 'open', resolutionReason: null })
+
+    expectAppError(
+      captureError(() => fixture.service.dismissIssues([openId, alreadyDismissedId], '原因')),
+      'INVALID_INPUT',
+      '只能驳回未处理的问题'
+    )
+    expect(
+      fixture.service.getInbox().issues.find((issue) => issue.id === openId)
+    ).toMatchObject({ status: 'open', resolutionReason: null })
+  })
+
+  it('dismisses an L2 issue through the bulk path and keeps single dismissal working', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    provider.enqueue({
+      issues: [
+        makeLongIssue({ title: '批量 L2 一', chapterOrder: 1 }),
+        makeLongIssue({ title: '批量 L2 二', chapterOrder: 1 })
+      ]
+    })
+    await fixture.service.runVolume({
+      volumeId: fixture.volumeIds.v1,
+      provider,
+      model: 'review-model'
+    })
+    const inbox = fixture.service.getInbox()
+    const l2Issues = inbox.issues.filter(
+      (issue) => issue.layer === 'L2' && issue.title.startsWith('批量 L2')
+    )
+    expect(l2Issues).toHaveLength(2)
+
+    const view = fixture.service.dismissIssues(
+      l2Issues.map((issue) => issue.id),
+      '  统一忽略  '
+    )
+    for (const issue of l2Issues) {
+      expect(view.issues.find((candidate) => candidate.id === issue.id)).toMatchObject({
+        status: 'dismissed',
+        resolutionReason: '统一忽略'
+      })
+    }
+
+    const extraId = insertL0Issue(fixture.sqlite, fixture.chapterIds.c1, 'high', '单独驳回仍可用')
+    const singleView = fixture.service.dismissIssue(extraId, '单条原因')
+    expect(singleView.issues.find((issue) => issue.id === extraId)).toMatchObject({
+      status: 'dismissed',
+      resolutionReason: '单条原因'
+    })
+  })
+})
