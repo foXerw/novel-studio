@@ -1751,7 +1751,9 @@ M7 落地“故事医生（Story Doctor）自然语言事实账本修正提案 �
 ### 4.15 M8 导入与出版导出实现说明
 
 M8 落地“项目文件夹导入 → Markdown/纯文本手稿导入 → DOCX/ePub 出版导出”，以及 4 个新 IPC
-通道（59→63）与导入/导出界面，以下为已实现约定：
+通道（59→63）与导入/导出界面，以下为已实现约定（其中手稿导入的 `.docx` 支持、`'docx'` 解析
+类型与文案 `只支持 Markdown、纯文本或 DOCX 手稿` 为 M13 扩展，见 §4.20；下文保留 M8 原始约定）：
+
 
 - **无 schema 迁移 / 无新依赖**：`project.db` 保持 v8、`library.db` 保持 v3，`schema_migrations`
   不新增版本；M8 不新增 npm 依赖。ZIP/DOCX/ePub 生成仅用 Node 内置 `zlib` 与纯函数；两库版本
@@ -2254,7 +2256,8 @@ AI 调用估算花费写入既有 `usage_ledger.cost_estimate`。IPC 从 70 增�
   功能模型覆盖已在 M12 落地，见 §4.19；`project.ai_settings_json` 中 `budget` 之外仍为预留
   结构）；服务商故障切换/重试；调用前成本预估/Token 预算上限；多币种与汇率；超预算通知/图表/
   导出报表；价格档位预设或从服务商拉取价格；按服务商独立开关的预算；L1 审阅上下文 token 预算；
-  字体子集化与版式设置；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/置顶、独立后台
+  字体子集化与版式设置；导入时 AI 抽取/Bible 生成（DOCX 手稿导入已在 M13 落地，见 §4.20）；
+  备份锁定/置顶、独立后台
   定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩
   算法；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖传递闭包；批量收件箱动作与
   导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；
@@ -2316,6 +2319,54 @@ IPC 从 80 增至 82 个通道。
   Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；批量收件箱动作与导出取消；自动 L2 触发；
   新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；故事医生批量/取消 UI 与回滚
   diff 查看器；userData 路径迁移/清理；字体子集化与版式设置；PDF 加密等。
+
+### 4.20 M13 DOCX 手稿导入实现说明
+
+M13 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v3）、不新增依赖，IPC 保持 82 个
+通道（复用 `projects:previewManuscript`/`projects:importManuscript`）；仅扩展手稿导入来源格式。
+
+- **转换器（`packages/server/src/services/docxManuscript.ts`）**：导出
+  `DOCX_INVALID_MESSAGE = 'DOCX 手稿无效'`、`DOCX_ZIP_LIMITS`（`maxEntries: 1000`、
+  `maxEntryUncompressedBytes: 32 MB`、`maxTotalUncompressedBytes: 64 MB`）与纯函数
+  `convertDocxToManuscriptText(archive: Buffer): string`。使用严格 `readZip(archive, DOCX_ZIP_LIMITS)`
+  读取 `.docx`；任何 ZIP 读取/校验错误（非 ZIP/损坏/加密/路径不安全/重复条目/超限等）统一抛
+  `AppError('INVALID_INPUT', 'DOCX 手稿无效')`。只接受精确路径 `word/document.xml`；以
+  `TextDecoder('utf-8', { fatal: true })` 解码（解码失败同文案），去除开头 BOM。XML 扫描要求
+  合法配对与闭合标签、`<!--…-->`/`<?…?>`/`<!…>`/`<![CDATA[…]]>` 正确终止、`w:document` 与
+  `w:body` 均出现，否则抛 `DOCX 手稿无效`；属性引号内的 `>` 不结束标签。文本提取只收集最外层
+  `w:p` 中的 `w:t`（嵌套段落忽略），跳过 `w:del`、`w:instrText`、`w:txbxContent`、`mc:Fallback`
+  容器；`w:tab` 追加 `\t`，`w:br`/`w:cr` 追加 `\n`；文本与属性值解码 XML 实体
+  （`&amp;`/`&lt;`/`&gt;`/`&quot;`/`&apos;`、十进制 `&#N;`、十六进制 `&#xH;`，仅合法 Unicode 码点
+  且非代理区；其余保留原文）；CDATA 按字面追加。段落文本 trim 后为空则忽略；标题判定优先取段落
+  `w:outlineLvl` 0–2 → 1–3 级，否则 `w:pStyle` 匹配 `^(?:heading|标题)\s*([1-9])$`（大小写不敏感，
+  仅 1–3 级有效）或纯数字样式 id `1`/`2`/`3`；标题段落把空白折叠为单空格并输出 `#`×级别 + 空格 +
+  标题；正文段落保留内部换行/制表符；段落以空行（`\n\n`）连接。合法但无文本的 DOCX 返回 `''`。
+- **解析器（`manuscriptParser.ts`）**：`ParseManuscriptFile['kind']` 为
+  `'markdown' | 'text' | 'docx'`；`SUPPORTED_EXTENSIONS` 含 `.docx`，`baseNameWithoutExtension`
+  同样剥离大小写不敏感的 `.docx` 建议标题后缀。`docx` 类型的标题行匹配为 Markdown ATX 标题
+  （`#`–`###`）与中文文本章节标题（与 `text` 相同的 `TEXT_HEADING`）的并集；前言/无标题/空章节
+  规则与既有解析器一致。
+- **导入服务（`manuscriptImportService.ts`）**：`SUPPORTED_EXTENSIONS` 增加 `.docx`；
+  `manuscriptKindFor` 将 `.docx` 映射为 `'docx'`；`readManuscriptContent` 对 `docx` 读取 Buffer 并
+  调用 `convertDocxToManuscriptText`，对 Markdown/纯文本保持严格 UTF-8 解码与既有错误
+  `手稿文件不是有效的 UTF-8 编码`。单文件与平铺文件夹（按文件名 zh-CN 排序，忽略子目录与其它
+  扩展名，支持混合格式）均通过同一路径读取；无受支持文件/不支持的扩展名统一返回
+  `INVALID_INPUT('只支持 Markdown、纯文本或 DOCX 手稿')`。转换与解析发生在创建项目之前；损坏
+  DOCX 返回 `DOCX 手稿无效`，空 DOCX 交回 `手稿内容为空`；导入流程（最小批准蓝图、canon 章节、
+  确定性 200 字摘要、失败清理、不调用 AI/不写事实与用量）不变。
+- **选择器与界面**：Electron `app:pickPath` 的 `kind: 'file'` 手稿过滤器扩展为
+  `['md', 'markdown', 'txt', 'docx']`；导入页手稿提示为 `支持 Markdown、纯文本或 DOCX 手稿；
+  选择文件夹时会按文件名顺序解析其中的章节文件。`，路径占位符为
+  `例如：D:/手稿/第一卷.md 或 D:/手稿/第一卷.docx`。无新 IPC 通道、无核心契约变更。
+- **M13 明确未实现 / M14+ 推迟**：仅支持 `.docx`（OOXML WordprocessingML），不支持 `.doc`/
+  `.rtf`/`.odt`/`.wps`/`.docm`；不保留富文本样式、图片、超链接、批注、修订历史、页眉页脚、
+  脚注尾注、表格结构、自动编号/项目符号（编号文本不在 `w:t` 中会丢失）；DOCX 中每个标题样式/
+  大纲级别段落与正文中恰以 `第N章` 开头的段落都会切章；不提取内嵌图片到项目资产；导入时 AI
+  抽取（实体/事实/摘要候选）、Bible 生成仍推迟；以及 §4.19 中其余 M14+ 推迟项（自动模型路由、
+  服务商故障切换、按项目模型覆盖、L1 token 预算、调用前成本预估、多币种、告警报表、字体子集化
+  与版式设置、备份锁定/定时备份、ZIP 加密、系列/多窗口、Bible/规划/锚点影响、LLM 语义影响、
+  批量收件箱动作、自动 L2、实体进展线、评测 harness、规划/锚点编辑、故事医生批量 UI、userData
+  迁移清理等）。
 
 ---
 

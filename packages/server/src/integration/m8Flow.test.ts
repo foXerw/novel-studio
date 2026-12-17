@@ -372,7 +372,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       })
 
       // Invalid inputs fail typed before any project or workspace folder exists.
-      const unsupportedPath = join(sourcesDir, '手稿.docx')
+      const unsupportedPath = join(sourcesDir, '手稿.pdf')
       writeFileSync(unsupportedPath, 'unsupported', 'utf8')
       const emptyPath = join(sourcesDir, '空.md')
       writeFileSync(emptyPath, '', 'utf8')
@@ -392,8 +392,8 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       }[] = [
         { path: '   ', code: 'INVALID_INPUT', message: '请选择手稿文件或文件夹' },
         { path: missingPath, code: 'NOT_FOUND', message: '手稿路径不存在' },
-        { path: unsupportedPath, code: 'INVALID_INPUT', message: '只支持 Markdown 或纯文本手稿' },
-        { path: noSupportedFolder, code: 'INVALID_INPUT', message: '只支持 Markdown 或纯文本手稿' },
+        { path: unsupportedPath, code: 'INVALID_INPUT', message: '只支持 Markdown、纯文本或 DOCX 手稿' },
+        { path: noSupportedFolder, code: 'INVALID_INPUT', message: '只支持 Markdown、纯文本或 DOCX 手稿' },
         { path: emptyPath, code: 'INVALID_INPUT', message: '手稿内容为空' },
         { path: emptyFolder, code: 'INVALID_INPUT', message: '手稿内容为空' }
       ]

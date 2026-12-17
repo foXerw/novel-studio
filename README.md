@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M12 按功能模型路由**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M13 DOCX 手稿导入**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -32,12 +32,18 @@ A4 排版与分页，沿用 canon-only 快照、阻断门禁与导出账本，�
 可在设置页按功能覆盖模型（全局存于 `library.db.app_settings.ai.featureModels`，空值跟随服务商
 默认模型），每个 AI 任务调用按功能解析模型并继续经过预算守卫；同一任务内的生成与抽取/影响修复
 与抽取分别解析、分别记录实际模型与成本；设置页新增“按功能模型覆盖”区块（生效模型与价格档位
-提示、保存/清除与本地校验），IPC 80 → 82。
+提示、保存/清除与本地校验），IPC 80 → 82 之上，M13 再加入 DOCX 手稿导入：单个 `.docx` Word
+文档或混合 `.docx`/Markdown/纯文本的平铺文件夹可走既有“解析手稿 → 手稿预览 → 导入手稿”流程，
+服务端以无依赖 ZIP/XML 解析读取 `word/document.xml`（严格 UTF-8、标签配对与实体解码、跳过批注/
+修订删除/域指令/文本框/回退内容），将 Heading 1–3 样式或大纲级别 0–2/标题样式段落转为 `#`/`##`/
+`###` 标题并把段落转成正文文本，由手稿解析器同时按 Markdown 标题与 `第N章` 段落切章；导入仍为
+最小批准蓝图 + 全已定稿章节 + 确定性摘要，不调用 AI、不生成事实；IPC 保持 82，Electron 手稿
+选择器与导入页文案加入 DOCX。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/重试、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱动作与导出取消、自动 L2 触发、新实体抽取/实体
 合并/实体进展线、评测 harness、规划/锚点编辑、系列/多窗口、备份锁定/独立于打开的后台定时备份、
-userData 路径迁移/清理留待 M13+。
+userData 路径迁移/清理留待 M14+。
 
 ## 环境要求
 
@@ -334,7 +340,17 @@ npm run typecheck && npm test && npm run lint && npm run build
 32. M12 路由与预算组合：保持全局预算为“阻断”且当前项目已超预算（见步骤 30），触发任意 AI
     任务确认仍提示 `本月 AI 预算已用尽（已用 ¥x.xx / 预算 ¥x.xx），本次调用已阻止` 且不新增
     用量行；提高/清空预算后相同任务按对应功能的生效模型继续完成。
-33. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+33. M13 DOCX 手稿导入：准备含中文正文与标题样式（Word 的“标题 1/标题 2”，或段落大纲级别
+    1/2）的 `.docx` 文件；在导入页“导入手稿”标签页选择该文件或填写路径 → 点“解析手稿”，确认
+    出现手稿预览且建议标题去除了 `.docx` 后缀、按各级标题与 `第N章` 段落切章、字数为正文（不含
+    标题行）字数；点“导入手稿”确认自动打开新项目，章节全部已定稿，标题与正文（含段内换行与
+    制表符）与 Word 内容一致，成本/用量页无新增 AI 调用。把 `.docx` 与 `.md`/`.txt` 混放在同一
+    文件夹后解析/导入，确认按文件名顺序切章合并；把非 ZIP、缺少 `word/document.xml` 或 XML 损坏
+    的 `.docx` 拖入解析/导入，确认提示 `DOCX 手稿无效` 且不创建项目；`.pdf` 等不支持格式提示
+    `只支持 Markdown、纯文本或 DOCX 手稿`；正文为空的合法 DOCX 提示 `手稿内容为空`。
+34. M13 选择器与回归：导入页点“选择文件”确认手稿对话框过滤器包含 `.md`/`.markdown`/`.txt`/
+    `.docx`；原 Markdown/纯文本手稿与项目文件夹/项目压缩包导入流程保持不变。
+35. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -741,7 +757,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   `countCharacters` 计算；文件按给定顺序合并、`totalWords` 求和。预览返回 `suggestedTitle`、
   各章 `{title, wordCount}`、`totalWords` 与 `sourceKind`（`file`/`folder`）。输入校验文案：
   空白 `请选择手稿文件或文件夹`；路径 trim 后超过 4096 字符 `路径不能超过 4096 个字符`；路径不存在
-  `手稿路径不存在`；文件扩展名不支持、或文件夹中没有受支持文件 `只支持 Markdown 或纯文本手稿`；
+  `手稿路径不存在`；文件扩展名不支持、或文件夹中没有受支持文件 `只支持 Markdown 或纯文本手稿`
+  （M13 起该文案为 `只支持 Markdown、纯文本或 DOCX 手稿` 并支持 `.docx`，见“M13 范围与限制”）；
   非法 UTF-8 `手稿文件不是有效的 UTF-8 编码`；解析后无章节 `手稿内容为空`；`importManuscript`
   输入标题 trim 后超过 100 字 `项目标题不能超过 100 字`；类型 trim 后超过 50 字
   `类型不能超过 50 字`；标题为空/全空白时回退 `suggestedTitle`（仅当最终标题仍为空时才防御性拒绝
@@ -1235,7 +1252,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   服务商、按项目模型覆盖、L1 审阅上下文 token 预算、调用前成本预估与 Token 上限、多币种/汇率、
   价格档位预设/自动拉取、服务商级独立预算/多级预算与告警、成本报表/图表导出；字体子集化与
   字体/版式设置（UI 字体选择、自定义页边距/字号/纸张/竖排/PDF/A）、封面/插图/目录页/书签/
-  页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成/DOCX 手稿转换；备份锁定/置顶、独立后台定时
+  页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成（DOCX 手稿导入已在 M13 落地，见下文“M13 范围与限制”）；备份锁定/置顶、独立后台定时
   备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；ZIP 加密/分卷/其它压缩算法；
   系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；批量收件箱动作与导出取消；
   自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；规划/锚点编辑；故事医生批量/
@@ -1244,8 +1261,73 @@ npm run typecheck && npm test && npm run lint && npm run build
   手动冒烟（不启动 Electron 且无真实 provider/key），M12 的覆盖存储/解析/任务路由不依赖真实
   网络，行为由 `m12Flow.test.ts`、服务/IPC/UI 自动化测试与构建覆盖。
 
+## M13 范围与限制
+
+- **已实现（M13）**：DOCX（`.docx` WordprocessingML）手稿导入。单个 `.docx` 文件或平铺文件夹中与
+  `.md`/`.markdown`/`.txt` 混合的 `.docx` 均可通过既有 `projects:previewManuscript`/
+  `projects:importManuscript` 流程解析、预览与导入（IPC 保持 82 个通道）；新增无依赖纯函数转换器
+  `convertDocxToManuscriptText`（严格 ZIP 读取 + 轻量 XML 扫描）与解析器 `'docx'` 文件类型；导入
+  仍创建最小已批准蓝图、全部已定稿章节、确定性摘要与同步字数，不调用 AI、不写用量/事实行；无
+  schema 迁移、无新依赖（`project.db` 保持 v8、`library.db` 保持 v3）。
+- **ZIP 与 XML 校验（`docxManuscript.ts`）**：以既有严格 `readZip` 读取 `.docx`，限制为最多 1000
+  个条目、单条目解压 ≤ 32 MB、总解压 ≤ 64 MB；任何 ZIP 读取/校验失败（非 ZIP、损坏、加密、路径
+  不安全、条目/大小超限等）统一包装为 `INVALID_INPUT('DOCX 手稿无效')`。仅读取精确路径
+  `word/document.xml`，缺失/非严格 UTF-8（去 BOM 后解码失败）/缺少 `w:document` 或 `w:body`/
+  标签不配对、未闭合或注释未结束/`<` 未终止均抛 `INVALID_INPUT('DOCX 手稿无效')`。合法但无正文
+  文本的 DOCX 返回空文本，交由导入层以 `INVALID_INPUT('手稿内容为空')` 拒绝。
+- **转换规则**：仅提取最外层 `w:p` 段落中的 `w:t` 文本（嵌套段落忽略）；跳过 `w:del`、
+  `w:instrText`、`w:txbxContent`、`mc:Fallback` 容器内文本；`w:tab` → `\t`，`w:br`/`w:cr` → `\n`；
+  文本与属性值解码 XML 实体（`&amp;`/`&lt;`/`&gt;`/`&quot;`/`&apos;` 及十进制/十六进制数字字符
+  引用含代理对；无效实体保留原文）；忽略注释、处理指令与声明，CDATA 内容按字面保留；属性值中
+  引号内的 `>` 不结束标签。段落文本去首尾空白，空段落/自闭合段落跳过，段落间以 `\n\n` 连接。
+  标题判定：段落内 `w:outlineLvl` 为 0–2 时优先映射为 1–3 级标题；否则 `w:pStyle` 匹配
+  `Heading1`–`Heading3`、`Heading 1`–`Heading 3`、`标题 1`–`标题 3`、`标题1`–`标题3`（忽略大小写）
+  或本地化纯数字样式 id `1`/`2`/`3` 映射为对应级别；四级及以上样式/大纲级别与 `Title` 等其他
+  样式按正文段落处理。标题段落输出 `'#'×级别 + ' ' + 折叠空白后的标题文本`（段内换行折叠为空格），
+  正文段落按原样（保留内部换行/制表符）输出。不解析图片、表格结构、自动编号/项目符号、页眉
+  页脚、脚注尾注、批注、超链接结构与样式。
+- **解析与导入集成（`manuscriptParser.ts` / `manuscriptImportService.ts`）**：`ParseManuscriptFile.kind`
+  扩展为 `'markdown' | 'text' | 'docx'`；`docx` 类型的切章行匹配同时接受 Markdown ATX 标题
+  （`#`–`###`）与中文文本标题（`第N章/节/回/卷...`，与纯文本规则相同）；`combineManuscriptFiles`
+  的 `.docx` 后缀（忽略大小写）从建议标题中去除。`ManuscriptImportService` 识别 `.docx`（忽略
+  大小写）为 `docx` 类型并调用转换器；`.md`/`.markdown`/`.txt` 仍严格 UTF-8。文件夹导入按文件
+  名 zh-CN 排序读取顶层 `.md`/`.markdown`/`.txt`/`.docx` 并逐个文件独立解析（支持混合格式）。
+  不支持的文件/文件夹统一提示 `INVALID_INPUT('只支持 Markdown、纯文本或 DOCX 手稿')`（取代旧文案
+  `只支持 Markdown 或纯文本手稿`）；转换/校验在创建项目之前完成，失败不创建项目或残留目录。
+- **选择器与界面**：Electron `app:pickPath` 的 `kind: 'file'` 手稿过滤器扩展为
+  `['md', 'markdown', 'txt', 'docx']`；导入页手稿提示更新为 `支持 Markdown、纯文本或 DOCX 手稿；
+  选择文件夹时会按文件名顺序解析其中的章节文件。`，路径占位符更新为
+  `例如：D:/手稿/第一卷.md 或 D:/手稿/第一卷.docx`。预览/导入按钮、校验、错误展示与其余标签页
+  行为不变。
+- **任务无关与测试**：`docxManuscript` 14 项（段落/标题样式与大纲级别/属性与实体/CDATA/跳过容器/
+  嵌套段落/空白/空文档/属性引号/各类无效 ZIP、XML 与 UTF-8 拒绝）、`manuscriptParser` +3（DOCX
+  混合标题切章、前言与无标题回退、空章节丢弃；标题去 `.docx` 后缀）、
+  `manuscriptImportService` +4（DOCX 预览、混合文件夹顺序、空/损坏 DOCX、DOCX 导入正文换行与
+  已定稿章节；更新不支持文案与夹具）、`ImportPage.test` +1（DOCX 提示与占位符），以及新增
+  `packages/server/src/integration/m13Flow.test.ts` 2 个经真实 IPC 的端到端场景；既有 `m8Flow`
+  不支持夹具由 `.docx` 改为 `.pdf` 并更新文案。
+- **限制与边界**：仅 `.docx`（OOXML WordprocessingML），不支持旧版 `.doc`、`.rtf`、`.odt`、
+  `.wps`；仅提取正文段落文本与标题样式，不保留粗体/斜体/字号/颜色/图片/超链接/批注/修订历史/
+  页眉页脚/脚注尾注/表格合并单元格/列表自动编号（编号前缀文本不在 `w:t` 中，会丢失）；DOCX 中
+  每个 Heading 1–3、大纲级别 0–2 或 `第N章` 段落都会切为新章（与 Markdown 导入一致），混合
+  标题类型时同时生效，正文中恰好以 `第N章` 开头的普通段落也会被识别为章节标题；加密/受保护
+  文档、宏启用 `.docm` 不支持；导入阶段不调用 AI、不生成提纲/Bible 补全/事实抽取（仍留待后续）；
+  不支持 `.docx` 内嵌图片提取为项目资产；大文档受 ZIP 解压上限（单条目 32 MB/总计 64 MB）限制。
+- **M14+ 推迟**：导入时 AI 抽取（实体/事实/摘要候选与人工确认）、Bible 生成、DOCX 内嵌图片与
+  富文本结构、旧版 `.doc`/`.rtf` 转换；自动模型路由（启发式/按复杂度）、服务商级故障切换/
+  重试/降级、按功能选择不同服务商、按项目模型覆盖、L1 审阅上下文 token 预算、调用前成本预估与
+  Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化与字体/版式设置
+  （UI 字体选择、自定义页边距/字号/纸张/竖排/PDF/A）、封面/插图/目录页/书签/页眉页脚、PDF 加密；
+  备份锁定/置顶、独立后台定时备份、自动备份开关与每 K 天保留策略；预恢复自动快照与恢复审计；
+  ZIP 加密/分卷/其它压缩算法；系列/多窗口；Bible/规划/锚点影响；LLM 语义影响与递归依赖闭包；
+  批量收件箱动作与导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；评测 harness；
+  规划/锚点编辑；故事医生批量/取消 UI 与回滚 diff 查看器；userData 路径迁移/清理。
+- **手动冒烟（M13，可选）**：见上方“手动冒烟（Electron）”步骤 33–34；本环境未执行 Electron
+  手动冒烟（不启动 Electron 且无真实 provider/key），M13 DOCX 导入不依赖 AI，行为由
+  `m13Flow.test.ts`、服务/IPC/UI 自动化测试与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M12 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M13 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
