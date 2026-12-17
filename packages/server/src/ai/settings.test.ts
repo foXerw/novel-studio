@@ -348,3 +348,203 @@ describe('AiSettingsService', () => {
     expect(fixture.factoryCalls).toHaveLength(0)
   })
 })
+
+/** Secret store whose deletes fail, to prove a failed secret removal aborts deletion. */
+class FailingDeleteSecretStore implements SecretStore {
+  readonly inner = new MemorySecretStore()
+
+  async get(key: string): Promise<string | null> {
+    return this.inner.get(key)
+  }
+
+  async set(key: string, value: string): Promise<void> {
+    await this.inner.set(key, value)
+  }
+
+  async delete(): Promise<void> {
+    throw new AppError('INTERNAL', '无法删除密钥')
+  }
+}
+
+describe('AiSettingsService provider lifecycle', () => {
+  let fixture: SettingsFixture
+
+  beforeEach(() => {
+    fixture = createFixture()
+  })
+
+  afterEach(() => {
+    dispose(fixture)
+  })
+
+  async function saveDefaults(): Promise<void> {
+    await fixture.service.save(settingsInput())
+    await fixture.service.save({
+      provider: providerInput({ id: 'p2', name: 'Anthropic', protocol: 'anthropic', apiKey: 'sk-222222222222' }),
+      defaultProviderId: 'p1'
+    })
+    await fixture.service.save({
+      provider: providerInput({ id: 'p3', name: 'Local', baseUrl: 'http://localhost:11434/v1', apiKey: 'sk-333333333333' }),
+      defaultProviderId: 'p1'
+    })
+  }
+
+  it('deletes a non-default provider and its stored secret', async () => {
+    await saveDefaults()
+
+    const view = await fixture.service.deleteProvider('p2')
+
+    expect(view.providers.map((provider) => provider.id)).toEqual(['p1', 'p3'])
+    expect(view.defaultProviderId).toBe('p1')
+    expect(await fixture.secrets.get('ai:p2')).toBeNull()
+    expect(await fixture.secrets.get('ai:p1')).toBe(RAW_KEY)
+  })
+
+  it('reassigns the default to the oldest remaining provider, then clears it', async () => {
+    await saveDefaults()
+
+    const afterFirst = await fixture.service.deleteProvider('p1')
+    expect(afterFirst.defaultProviderId).toBe('p2')
+    expect(afterFirst.providers.map((provider) => provider.id)).toEqual(['p2', 'p3'])
+    expect(await fixture.secrets.get('ai:p1')).toBeNull()
+
+    const afterSecond = await fixture.service.deleteProvider('p2')
+    expect(afterSecond.defaultProviderId).toBe('p3')
+
+    const afterLast = await fixture.service.deleteProvider('p3')
+    expect(afterLast).toEqual({ providers: [], defaultProviderId: null })
+    await expect(fixture.service.resolve()).rejects.toMatchObject({ code: 'AI_NOT_CONFIGURED' })
+  })
+
+  it('rejects deleting a missing provider with NOT_FOUND', async () => {
+    await expect(fixture.service.deleteProvider('missing')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'AI 服务商不存在'
+    })
+  })
+
+  it('keeps the row and default intact when deleting the secret fails', async () => {
+    const secrets = new FailingDeleteSecretStore()
+    const failDir = mkdtempSync(join(tmpdir(), 'novel-studio-ai-settings-fail-'))
+    const library = openSqlite(join(failDir, 'library.db'))
+    applyLibraryMigrations(library)
+    const service = new AiSettingsService({ library, secretStore: secrets })
+    try {
+      await service.save(settingsInput())
+      await expect(service.deleteProvider('p1')).rejects.toMatchObject({
+        message: '无法删除密钥'
+      })
+      const view = await service.getView()
+      expect(view.providers.map((provider) => provider.id)).toEqual(['p1'])
+      expect(view.defaultProviderId).toBe('p1')
+      expect(await secrets.get('ai:p1')).toBe(RAW_KEY)
+    } finally {
+      library.close()
+      rmSync(failDir, { recursive: true, force: true })
+    }
+  })
+
+  it('switches the default provider and rejects missing or disabled ones', async () => {
+    await saveDefaults()
+
+    const view = await fixture.service.setDefaultProvider('p3')
+    expect(view.defaultProviderId).toBe('p3')
+
+    await expect(fixture.service.setDefaultProvider('missing')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'AI 服务商不存在'
+    })
+
+    await fixture.service.setProviderEnabled('p2', false)
+    await expect(fixture.service.setDefaultProvider('p2')).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: '已停用的服务商不能设为默认'
+    })
+    expect((await fixture.service.getView()).defaultProviderId).toBe('p3')
+  })
+
+  it('enables and disables non-default providers and protects the default', async () => {
+    await saveDefaults()
+
+    const disabled = await fixture.service.setProviderEnabled('p2', false)
+    expect(disabled.providers.find((provider) => provider.id === 'p2')).toMatchObject({
+      enabled: false,
+      hasKey: true
+    })
+    expect(disabled.defaultProviderId).toBe('p1')
+
+    const enabled = await fixture.service.setProviderEnabled('p2', true)
+    expect(enabled.providers.find((provider) => provider.id === 'p2')?.enabled).toBe(true)
+
+    await expect(fixture.service.setProviderEnabled('p1', false)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: '默认服务商不能停用，请先将其他服务商设为默认'
+    })
+    expect((await fixture.service.getView()).providers.find((p) => p.id === 'p1')?.enabled).toBe(true)
+
+    await expect(fixture.service.setProviderEnabled('missing', false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'AI 服务商不存在'
+    })
+  })
+
+  it('updates updated_at when enabling or disabling a provider', async () => {
+    await fixture.service.save(settingsInput())
+    await fixture.service.save({
+      provider: providerInput({ id: 'p2', name: 'Anthropic', protocol: 'anthropic' }),
+      defaultProviderId: 'p1'
+    })
+    fixture.library
+      .prepare('UPDATE ai_providers SET updated_at = ? WHERE id = ?')
+      .run('2000-01-01T00:00:00.000Z', 'p2')
+
+    await fixture.service.setProviderEnabled('p2', false)
+
+    const row = fixture.library
+      .prepare<[string], { updated_at: string }>('SELECT updated_at FROM ai_providers WHERE id = ?')
+      .get('p2')
+    expect(row?.updated_at).not.toBe('2000-01-01T00:00:00.000Z')
+    expect(Number.isFinite(Date.parse(row?.updated_at ?? ''))).toBe(true)
+  })
+
+  it('resolve rejects disabled providers with a typed message', async () => {
+    await saveDefaults()
+    await fixture.service.setProviderEnabled('p2', false)
+
+    await expect(fixture.service.resolve('p2')).rejects.toMatchObject({
+      code: 'AI_NOT_CONFIGURED',
+      message: 'AI 服务商已停用，请启用或选择其它默认服务商'
+    })
+
+    // The default provider still resolves normally.
+    await expect(fixture.service.resolve()).resolves.toMatchObject({ providerId: 'p1' })
+
+    // A default that was disabled out-of-band is rejected too.
+    fixture.library.prepare('UPDATE ai_providers SET enabled = 0 WHERE id = ?').run('p1')
+    await expect(fixture.service.resolve()).rejects.toMatchObject({
+      code: 'AI_NOT_CONFIGURED',
+      message: 'AI 服务商已停用，请启用或选择其它默认服务商'
+    })
+  })
+
+  it('saving a disabled provider with a fresh key re-enables it', async () => {
+    await saveDefaults()
+    await fixture.service.setProviderEnabled('p2', false)
+
+    const view = await fixture.service.save({
+      provider: providerInput({
+        id: 'p2',
+        name: 'Anthropic',
+        protocol: 'anthropic',
+        apiKey: 'sk-new-key-999999'
+      }),
+      defaultProviderId: 'p1'
+    })
+
+    expect(view.providers.find((provider) => provider.id === 'p2')).toMatchObject({
+      enabled: true,
+      keyMask: 'sk-…9999'
+    })
+    await expect(fixture.service.resolve('p2')).resolves.toMatchObject({ providerId: 'p2' })
+  })
+})

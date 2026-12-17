@@ -190,6 +190,62 @@ export class AiSettingsService {
   }
 
   /**
+   * Deletes a provider row and its stored secret. Deleting the default
+   * provider moves the default to the oldest remaining provider, or clears it
+   * when none remain. A failed secret deletion aborts before touching the DB.
+   */
+  async deleteProvider(providerId: string): Promise<AiSettingsView> {
+    const row = this.requireProvider(providerId)
+    if (row.key_ref !== null) {
+      await this.secretStore.delete(row.key_ref)
+    }
+    const now = nowIso()
+    const remove = this.library.transaction(() => {
+      this.library.prepare<[string]>('DELETE FROM ai_providers WHERE id = ?').run(providerId)
+      if (this.getDefaultProviderId() === providerId) {
+        const next = this.library
+          .prepare<[], { id: string }>(
+            'SELECT id FROM ai_providers ORDER BY created_at ASC, rowid ASC LIMIT 1'
+          )
+          .get()
+        if (next === undefined) {
+          this.library
+            .prepare<[string]>('DELETE FROM app_settings WHERE key = ?')
+            .run(DEFAULT_PROVIDER_SETTING_KEY)
+        } else {
+          this.writeDefaultProviderId(next.id, now)
+        }
+      }
+    })
+    remove()
+    return this.getView()
+  }
+
+  /** Makes an enabled provider the default for new AI calls. */
+  async setDefaultProvider(providerId: string): Promise<AiSettingsView> {
+    const row = this.requireProvider(providerId)
+    if (row.enabled !== 1) {
+      throw new AppError('INVALID_INPUT', '已停用的服务商不能设为默认')
+    }
+    this.writeDefaultProviderId(providerId, nowIso())
+    return this.getView()
+  }
+
+  /** Enables or disables a provider; the current default cannot be disabled. */
+  async setProviderEnabled(providerId: string, enabled: boolean): Promise<AiSettingsView> {
+    this.requireProvider(providerId)
+    if (!enabled && this.getDefaultProviderId() === providerId) {
+      throw new AppError('INVALID_INPUT', '默认服务商不能停用，请先将其他服务商设为默认')
+    }
+    this.library
+      .prepare<[number, string, string]>(
+        'UPDATE ai_providers SET enabled = ?, updated_at = ? WHERE id = ?'
+      )
+      .run(enabled ? 1 : 0, nowIso(), providerId)
+    return this.getView()
+  }
+
+  /**
    * Probes the provider's models endpoint. Never throws: the caller receives a
    * Chinese `{ ok, message }` result for display.
    */
@@ -247,6 +303,9 @@ export class AiSettingsService {
     const row = this.findProvider(targetId)
     if (row === null) {
       throw new AppError('AI_NOT_CONFIGURED', '未找到指定的 AI 服务商')
+    }
+    if (row.enabled !== 1) {
+      throw new AppError('AI_NOT_CONFIGURED', 'AI 服务商已停用，请启用或选择其它默认服务商')
     }
     if (row.key_ref === null) {
       throw new AppError('AI_NOT_CONFIGURED', 'AI 服务商未配置 API Key')
