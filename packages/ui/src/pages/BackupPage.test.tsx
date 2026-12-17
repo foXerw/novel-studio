@@ -197,11 +197,11 @@ describe('BackupPage', () => {
     expect(await screen.findByText('手动备份')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '恢复' }))
-    expect(screen.getByText('确认恢复到此备份？当前项目数据会被覆盖。')).toBeInTheDocument()
+    expect(screen.getByText('确认恢复到此备份？当前项目数据会被覆盖，恢复前会自动创建一份备份。')).toBeInTheDocument()
     expect(restore).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByText('确认恢复到此备份？当前项目数据会被覆盖。')).not.toBeInTheDocument()
+    expect(screen.queryByText('确认恢复到此备份？当前项目数据会被覆盖，恢复前会自动创建一份备份。')).not.toBeInTheDocument()
     expect(restore).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: '恢复' }))
@@ -252,6 +252,7 @@ describe('BackupPage', () => {
 
     expect(await screen.findByText('文件缺失')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '恢复' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '锁定' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '删除' })).toBeEnabled()
   })
 
@@ -354,4 +355,83 @@ describe('BackupPage', () => {
     expect(await screen.findByText('已导出项目压缩包：C:/workspace/星海.zip')).toBeInTheDocument()
     expect(exportButton).toBeEnabled()
   })
+
+  it('shows the pre_restore reason and pinned badge, and unpins a pinned backup', async () => {
+    const pinnedBackup = sampleBackup({
+      id: 'backup-pre',
+      reason: 'pre_restore',
+      fileName: 'pre_restore-2026-01-02.db',
+      pinned: true
+    })
+    const unpinnedView = makeBackupListView({
+      backups: [{ ...pinnedBackup, pinned: false }],
+      retention: 5
+    })
+    const setPinned = vi.fn<UiApi['backups']['setPinned']>(async () => unpinnedView)
+    renderBackup({
+      backups: {
+        list: async () => makeBackupListView({ backups: [pinnedBackup], retention: 5 }),
+        setPinned
+      }
+    })
+
+    expect(await screen.findByText('恢复前备份')).toBeInTheDocument()
+    expect(screen.getByText('已锁定')).toBeInTheDocument()
+    const toggle = screen.getByRole('button', { name: '解锁' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(toggle).toBeEnabled()
+    expect(screen.getByRole('button', { name: '恢复' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '删除' })).toBeEnabled()
+
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(setPinned).toHaveBeenCalledWith({ backupId: 'backup-pre', pinned: false })
+    )
+    expect(await screen.findByText('已取消锁定备份')).toBeInTheDocument()
+    expect(screen.queryByText('已锁定')).not.toBeInTheDocument()
+    const unpinnedToggle = screen.getByRole('button', { name: '锁定' })
+    expect(unpinnedToggle).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('pins an unpinned backup with busy and success states and shows pin errors', async () => {
+    const pending = deferred<ReturnType<typeof makeBackupListView>>()
+    const setPinned = vi
+      .fn<UiApi['backups']['setPinned']>()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new UiError('NOT_FOUND', '备份不存在'))
+    renderBackup({
+      backups: {
+        list: async () => makeBackupListView({ backups: [sampleBackup()], retention: 5 }),
+        setPinned
+      }
+    })
+
+    expect(await screen.findByText('手动备份')).toBeInTheDocument()
+    const pinButton = screen.getByRole('button', { name: '锁定' })
+    expect(pinButton).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(pinButton)
+
+    expect(setPinned).toHaveBeenCalledWith({ backupId: 'backup-1', pinned: true })
+    expect(pinButton).toBeDisabled()
+    expect(screen.getByRole('button', { name: '恢复' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '删除' })).toBeDisabled()
+
+    pending.resolve(
+      makeBackupListView({ backups: [sampleBackup({ pinned: true })], retention: 5 })
+    )
+    expect(await screen.findByText('已锁定备份')).toBeInTheDocument()
+    expect(screen.getByText('已锁定')).toBeInTheDocument()
+    const unpinButton = screen.getByRole('button', { name: '解锁' })
+    expect(unpinButton).toHaveAttribute('aria-pressed', 'true')
+    expect(unpinButton).toBeEnabled()
+
+    // A failing pin keeps the current list and shows an alert.
+    fireEvent.click(unpinButton)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('操作失败')
+    expect(alert).toHaveTextContent('备份不存在')
+    expect(screen.getByRole('button', { name: '解锁' })).toBeEnabled()
+    expect(setPinned).toHaveBeenCalledTimes(2)
+  })
+
 })

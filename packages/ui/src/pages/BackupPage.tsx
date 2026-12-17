@@ -26,7 +26,8 @@ const REASON_LABELS: Record<BackupReason, string> = {
   auto_open: '打开前自动备份',
   auto_close: '关闭时自动备份',
   daily: '每日备份',
-  pre_migration: '迁移前备份'
+  pre_migration: '迁移前备份',
+  pre_restore: '恢复前备份'
 }
 
 const RETENTION_HINT = '请输入 1 到 50 之间的整数'
@@ -157,6 +158,22 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
     }
   }
 
+  async function handleTogglePin(backup: { id: string; pinned: boolean }) {
+    if (actionBusyId !== null) return
+    setActionBusyId(backup.id)
+    setListActionSuccess(null)
+    setListActionError(null)
+    try {
+      const view = await api.backups.setPinned({ backupId: backup.id, pinned: !backup.pinned })
+      setState({ status: 'ready', view })
+      setListActionSuccess(backup.pinned ? '已取消锁定备份' : '已锁定备份')
+    } catch (error) {
+      setListActionError(errorMessage(error))
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
   async function handleDelete(backupId: string) {
     if (actionBusyId !== null) return
     setActionBusyId(backupId)
@@ -249,7 +266,8 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
               <div className="backup-section-head">
                 <h2 className="import-section-title">备份与恢复</h2>
                 <p className="import-hint-text">
-                  打开、关闭、每日首次打开和迁移前会自动创建备份；每次创建备份后按保留数量清理更早的备份。
+                  打开、关闭、每日首次打开、迁移前和恢复前会自动创建备份；每次创建备份后按保留数量清理更早的
+                  未锁定备份，锁定的备份不会被自动清理。
                 </p>
               </div>
 
@@ -316,7 +334,8 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
                   ) : null}
                 </div>
                 <p className="import-hint-text">
-                  保留最近的 N 份备份（1–50），更早的备份会在下一次创建备份后自动清理。
+                  保留最近的 N 份未锁定备份（1–50），更早的未锁定备份会在下一次创建备份后自动清理；锁定的备份
+                  不受保留策略影响。
                 </p>
                 {retentionHint !== null ? (
                   <p className="import-hint-error" role="alert">
@@ -343,7 +362,8 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
               <div className="backup-section-head">
                 <h2 className="import-section-title">备份记录</h2>
                 <p className="import-hint-text">
-                  最多保留 {readyView.retention} 份备份；恢复会覆盖当前项目数据库。
+                  保留最近 {readyView.retention} 份未锁定备份；锁定的备份不计入保留数量且不会被自动清理；恢复会
+                  覆盖当前项目数据库（恢复前会自动创建备份）。
                 </p>
               </div>
 
@@ -376,6 +396,7 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
                           <strong className="backup-item-reason">
                             {REASON_LABELS[backup.reason]}
                           </strong>
+                          {backup.pinned ? <Badge tone="ok">已锁定</Badge> : null}
                           {!backup.exists ? <Badge tone="warn">文件缺失</Badge> : null}
                         </div>
                         <p className="backup-item-meta">
@@ -386,7 +407,7 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
 
                         {confirming === 'restore' ? (
                           <div className="backup-confirm">
-                            <span>确认恢复到此备份？当前项目数据会被覆盖。</span>
+                            <span>确认恢复到此备份？当前项目数据会被覆盖，恢复前会自动创建一份备份。</span>
                             <div className="backup-actions">
                               <Button
                                 size="sm"
@@ -443,6 +464,17 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
                               onClick={() => requestConfirm(backup.id, 'restore')}
                             >
                               恢复
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={rowLocked || (!backup.exists && !backup.pinned)}
+                              aria-pressed={backup.pinned}
+                              onClick={() => {
+                                void handleTogglePin(backup)
+                              }}
+                            >
+                              {backup.pinned ? '解锁' : '锁定'}
                             </Button>
                             <Button
                               size="sm"

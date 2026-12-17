@@ -187,6 +187,12 @@ const INVOCATIONS: Invocation[] = [
     payload: { retention: 3 }
   },
   {
+    name: 'backups.setPinned',
+    run: (api) => api.backups.setPinned({ backupId: 'backup-1', pinned: true }),
+    channel: 'backups:setPinned',
+    payload: { backupId: 'backup-1', pinned: true }
+  },
+  {
     name: 'ai.getSettings',
     run: (api) => api.ai.getSettings(),
     channel: 'ai:getSettings',

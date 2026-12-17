@@ -94,6 +94,7 @@ export function makeBackupView(overrides: Partial<BackupView> = {}): BackupView 
     sizeBytes: 4096,
     createdAt: '2026-01-02T12:00:00.000Z',
     exists: true,
+    pinned: false,
     ...overrides
   }
 }
@@ -926,6 +927,7 @@ export interface MockBackupsOverrides {
   restore?: UiApi['backups']['restore']
   delete?: UiApi['backups']['delete']
   setRetention?: UiApi['backups']['setRetention']
+  setPinned?: UiApi['backups']['setPinned']
 }
 
 export interface MockAiOverrides {
@@ -1138,7 +1140,13 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     delete: backups.delete ?? (async () => makeBackupListView({ backups: [] })),
     setRetention:
       backups.setRetention ??
-      (async (input) => makeBackupListView({ retention: input.retention }))
+      (async (input) => makeBackupListView({ retention: input.retention })),
+    setPinned:
+      backups.setPinned ??
+      (async (input) =>
+        makeBackupListView({
+          backups: [makeBackupView({ id: input.backupId, pinned: input.pinned })]
+        }))
   }
 
   const aiApi: UiApi['ai'] = {
