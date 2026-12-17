@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { AppError, type AiProviderInput, type AiSettingsInput } from '@novel-studio/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
+import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
 import type { SecretStore } from '../secrets/secretStore'
@@ -770,5 +771,266 @@ describe('AiSettingsService feature model overrides', () => {
       code: 'AI_NOT_CONFIGURED',
       message: 'AI 服务商已停用，请启用或选择其它默认服务商'
     })
+  })
+})
+
+describe('AiSettingsService project feature model overrides', () => {
+  let fixture: SettingsFixture
+  let projectDb: SqliteDatabase
+
+  const ROUTING_ORDER = [
+    'blueprint',
+    'generation',
+    'extraction',
+    'review_l1',
+    'review_l2',
+    'review_l3',
+    'impact',
+    'story_doctor'
+  ] as const
+
+  function allNull(globalModels: Partial<Record<(typeof ROUTING_ORDER)[number], string>> = {}) {
+    return ROUTING_ORDER.map((feature) => ({
+      feature,
+      globalModel: globalModels[feature] ?? null,
+      projectModel: null
+    }))
+  }
+
+  function setProjectSettings(value: string | null): void {
+    projectDb
+      .prepare('UPDATE project SET ai_settings_json = ?, updated_at = ?')
+      .run(value, '2000-01-01T00:00:00.000Z')
+  }
+
+  function readProjectSettings(): { raw: string | null; updatedAt: string | null } {
+    const row = projectDb
+      .prepare<[], { ai_settings_json: string | null; updated_at: string }>(
+        'SELECT ai_settings_json, updated_at FROM project LIMIT 1'
+      )
+      .get()
+    return { raw: row?.ai_settings_json ?? null, updatedAt: row?.updated_at ?? null }
+  }
+
+  beforeEach(() => {
+    fixture = createFixture()
+    projectDb = openSqlite(join(fixture.dir, 'project.db'))
+    applyProjectMigrations(projectDb)
+    projectDb
+      .prepare('INSERT INTO project (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('project-1', '测试项目', '2026-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')
+  })
+
+  afterEach(() => {
+    projectDb.close()
+    dispose(fixture)
+  })
+
+  it('returns every routing feature with global and project models null by default', async () => {
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(allNull())
+
+    setProjectSettings(JSON.stringify({ budget: { monthlyLimit: 10 } }))
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(allNull())
+  })
+
+  it('reflects global overrides alongside the project rows', async () => {
+    await fixture.service.setFeatureModel({ feature: 'blueprint', model: 'global-bp' })
+
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(
+      allNull({ blueprint: 'global-bp' })
+    )
+  })
+
+  it('stores trimmed project overrides while preserving other project settings', async () => {
+    setProjectSettings(JSON.stringify({ budget: { monthlyLimit: 25 }, note: 'keep' }))
+
+    const saved = await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'blueprint',
+      model: '  project-bp  '
+    })
+    expect(saved).toEqual(
+      allNull().map((row) =>
+        row.feature === 'blueprint' ? { ...row, projectModel: 'project-bp' } : row
+      )
+    )
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({
+      budget: { monthlyLimit: 25 },
+      note: 'keep',
+      modelOverrides: { blueprint: 'project-bp' }
+    })
+    expect(readProjectSettings().updatedAt).not.toBe('2000-01-01T00:00:00.000Z')
+    expect(Number.isFinite(Date.parse(readProjectSettings().updatedAt ?? ''))).toBe(true)
+
+    const fresh = new AiSettingsService({
+      library: fixture.library,
+      secretStore: fixture.secrets
+    })
+    expect(
+      (await fresh.getProjectFeatureModels(projectDb)).find((row) => row.feature === 'blueprint')
+    ).toEqual({ feature: 'blueprint', globalModel: null, projectModel: 'project-bp' })
+
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'generation',
+      model: 'project-gen'
+    })
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'blueprint',
+      model: null
+    })
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({
+      budget: { monthlyLimit: 25 },
+      note: 'keep',
+      modelOverrides: { generation: 'project-gen' }
+    })
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'generation',
+      model: null
+    })
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({
+      budget: { monthlyLimit: 25 },
+      note: 'keep'
+    })
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(allNull())
+  })
+
+  it('treats corrupt or partially invalid stored overrides as absent', async () => {
+    setProjectSettings('not json')
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(allNull())
+
+    setProjectSettings(JSON.stringify({ modelOverrides: ['generation'] }))
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(allNull())
+
+    setProjectSettings(
+      JSON.stringify({
+        modelOverrides: {
+          generation: '  project-gen  ',
+          blueprint: '   ',
+          extraction: 5,
+          review_l1: 'x'.repeat(101),
+          unknown_feature: 'm',
+          review_l2: 'project-review'
+        }
+      })
+    )
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(
+      allNull().map((row) => {
+        if (row.feature === 'generation') return { ...row, projectModel: 'project-gen' }
+        if (row.feature === 'review_l2') return { ...row, projectModel: 'project-review' }
+        return row
+      })
+    )
+
+    // Writing over corrupt JSON starts from a clean object.
+    setProjectSettings('{broken')
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'impact',
+      model: 'impact-project'
+    })
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({
+      modelOverrides: { impact: 'impact-project' }
+    })
+  })
+
+  it('rejects invalid features and model names without touching project settings', async () => {
+    setProjectSettings(JSON.stringify({ budget: { monthlyLimit: 5 } }))
+    const before = readProjectSettings()
+
+    for (const feature of ['plan', 'other', 'unknown', '', 1]) {
+      try {
+        await fixture.service.setProjectFeatureModel(projectDb, {
+          feature,
+          model: 'm'
+        } as unknown as { feature: 'blueprint'; model: string | null })
+        expect.unreachable('setProjectFeatureModel should have thrown')
+      } catch (error) {
+        expect(error).toBeInstanceOf(AppError)
+        expect((error as AppError).code).toBe('INVALID_INPUT')
+        expect((error as AppError).message).toBe('AI 功能无效')
+      }
+    }
+    for (const model of ['', '   ', 'x'.repeat(101), 5]) {
+      try {
+        await fixture.service.setProjectFeatureModel(projectDb, {
+          feature: 'blueprint',
+          model
+        } as unknown as { feature: 'blueprint'; model: string | null })
+        expect.unreachable('setProjectFeatureModel should have thrown')
+      } catch (error) {
+        expect(error).toBeInstanceOf(AppError)
+        expect((error as AppError).code).toBe('INVALID_INPUT')
+        expect((error as AppError).message).toBe('模型名称不能为空且不超过 100 字')
+      }
+    }
+    expect(readProjectSettings()).toEqual(before)
+  })
+
+  it('resolves project override, then global override, then provider default model', async () => {
+    await fixture.service.save(settingsInput())
+    await fixture.service.setFeatureModel({ feature: 'blueprint', model: 'global-bp' })
+    await fixture.service.setFeatureModel({ feature: 'generation', model: 'global-gen' })
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'blueprint',
+      model: 'project-bp'
+    })
+
+    await expect(
+      fixture.service.resolveForFeature('blueprint', projectDb)
+    ).resolves.toMatchObject({ providerId: 'p1', model: 'project-bp' })
+    await expect(
+      fixture.service.resolveForFeature('generation', projectDb)
+    ).resolves.toMatchObject({ model: 'global-gen' })
+    await expect(
+      fixture.service.resolveForFeature('extraction', projectDb)
+    ).resolves.toMatchObject({ model: 'deepseek-chat' })
+
+    // Without a project database the M12 global behavior is unchanged.
+    await expect(fixture.service.resolveForFeature('blueprint')).resolves.toMatchObject({
+      model: 'global-bp'
+    })
+
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'blueprint',
+      model: null
+    })
+    await expect(
+      fixture.service.resolveForFeature('blueprint', projectDb)
+    ).resolves.toMatchObject({ model: 'global-bp' })
+
+    await fixture.service.setFeatureModel({ feature: 'blueprint', model: null })
+    await expect(
+      fixture.service.resolveForFeature('blueprint', projectDb)
+    ).resolves.toMatchObject({ model: 'deepseek-chat' })
+
+    // Explicit resolve calls remain unaffected by stored overrides.
+    await expect(fixture.service.resolve(undefined, 'explicit-model')).resolves.toMatchObject({
+      model: 'explicit-model'
+    })
+  })
+
+  it('keeps provider errors for project-resolved calls', async () => {
+    await fixture.service.save(settingsInput())
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'generation',
+      model: 'project-gen'
+    })
+    await fixture.service.clearKey('p1')
+    await expect(
+      fixture.service.resolveForFeature('generation', projectDb)
+    ).rejects.toMatchObject({ code: 'AI_NOT_CONFIGURED', message: 'AI 服务商未配置 API Key' })
+  })
+
+  it('keeps global rows and no-op writes when the project row is missing', async () => {
+    await fixture.service.setFeatureModel({ feature: 'impact', model: 'global-impact' })
+    projectDb.prepare('DELETE FROM project').run()
+
+    expect(await fixture.service.getProjectFeatureModels(projectDb)).toEqual(
+      allNull({ impact: 'global-impact' })
+    )
+    await expect(
+      fixture.service.setProjectFeatureModel(projectDb, {
+        feature: 'impact',
+        model: 'project-impact'
+      })
+    ).resolves.toEqual(allNull({ impact: 'global-impact' }))
   })
 })

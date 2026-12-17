@@ -5,6 +5,7 @@ import {
   nowIso,
   type AiFeatureModelView,
   type AiProtocol,
+  type ProjectFeatureModelView,
   type AiProviderView,
   type AiRoutingFeature,
   type AiSettingsInput,
@@ -266,22 +267,7 @@ export class AiSettingsService {
    * override, then returns the refreshed canonical list.
    */
   async setFeatureModel(input: SetAiFeatureModelInput): Promise<AiFeatureModelView[]> {
-    const feature = input.feature
-    if (!isRoutingFeature(feature)) {
-      throw new AppError('INVALID_INPUT', FEATURE_INVALID_MESSAGE)
-    }
-    let model: string | null
-    if (input.model === null) {
-      model = null
-    } else if (typeof input.model === 'string') {
-      const trimmed = input.model.trim()
-      if (trimmed.length === 0 || trimmed.length > 100) {
-        throw new AppError('INVALID_INPUT', FEATURE_MODEL_INVALID_MESSAGE)
-      }
-      model = trimmed
-    } else {
-      throw new AppError('INVALID_INPUT', FEATURE_MODEL_INVALID_MESSAGE)
-    }
+    const { feature, model } = normalizeFeatureModelInput(input)
 
     const next = { ...this.readFeatureModels() }
     if (model === null) {
@@ -300,13 +286,63 @@ export class AiSettingsService {
     return this.getFeatureModels()
   }
 
-  /** Resolves the default provider using the feature's override model when set. */
-  async resolveForFeature(feature: AiRoutingFeature): Promise<AiResolvedProvider> {
+  /**
+   * One row per routing feature combining the global override with the
+   * project's own override stored in `project.ai_settings_json.modelOverrides`.
+   */
+  async getProjectFeatureModels(projectDb: SqliteDatabase): Promise<ProjectFeatureModelView[]> {
+    const globalOverrides = this.readFeatureModels()
+    const projectOverrides = this.readProjectFeatureModels(projectDb)
+    return AI_ROUTING_FEATURES.map((feature) => ({
+      feature,
+      globalModel: globalOverrides[feature] ?? null,
+      projectModel: projectOverrides[feature] ?? null
+    }))
+  }
+
+  /**
+   * Sets or clears one project-level model override while preserving every
+   * other key in `project.ai_settings_json` (for example `budget`).
+   */
+  async setProjectFeatureModel(
+    projectDb: SqliteDatabase,
+    input: SetAiFeatureModelInput
+  ): Promise<ProjectFeatureModelView[]> {
+    const { feature, model } = normalizeFeatureModelInput(input)
+    const settings = this.readProjectSettingsJson(projectDb)
+    const overrides = { ...this.readProjectFeatureModels(projectDb) }
+    if (model === null) {
+      delete overrides[feature]
+    } else {
+      overrides[feature] = model
+    }
+    if (Object.keys(overrides).length > 0) {
+      settings.modelOverrides = overrides
+    } else {
+      delete settings.modelOverrides
+    }
+    projectDb
+      .prepare('UPDATE project SET ai_settings_json = ?, updated_at = ?')
+      .run(JSON.stringify(settings), nowIso())
+    return this.getProjectFeatureModels(projectDb)
+  }
+
+  /**
+   * Resolves the default provider using the feature's model override:
+   * project override (when a project database is supplied) beats the global
+   * override, which beats the provider's default model.
+   */
+  async resolveForFeature(
+    feature: AiRoutingFeature,
+    projectDb?: SqliteDatabase
+  ): Promise<AiResolvedProvider> {
     if (!isRoutingFeature(feature)) {
       throw new AppError('INVALID_INPUT', FEATURE_INVALID_MESSAGE)
     }
-    const override = this.readFeatureModels()[feature]
-    return this.resolve(undefined, override ?? undefined)
+    const projectOverride =
+      projectDb === undefined ? undefined : this.readProjectFeatureModels(projectDb)[feature]
+    const globalOverride = this.readFeatureModels()[feature]
+    return this.resolve(undefined, projectOverride ?? globalOverride ?? undefined)
   }
 
   /**
@@ -458,6 +494,46 @@ export class AiSettingsService {
     return overrides
   }
 
+  private readProjectSettingsJson(projectDb: SqliteDatabase): Record<string, unknown> {
+    const row = projectDb
+      .prepare<[], { ai_settings_json: string | null }>(
+        'SELECT ai_settings_json FROM project LIMIT 1'
+      )
+      .get()
+    if (!row?.ai_settings_json) {
+      return {}
+    }
+    try {
+      const parsed: unknown = JSON.parse(row.ai_settings_json)
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>) }
+        : {}
+    } catch {
+      return {}
+    }
+  }
+
+  private readProjectFeatureModels(
+    projectDb: SqliteDatabase
+  ): Partial<Record<AiRoutingFeature, string>> {
+    const raw = this.readProjectSettingsJson(projectDb).modelOverrides
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return {}
+    }
+    const record = raw as Record<string, unknown>
+    const overrides: Partial<Record<AiRoutingFeature, string>> = {}
+    for (const feature of AI_ROUTING_FEATURES) {
+      const value = record[feature]
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (trimmed.length > 0 && trimmed.length <= 100) {
+          overrides[feature] = trimmed
+        }
+      }
+    }
+    return overrides
+  }
+
   private writeDefaultProviderId(providerId: string, updatedAt: string): void {
     this.library
       .prepare<[string, string, string]>(
@@ -474,4 +550,24 @@ function isRoutingFeature(value: unknown): value is AiRoutingFeature {
   return (
     typeof value === 'string' && (AI_ROUTING_FEATURES as readonly string[]).includes(value)
   )
+}
+
+function normalizeFeatureModelInput(input: SetAiFeatureModelInput): {
+  feature: AiRoutingFeature
+  model: string | null
+} {
+  if (!isRoutingFeature(input.feature)) {
+    throw new AppError('INVALID_INPUT', FEATURE_INVALID_MESSAGE)
+  }
+  if (input.model === null) {
+    return { feature: input.feature, model: null }
+  }
+  if (typeof input.model !== 'string') {
+    throw new AppError('INVALID_INPUT', FEATURE_MODEL_INVALID_MESSAGE)
+  }
+  const trimmed = input.model.trim()
+  if (trimmed.length === 0 || trimmed.length > 100) {
+    throw new AppError('INVALID_INPUT', FEATURE_MODEL_INVALID_MESSAGE)
+  }
+  return { feature: input.feature, model: trimmed }
 }
