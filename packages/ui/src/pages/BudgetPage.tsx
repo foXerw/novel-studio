@@ -1,4 +1,10 @@
-import type { BudgetOverviewView } from '@novel-studio/core'
+import type {
+  AiRoutingFeature,
+  AiSettingsView,
+  BudgetOverviewView,
+  ModelPriceView,
+  ProjectFeatureModelView
+} from '@novel-studio/core'
 import { useEffect, useId, useState } from 'react'
 import { AppShell } from '../components/AppShell'
 import { Button } from '../components/Button'
@@ -17,7 +23,29 @@ export interface BudgetPageProps {
 type BudgetState =
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; overview: BudgetOverviewView }
+  | {
+      status: 'ready'
+      overview: BudgetOverviewView
+      featureModels: ProjectFeatureModelView[]
+      settings: AiSettingsView
+      prices: ModelPriceView[]
+    }
+
+type ProjectModelInputs = Partial<Record<AiRoutingFeature, string>>
+type ProjectModelErrors = Partial<Record<AiRoutingFeature, string>>
+
+interface ModelActionError {
+  title: string
+  message: string
+}
+
+function inputsFromProjectModels(rows: ProjectFeatureModelView[]): ProjectModelInputs {
+  const inputs: ProjectModelInputs = {}
+  for (const row of rows) {
+    inputs[row.feature] = row.projectModel ?? ''
+  }
+  return inputs
+}
 
 const MAX_BUDGET_AMOUNT = 1_000_000_000
 const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的数字'
@@ -55,18 +83,31 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
   const [overrideSuccess, setOverrideSuccess] = useState<string | null>(null)
   const [overrideError, setOverrideError] = useState<string | null>(null)
 
+  const [modelInputs, setModelInputs] = useState<ProjectModelInputs>({})
+  const [modelErrors, setModelErrors] = useState<ProjectModelErrors>({})
+  const [pendingModelFeature, setPendingModelFeature] = useState<AiRoutingFeature | null>(null)
+  const [modelSuccess, setModelSuccess] = useState<string | null>(null)
+  const [modelActionError, setModelActionError] = useState<ModelActionError | null>(null)
+
   useEffect(() => {
     let active = true
     setState({ status: 'loading' })
 
-    api.budget
-      .getOverview()
-      .then((overview) => {
+    Promise.all([
+      api.budget.getOverview(),
+      api.ai.getProjectFeatureModels(),
+      api.ai.getSettings(),
+      api.cost.getPricing()
+    ])
+      .then(([overview, featureModels, settings, prices]) => {
         if (!active) return
-        setState({ status: 'ready', overview })
+        setState({ status: 'ready', overview, featureModels, settings, prices })
         setOverrideInput(
           overview.projectLimitOverride === null ? '' : String(overview.projectLimitOverride)
         )
+        setModelInputs(inputsFromProjectModels(featureModels))
+        setModelErrors({})
+        setPendingModelFeature(null)
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -79,6 +120,16 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
   }, [api, attempt])
 
   const overview = state.status === 'ready' ? state.overview : null
+  const featureModels = state.status === 'ready' ? state.featureModels : []
+  const settings = state.status === 'ready' ? state.settings : null
+  const prices = state.status === 'ready' ? state.prices : []
+  const defaultProvider =
+    settings === null
+      ? null
+      : (settings.providers.find((item) => item.id === settings.defaultProviderId) ??
+        settings.providers[0] ??
+        null)
+  const defaultModel = defaultProvider?.defaultModel ?? null
 
   async function handleSaveOverride() {
     if (overrideSaving || state.status !== 'ready') return
@@ -92,7 +143,9 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
     setOverrideSaving(true)
     try {
       const next = await api.budget.saveProject({ monthlyLimit: parsed.value })
-      setState({ status: 'ready', overview: next })
+      setState((current) =>
+        current.status === 'ready' ? { ...current, overview: next } : current
+      )
       setOverrideInput(
         next.projectLimitOverride === null ? '' : String(next.projectLimitOverride)
       )
@@ -102,6 +155,94 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
     } finally {
       setOverrideSaving(false)
     }
+  }
+
+  function handleModelInputChange(feature: AiRoutingFeature, value: string) {
+    setModelInputs((current) => ({ ...current, [feature]: value }))
+    setModelErrors((current) => {
+      if (current[feature] === undefined) return current
+      const next = { ...current }
+      delete next[feature]
+      return next
+    })
+    setModelSuccess(null)
+    setModelActionError(null)
+  }
+
+  function handleSaveProjectModel(feature: AiRoutingFeature) {
+    if (state.status !== 'ready' || pendingModelFeature !== null) return
+
+    const trimmed = (modelInputs[feature] ?? '').trim()
+    let rowError: string | undefined
+    if (trimmed.length === 0) {
+      rowError = '请输入模型名称'
+    } else if (trimmed.length > 100) {
+      rowError = '模型名称不能超过 100 字'
+    }
+    if (rowError !== undefined) {
+      setModelErrors((current) => ({ ...current, [feature]: rowError }))
+      setModelSuccess(null)
+      setModelActionError(null)
+      return
+    }
+
+    setModelErrors((current) => {
+      const next = { ...current }
+      delete next[feature]
+      return next
+    })
+    setModelSuccess(null)
+    setModelActionError(null)
+    setPendingModelFeature(feature)
+    api.ai
+      .setProjectFeatureModel({ feature, model: trimmed })
+      .then((rows) => {
+        setState((current) =>
+          current.status === 'ready' ? { ...current, featureModels: rows } : current
+        )
+        setModelInputs(inputsFromProjectModels(rows))
+        setModelSuccess('项目模型已保存')
+      })
+      .catch((error: unknown) => {
+        setModelActionError({
+          title: '操作失败',
+          message: `保存模型失败：${errorMessage(error)}`
+        })
+      })
+      .finally(() => {
+        setPendingModelFeature(null)
+      })
+  }
+
+  function handleClearProjectModel(feature: AiRoutingFeature) {
+    if (state.status !== 'ready' || pendingModelFeature !== null) return
+
+    setModelErrors((current) => {
+      const next = { ...current }
+      delete next[feature]
+      return next
+    })
+    setModelSuccess(null)
+    setModelActionError(null)
+    setPendingModelFeature(feature)
+    api.ai
+      .setProjectFeatureModel({ feature, model: null })
+      .then((rows) => {
+        setState((current) =>
+          current.status === 'ready' ? { ...current, featureModels: rows } : current
+        )
+        setModelInputs(inputsFromProjectModels(rows))
+        setModelSuccess('已恢复全局/默认模型')
+      })
+      .catch((error: unknown) => {
+        setModelActionError({
+          title: '操作失败',
+          message: `清除模型失败：${errorMessage(error)}`
+        })
+      })
+      .finally(() => {
+        setPendingModelFeature(null)
+      })
   }
 
   return (
@@ -267,6 +408,109 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                 </div>
                 <p className="import-hint-text">模型价格与全局预算可在书库“设置”中修改。</p>
               </div>
+            </section>
+
+            <section className="import-card" aria-labelledby={`${baseId}-project-models-title`}>
+              <div className="backup-section-head">
+                <h2
+                  id={`${baseId}-project-models-title`}
+                  className="import-section-title"
+                >
+                  项目模型覆盖
+                </h2>
+                <p className="import-hint-text">
+                  项目覆盖优先于全局按功能覆盖与服务商默认模型；清除后回退到全局/默认模型。
+                </p>
+              </div>
+
+              {modelSuccess !== null ? (
+                <p className="backup-success" role="status">
+                  {modelSuccess}
+                </p>
+              ) : null}
+              {modelActionError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>{modelActionError.title}</strong>
+                    <p>{modelActionError.message}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              <ul className="settings-list">
+                {featureModels.map((row) => {
+                  const label = USAGE_FEATURE_LABELS[row.feature]
+                  const inputId = `${baseId}-project-model-${row.feature}`
+                  const effective = row.projectModel ?? row.globalModel ?? defaultModel
+                  const price =
+                    effective === null
+                      ? null
+                      : (prices.find((candidate) => candidate.model === effective) ?? null)
+                  const rowBusy = pendingModelFeature !== null
+                  const isPending = pendingModelFeature === row.feature
+                  const rowError = modelErrors[row.feature]
+                  return (
+                    <li key={row.feature} className="settings-list-item">
+                      <div className="settings-list-main">
+                        <div className="settings-list-title">
+                          <strong>{label}</strong>
+                        </div>
+                        <p className="settings-list-meta">
+                          全局模型：{row.globalModel ?? '未设置'}
+                        </p>
+                        <p className="settings-list-meta">生效模型：{effective ?? '未配置'}</p>
+                        {effective !== null ? (
+                          <p className="settings-list-meta">
+                            {price === null
+                              ? '未配置价格档位'
+                              : `输入 ¥${price.inputPerMillion} / 百万 · 输出 ¥${price.outputPerMillion} / 百万${
+                                  price.cachedInputPerMillion !== null
+                                    ? ` · 缓存输入 ¥${price.cachedInputPerMillion} / 百万`
+                                    : ''
+                                }`}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="settings-feature-form">
+                        <label className="settings-label" htmlFor={inputId}>
+                          {label}项目模型
+                        </label>
+                        <div className="settings-feature-row">
+                          <input
+                            id={inputId}
+                            className="settings-input"
+                            placeholder="留空跟随全局/默认模型"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={modelInputs[row.feature] ?? ''}
+                            disabled={rowBusy}
+                            aria-invalid={rowError ? true : undefined}
+                            onChange={(event) =>
+                              handleModelInputChange(row.feature, event.target.value)
+                            }
+                          />
+                          <Button
+                            size="sm"
+                            onClick={() => handleSaveProjectModel(row.feature)}
+                            disabled={rowBusy}
+                          >
+                            {isPending ? '保存中…' : '保存'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleClearProjectModel(row.feature)}
+                            disabled={rowBusy || row.projectModel === null}
+                          >
+                            清除
+                          </Button>
+                        </div>
+                        {rowError ? <p className="settings-field-error">{rowError}</p> : null}
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
             </section>
           </>
         ) : null}

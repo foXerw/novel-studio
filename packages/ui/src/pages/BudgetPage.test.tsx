@@ -1,13 +1,25 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { BudgetOverviewView } from '@novel-studio/core'
 import { describe, expect, it, vi } from 'vitest'
 import type { UiApi } from '../lib/api'
-import { makeBudgetFeatureCost, makeBudgetOverviewView, mockApi } from '../test/mockApi'
+import {
+  makeBudgetFeatureCost,
+  makeBudgetOverviewView,
+  makeModelPriceView,
+  makeProjectFeatureModelList,
+  makeProviderView,
+  makeSettingsView,
+  mockApi
+} from '../test/mockApi'
 import { BudgetPage } from './BudgetPage'
 
 interface RenderBudgetOptions {
   getOverview?: UiApi['budget']['getOverview']
   saveProject?: UiApi['budget']['saveProject']
+  getProjectFeatureModels?: UiApi['ai']['getProjectFeatureModels']
+  setProjectFeatureModel?: UiApi['ai']['setProjectFeatureModel']
+  getSettings?: UiApi['ai']['getSettings']
+  getPricing?: UiApi['cost']['getPricing']
 }
 
 function renderBudget(options: RenderBudgetOptions = {}) {
@@ -15,6 +27,14 @@ function renderBudget(options: RenderBudgetOptions = {}) {
     budget: {
       getOverview: options.getOverview ?? (async () => makeBudgetOverviewView()),
       saveProject: options.saveProject
+    },
+    ai: {
+      getSettings: options.getSettings,
+      getProjectFeatureModels: options.getProjectFeatureModels,
+      setProjectFeatureModel: options.setProjectFeatureModel
+    },
+    cost: {
+      getPricing: options.getPricing
     }
   })
   const onBack = vi.fn()
@@ -259,5 +279,296 @@ describe('BudgetPage', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
     )
+  })
+})
+
+describe('BudgetPage project model overrides', () => {
+  const settings = makeSettingsView({
+    providers: [
+      makeProviderView({
+        id: 'p1',
+        name: '默认服务',
+        defaultModel: 'gpt-4o-mini',
+        hasKey: true,
+        keyMask: 'sk-…abcd'
+      })
+    ],
+    defaultProviderId: 'p1'
+  })
+  const prices = [
+    makeModelPriceView({
+      model: 'gpt-4o-mini',
+      inputPerMillion: 1,
+      outputPerMillion: 4,
+      cachedInputPerMillion: null
+    }),
+    makeModelPriceView({
+      model: 'global-model',
+      inputPerMillion: 2,
+      outputPerMillion: 8,
+      cachedInputPerMillion: 1
+    }),
+    makeModelPriceView({
+      model: 'project-model',
+      inputPerMillion: 3,
+      outputPerMillion: 6,
+      cachedInputPerMillion: null
+    })
+  ]
+
+  function modelRow(label: string): HTMLElement {
+    const input = screen.getByLabelText(label)
+    const item = input.closest('li')
+    if (item === null) throw new Error(`missing project model row for ${label}`)
+    return item
+  }
+
+  it('renders eight project model rows with global, effective, and price hints', async () => {
+    const getProjectFeatureModels = vi.fn<UiApi['ai']['getProjectFeatureModels']>(
+      async () =>
+        makeProjectFeatureModelList({
+          blueprint: { globalModel: 'global-model', projectModel: 'project-model' },
+          generation: { globalModel: 'global-model' },
+          impact: { projectModel: 'unpriced-model' }
+        })
+    )
+    renderBudget({
+      getSettings: async () => settings,
+      getPricing: async () => prices,
+      getProjectFeatureModels
+    })
+
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+    expect(getProjectFeatureModels).toHaveBeenCalledTimes(1)
+
+    const labels = [
+      '蓝图项目模型',
+      '生成项目模型',
+      '抽取项目模型',
+      'L1 审阅项目模型',
+      'L2 审阅项目模型',
+      'L3 审阅项目模型',
+      '影响分析项目模型',
+      '故事医生项目模型'
+    ]
+    const inputs = labels.map((label) => screen.getByLabelText(label))
+    expect(inputs.map((input) => (input as HTMLInputElement).value)).toEqual([
+      'project-model',
+      '',
+      '',
+      '',
+      '',
+      '',
+      'unpriced-model',
+      ''
+    ])
+    for (const input of inputs) {
+      expect(input).toHaveAttribute('placeholder', '留空跟随全局/默认模型')
+    }
+
+    const blueprintRow = modelRow('蓝图项目模型')
+    expect(within(blueprintRow).getByText('全局模型：global-model')).toBeInTheDocument()
+    expect(within(blueprintRow).getByText('生效模型：project-model')).toBeInTheDocument()
+    expect(
+      within(blueprintRow).getByText('输入 ¥3 / 百万 · 输出 ¥6 / 百万')
+    ).toBeInTheDocument()
+    expect(within(blueprintRow).getByRole('button', { name: '清除' })).toBeEnabled()
+
+    const generationRow = modelRow('生成项目模型')
+    expect(within(generationRow).getByText('全局模型：global-model')).toBeInTheDocument()
+    expect(within(generationRow).getByText('生效模型：global-model')).toBeInTheDocument()
+    expect(
+      within(generationRow).getByText('输入 ¥2 / 百万 · 输出 ¥8 / 百万 · 缓存输入 ¥1 / 百万')
+    ).toBeInTheDocument()
+    expect(within(generationRow).getByRole('button', { name: '清除' })).toBeDisabled()
+
+    const extractionRow = modelRow('抽取项目模型')
+    expect(within(extractionRow).getByText('全局模型：未设置')).toBeInTheDocument()
+    expect(within(extractionRow).getByText('生效模型：gpt-4o-mini')).toBeInTheDocument()
+    expect(
+      within(extractionRow).getByText('输入 ¥1 / 百万 · 输出 ¥4 / 百万')
+    ).toBeInTheDocument()
+
+    const impactRow = modelRow('影响分析项目模型')
+    expect(within(impactRow).getByText('生效模型：unpriced-model')).toBeInTheDocument()
+    expect(within(impactRow).getByText('未配置价格档位')).toBeInTheDocument()
+  })
+
+  it('saves a trimmed project override and updates the effective model and price hint', async () => {
+    const setProjectFeatureModel = vi.fn<UiApi['ai']['setProjectFeatureModel']>(
+      async (input) =>
+        makeProjectFeatureModelList({
+          blueprint: {
+            globalModel: 'global-model',
+            projectModel: input.feature === 'blueprint' ? input.model : null
+          }
+        })
+    )
+    renderBudget({
+      getSettings: async () => settings,
+      getPricing: async () => prices,
+      getProjectFeatureModels: async () =>
+        makeProjectFeatureModelList({ blueprint: { globalModel: 'global-model' } }),
+      setProjectFeatureModel
+    })
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+
+    const row = modelRow('蓝图项目模型')
+    expect(within(row).getByText('生效模型：global-model')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '清除' })).toBeDisabled()
+
+    fireEvent.change(within(row).getByLabelText('蓝图项目模型'), {
+      target: { value: '  project-model  ' }
+    })
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(setProjectFeatureModel).toHaveBeenCalledWith({
+        feature: 'blueprint',
+        model: 'project-model'
+      })
+    )
+    expect(await screen.findByText('项目模型已保存')).toBeInTheDocument()
+    expect(within(row).getByLabelText('蓝图项目模型')).toHaveValue('project-model')
+    expect(within(row).getByText('全局模型：global-model')).toBeInTheDocument()
+    expect(within(row).getByText('生效模型：project-model')).toBeInTheDocument()
+    expect(within(row).getByText('输入 ¥3 / 百万 · 输出 ¥6 / 百万')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '清除' })).toBeEnabled()
+  })
+
+  it('clears a project override and falls back to the global model', async () => {
+    const setProjectFeatureModel = vi.fn<UiApi['ai']['setProjectFeatureModel']>(
+      async () =>
+        makeProjectFeatureModelList({ blueprint: { globalModel: 'global-model' } })
+    )
+    renderBudget({
+      getSettings: async () => settings,
+      getPricing: async () => prices,
+      getProjectFeatureModels: async () =>
+        makeProjectFeatureModelList({
+          blueprint: { globalModel: 'global-model', projectModel: 'project-model' }
+        }),
+      setProjectFeatureModel
+    })
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+    const row = modelRow('蓝图项目模型')
+    expect(within(row).getByText('生效模型：project-model')).toBeInTheDocument()
+
+    fireEvent.click(within(row).getByRole('button', { name: '清除' }))
+
+    await waitFor(() =>
+      expect(setProjectFeatureModel).toHaveBeenCalledWith({ feature: 'blueprint', model: null })
+    )
+    expect(await screen.findByText('已恢复全局/默认模型')).toBeInTheDocument()
+    expect(within(row).getByLabelText('蓝图项目模型')).toHaveValue('')
+    expect(within(row).getByText('生效模型：global-model')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '清除' })).toBeDisabled()
+  })
+
+  it('validates blank and oversized project model names before calling the API', async () => {
+    const setProjectFeatureModel = vi.fn<UiApi['ai']['setProjectFeatureModel']>()
+    renderBudget({
+      getSettings: async () => settings,
+      getProjectFeatureModels: async () => makeProjectFeatureModelList(),
+      setProjectFeatureModel
+    })
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+    const row = modelRow('生成项目模型')
+
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+    expect(within(row).getByText('请输入模型名称')).toBeInTheDocument()
+    expect(setProjectFeatureModel).not.toHaveBeenCalled()
+
+    fireEvent.change(within(row).getByLabelText('生成项目模型'), {
+      target: { value: 'x'.repeat(101) }
+    })
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+    expect(within(row).getByText('模型名称不能超过 100 字')).toBeInTheDocument()
+    expect(within(row).queryByText('请输入模型名称')).not.toBeInTheDocument()
+    expect(setProjectFeatureModel).not.toHaveBeenCalled()
+  })
+
+  it('shows save and clear API errors while keeping the typed value', async () => {
+    const setProjectFeatureModel = vi.fn<UiApi['ai']['setProjectFeatureModel']>(async () => {
+      throw new Error('项目模型保存失败原因')
+    })
+    renderBudget({
+      getSettings: async () => settings,
+      getProjectFeatureModels: async () => makeProjectFeatureModelList(),
+      setProjectFeatureModel
+    })
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+    const row = modelRow('生成项目模型')
+    fireEvent.change(within(row).getByLabelText('生成项目模型'), {
+      target: { value: 'project-gen' }
+    })
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('操作失败')
+    expect(alert).toHaveTextContent('保存模型失败：项目模型保存失败原因')
+    expect(within(row).getByLabelText('生成项目模型')).toHaveValue('project-gen')
+    cleanup()
+
+    const clearProjectModel = vi.fn<UiApi['ai']['setProjectFeatureModel']>(async () => {
+      throw new Error('项目模型清除失败原因')
+    })
+    renderBudget({
+      getSettings: async () => settings,
+      getProjectFeatureModels: async () =>
+        makeProjectFeatureModelList({ generation: { projectModel: 'project-gen' } }),
+      setProjectFeatureModel: clearProjectModel
+    })
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+    const clearRow = modelRow('生成项目模型')
+    fireEvent.click(within(clearRow).getByRole('button', { name: '清除' }))
+    const clearAlert = await screen.findByRole('alert')
+    expect(clearAlert).toHaveTextContent('操作失败')
+    expect(clearAlert).toHaveTextContent('清除模型失败：项目模型清除失败原因')
+  })
+
+  it('disables the row controls while saving and restores them afterwards', async () => {
+    let resolveSave!: (value: ReturnType<typeof makeProjectFeatureModelList>) => void
+    const pending = new Promise<ReturnType<typeof makeProjectFeatureModelList>>((resolve) => {
+      resolveSave = resolve
+    })
+    const setProjectFeatureModel = vi.fn<UiApi['ai']['setProjectFeatureModel']>(async () => pending)
+    renderBudget({
+      getSettings: async () => settings,
+      getProjectFeatureModels: async () => makeProjectFeatureModelList(),
+      setProjectFeatureModel
+    })
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+    const row = modelRow('生成项目模型')
+    fireEvent.change(within(row).getByLabelText('生成项目模型'), {
+      target: { value: 'project-gen' }
+    })
+    fireEvent.click(within(row).getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(within(row).getByRole('button', { name: '保存中…' })).toBeDisabled()
+    )
+    expect(within(row).getByRole('button', { name: '清除' })).toBeDisabled()
+    expect(within(row).getByLabelText('生成项目模型')).toBeDisabled()
+    const otherRow = modelRow('蓝图项目模型')
+    expect(within(otherRow).getByRole('button', { name: '保存' })).toBeDisabled()
+
+    resolveSave(makeProjectFeatureModelList({ generation: { projectModel: 'project-gen' } }))
+    await waitFor(() =>
+      expect(within(row).getByRole('button', { name: '保存' })).toBeEnabled()
+    )
+    expect(await screen.findByText('项目模型已保存')).toBeInTheDocument()
+  })
+
+  it('shows 未配置 when no override, global model, or provider default exists', async () => {
+    renderBudget({
+      getSettings: async () => makeSettingsView(),
+      getProjectFeatureModels: async () => makeProjectFeatureModelList()
+    })
+    await screen.findByRole('heading', { name: '项目模型覆盖' })
+    const row = modelRow('抽取项目模型')
+    expect(within(row).getByText('全局模型：未设置')).toBeInTheDocument()
+    expect(within(row).getByText('生效模型：未配置')).toBeInTheDocument()
+    expect(within(row).queryByText('未配置价格档位')).not.toBeInTheDocument()
   })
 })
