@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M18 备份锁定与恢复前自动快照**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M19 AI 调用自动重试**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -64,13 +64,18 @@ L0 硬冲突均整批拒绝且不产生部分更新）后在一个事务内全�
 不计入保留数量，仍可手动恢复或删除），新增 `backups:setPinned` 通道（IPC 85 → 86）与 `library.db`
 v4 迁移（重建 `backups` 加入 `pinned` 列与 `pre_restore` 备份原因）；每次恢复前自动为当前数据库
 创建一份 `恢复前备份`（`pre_restore`）快照，误恢复后可再从该快照恢复回来，快照写入失败时中止
-恢复并返回 `恢复前自动备份失败，已取消恢复`。
+恢复并返回 `恢复前自动备份失败，已取消恢复` 之上，M19 再加入 AI 调用自动重试：设置页新增
+“AI 调用重试”卡片配置失败重试次数（0–5，默认 0，存于 `library.db.app_settings.ai.retryPolicy`），
+AI 调用遇到请求超时、HTTP 429 或 HTTP 5xx 时按指数退避（500ms × 2^尝试次数）自动重试并在每次
+重试前重新经过预算守卫，取消信号在退避等待中立即生效（`AI_CANCELLED`），认证失败（401）、
+输出校验失败、预算阻断等不可重试错误不做重试；新增 `ai:getRetryPolicy`/`ai:setRetryPolicy`
+通道（IPC 86 → 88，无 schema 迁移/新依赖）。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
-递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/重试、按功能选择不同服务商、
+递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、评测 harness、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M19+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M20+。
 
 ## 环境要求
 
@@ -430,7 +435,15 @@ npm run typecheck && npm test && npm run lint && npm run build
     原因 `恢复前备份` 的新条目且文件存在；随后恢复这份 `恢复前备份`，确认数据回到恢复前的状态。
     若恢复前备份无法写入（例如 `backups` 目录无法创建），确认恢复失败并提示
     `恢复前自动备份失败，已取消恢复`，当前项目数据保持不变。
-45. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+45. M19 AI 调用重试：打开设置页，确认“AI 调用重试”卡片显示当前重试次数（默认 0）。依次输入
+    `-1`、`6`、`1.5`、`abc` 或留空并点“保存重试策略”，确认显示 `请输入 0 到 5 之间的整数` 且不
+    保存；输入 `2` 并保存，确认提示 `重试策略已保存`，刷新/重新打开设置页后仍为 2。在服务商
+    偶发超时、HTTP 429 或 HTTP 5xx 时运行一次 AI 任务，确认自动重试直至成功（或重试耗尽后任务
+    失败）；认证失败（HTTP 401）不会重试。将次数改回 0 并保存，确认 `重试策略已保存`。
+46. M19 重试与取消/预算：把失败重试次数设为 5；若 AI 任务进入重试等待，点击取消应使任务立即
+    取消且不再重试；把全局预算设为“阻断”且为 0 后再次运行 AI 任务，确认立即提示预算用尽且不
+    发起任何 AI 调用。
+47. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -1655,18 +1668,69 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **M19+ 推迟**：独立于打开的后台定时备份、自动备份开关与每 K 天保留策略、恢复审计；故事医生
   批量动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除节点、排序/重排、beats
   与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；自动模型
-  路由（启发式/按复杂度）、服务商级故障切换/重试/降级、按功能/按项目选择不同服务商、L1 上下文
+  路由（启发式/按复杂度）、服务商级故障切换/降级、按功能/按项目选择不同服务商、L1 上下文
   token 预算、调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；
   字体子集化与字体/版式设置、封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible
   生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/
   多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2
-  触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+  触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。（服务商级自动重试已在 M19
+  落地，见下节；跨服务商故障切换/降级仍推迟。）
 - **手动冒烟（M18，可选）**：见上方“手动冒烟（Electron）”步骤 43–44；本环境未执行 Electron
   手动冒烟（不启动 Electron 且无真实 provider/key），M18 行为由 `registry.test.ts`、`m9Flow.test.ts`、
   `BackupPage.test.tsx` 与构建覆盖。
 
+## M19 范围与限制
+
+- **已实现（M19）**：AI 调用自动重试（可配置次数 + 指数退避）。
+  - **策略存储与校验**：`library.db.app_settings` 键 `ai.retryPolicy` 存 `{ "maxRetries": N }`
+    （整数 0–5，默认 0 = 不重试；缺失/损坏/越界回退默认）；`AiSettingsService.getRetryPolicy()`、
+    `setRetryPolicy(input)`（非法值抛 `INVALID_INPUT('重试次数必须是 0 到 5 之间的整数')`）、
+    `getMaxRetries()`；存储更新 `updated_at`，无 schema 迁移（`library.db` v4、`project.db` v8）。
+  - **重试规则（`packages/server/src/ai/retry.ts`）**：`isRetryableAiError` 仅对
+    `AI_HTTP_TIMEOUT` 与 `INTERNAL` 且消息匹配 `（HTTP 429）`/`（HTTP 5xx）` 的错误返回 true；
+    `retryAiProvider(provider, getMaxRetries, { sleep?, baseDelayMs? })` 每次调用读取并夹取重试
+    次数（0–5 整数），总尝试次数 = 1 + maxRetries；每次重试前等待 `500ms × 2^attempt`（500 / 1000
+    / 2000 / 4000 / 8000）；请求信号在调用前已中止或退避等待中中止时立即以
+    `AI_CANCELLED('AI 请求已取消')` 结束（等待期间监听 abort 提前唤醒）；不可重试或重试耗尽时
+    原样抛出最后一次错误；`testConnection` 不重试。
+  - **运行时接线**：每个 AI 任务解析服务商后先经 `guardAiProvider`（每次尝试都重新检查月度预算），
+    再由 `retryAiProvider` 包裹（读取 `deps.aiSettings.getMaxRetries()`），覆盖蓝图、生成、抽取、
+    L1/L2/L3 审阅、影响分析/修复与故事医生全部 7 个任务服务；`structured.ts` 既有的无效输出修复
+    重试保持不变。
+  - **IPC 与界面**：新增 `ai:getRetryPolicy`（void → `AiRetryPolicyView`）与 `ai:setRetryPolicy`
+    （`SetAiRetryPolicyInput` → `AiRetryPolicyView`，严格 schema 整数 0–5，非法载荷
+    `INVALID_INPUT('输入参数无效')`），IPC 86 → 88；设置页新增“AI 调用重试”卡片（`失败重试次数`
+    输入、`保存重试策略`/`保存中…`、本地校验 `请输入 0 到 5 之间的整数`、成功
+    `重试策略已保存`、失败沿用共享 `保存失败` 告警）。
+- **测试**：`packages/core/src/schemas.test.ts` +2、`ipc.test.ts` 通道计数 86→88；新增
+  `packages/server/src/ai/retry.test.ts`（11：可重试/不可重试分类、0 次不重试、指数退避后成功、
+  耗尽后抛最后错误、401 不重试、次数夹取与逐次读取、调用前已中止、退避中取消、长退避提前唤醒、
+  `testConnection` 透传）；`settings.test.ts` +3（默认值/持久化/新实例读取、非法值、损坏值回退）；
+  `handlers.test.ts` 100→101（IPC 暴露/更新/非法载荷/通道计数 88）；新增
+  `integration/m19Flow.test.ts`（默认 0 不重试；策略 2 时超时 + HTTP 503 重试后第 3 次成功且用量
+  只记一次；策略跨实例持久；策略 5 时 HTTP 401 不重试）；UI `api.test.ts` +2、
+  `SettingsPage.test.tsx` +2（本地校验/忙碌/保存成功、保存失败告警）。其余既有测试保持通过。
+- **限制与边界**：仅重试超时、HTTP 429、HTTP 5xx；不解析 `Retry-After`、无随机抖动；不做跨服务商
+  故障切换/降级（重试始终使用同一服务商与同一模型）；不支持按功能/按任务单独设置重试次数；
+  重试不产生额外用量行，但若首次请求在服务端已成功计费后超时，重试可能造成重复计费；测试连接
+  （`ai:testConnection`）与无效输出修复重试不经过该包装器；无重试次数/成功率统计或审计；取消
+  信号仅在每次尝试前与退避等待中检查，不中断进行中的 HTTP 请求（由 provider 自身信号处理）。
+- **M20+ 推迟**：跨服务商故障切换/降级、按功能/按任务重试策略、`Retry-After`/随机抖动、重试
+  指标与告警；独立于打开的后台定时备份、自动备份开关与每 K 天保留策略、恢复审计；故事医生批量
+  动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除节点、排序/重排、beats 与
+  状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；自动模型路由
+  （启发式/按复杂度）、按功能/按项目选择不同服务商、L1 上下文 token 预算、调用前成本预估与
+  Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化与字体/版式设置、
+  封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本
+  结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归
+  依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体
+  合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M19，可选）**：见上方“手动冒烟（Electron）”步骤 45–46；本环境未执行 Electron
+  手动冒烟（不启动 Electron 且无真实 provider/key），M19 行为由 `retry.test.ts`、`settings.test.ts`、
+  `handlers.test.ts`、`m19Flow.test.ts`、`SettingsPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M18 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M19 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

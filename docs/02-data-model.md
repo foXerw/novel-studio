@@ -2588,7 +2588,43 @@ M18 涉及 `library.db` v3 → v4 迁移，不改变 `project.db`（保持 v8）
   缺失/损坏或磁盘不可写会导致恢复被中止；不提供恢复审计日志、后台定时备份、自动备份开关、K 天
   保留策略或备份备注/重命名。
 - **M19+ 推迟**：独立后台定时备份、自动备份开关与每 K 天保留策略、恢复审计；其余同 §4.24 中
-  未在 M18 落地者。
+  未在 M18 落地者（服务商级 AI 自动重试已在 M19 落地，见 §4.26；跨服务商故障切换仍推迟）。
+
+### 4.26 M19 AI 调用自动重试
+
+M19 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v4）、不新增依赖，IPC 86 → 88。
+
+- **策略存储（`library.db.app_settings`）**：键 `ai.retryPolicy`，值为 JSON `{"maxRetries":N}`（N 为
+  0–5 的整数，默认 0 = 不重试）。`AiSettingsService.getRetryPolicy()` 读取并在缺失/损坏/越界时回退
+  `{ maxRetries: 0 }`；`setRetryPolicy(input)` 校验整数 0–5（否则
+  `INVALID_INPUT('重试次数必须是 0 到 5 之间的整数')`）并按标准 upsert 写入（更新 `updated_at`）；
+  `getMaxRetries()` 返回当前次数的同步便捷方法（运行时每次调用读取）。
+- **重试模块（`packages/server/src/ai/retry.ts`）**：常量 `RETRY_POLICY_SETTING_KEY='ai.retryPolicy'`、
+  `MAX_AI_RETRIES=5`、`RETRY_MAX_RETRIES_INVALID_MESSAGE`、`DEFAULT_RETRY_BASE_DELAY_MS=500`。
+  `isRetryableAiError(error)`：`AppError` 且 code 为 `AI_HTTP_TIMEOUT`，或 code 为 `INTERNAL` 且
+  message 匹配 `/（HTTP (429|5\d\d)）/`。`retryAiProvider(provider, getMaxRetries, { sleep?,
+  baseDelayMs? })`：每次 `generateObject` 读取 `getMaxRetries()` 并夹取为 0–5 整数；尝试前若
+  `req.signal?.aborted` 抛 `AI_CANCELLED('AI 请求已取消')`；失败为可重试且仍有剩余次数时等待
+  `baseDelayMs × 2^attempt`（默认 500/1000/2000/4000/8000ms；等待期间监听 abort 立即抛
+  `AI_CANCELLED`）后重试；不可重试或耗尽时原样抛出最后一次错误；`testConnection` 直接透传。
+- **运行时（`handlers.ts`）**：活动项目 runtime 的 `resolveAi(feature)` 解析 provider/model 后，
+  先 `guardAiProvider`（每次尝试前重新检查月度预算），再 `retryAiProvider(..., () =>
+  deps.aiSettings.getMaxRetries())`；7 个 AI 任务服务全部经过该包装；`structured.ts` 的无效输出
+  修复重试不变。
+- **IPC**：`ai:getRetryPolicy`（void → `AiRetryPolicyView { maxRetries }`）、`ai:setRetryPolicy`
+  （`SetAiRetryPolicyInput { maxRetries }` → `AiRetryPolicyView`）；严格 schema
+  `z.number().int().min(0).max(5)`；非法载荷返回 `INVALID_INPUT('输入参数无效')`。两个通道都不依赖
+  活动项目。
+- **界面（`SettingsPage`）**：与其他设置并行载入重试策略；新增“AI 调用重试”卡片，标签
+  `失败重试次数`（初始值为当前策略、`inputMode="numeric"`）、按钮 `保存重试策略`（保存中
+  `保存中…`）；本地校验 `^\d+$` 且 0–5，否则在共享告警区显示 `保存失败` +
+  `请输入 0 到 5 之间的整数` 且不调用 API；成功采纳返回策略、同步输入并提示 `重试策略已保存`；
+  API 失败显示 `保存失败` + 原因。
+- **限制**：仅重试超时/HTTP 429/HTTP 5xx；不解析 `Retry-After`、无抖动；不跨服务商切换（同服务商
+  同模型重试）；无按功能/按任务策略；无重试统计/审计；无活动项目也可配置；首次已被服务端计费的
+  超时重试可能重复计费；取消不中断进行中的 HTTP 请求。
+- **M20+ 推迟**：跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标；其余同
+  §4.25 的 M19+ 列表中未在 M19 落地者。
 
 ---
 
