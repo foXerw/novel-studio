@@ -62,7 +62,9 @@ import type {
   ReviewRunView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
+  AiRetryPolicyView,
   SetAiFeatureModelInput,
+  SetAiRetryPolicyInput,
   SetBackupPinnedInput,
   SetBackupRetentionInput,
   StaleChapterView,
@@ -81,7 +83,9 @@ import {
   AiProviderIdInputSchema,
   AiRoutingFeatureSchema,
   AiSetProviderEnabledInputSchema,
+  AiRetryPolicyViewSchema,
   SetAiFeatureModelInputSchema,
+  SetAiRetryPolicyInputSchema,
   AiSettingsInputSchema,
   BackupListViewSchema,
   BackupViewSchema,
@@ -3228,6 +3232,27 @@ describe('SetAiFeatureModelInputSchema', () => {
       []
     ]) {
       expect(SetAiFeatureModelInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('AiRetryPolicyViewSchema / SetAiRetryPolicyInputSchema (M19)', () => {
+  it('accepts integer retry counts from 0 to 5', () => {
+    const view: AiRetryPolicyView = { maxRetries: 0 }
+    expect(AiRetryPolicyViewSchema.parse(view)).toEqual(view)
+    expect(SetAiRetryPolicyInputSchema.parse({ maxRetries: 5 })).toEqual({ maxRetries: 5 })
+    const input: SetAiRetryPolicyInput = { maxRetries: 2 }
+    expect(SetAiRetryPolicyInputSchema.parse(input)).toEqual(input)
+  })
+
+  it('rejects negative, fractional, out-of-range, mistyped, missing, and extra fields', () => {
+    for (const value of [-1, 6, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
+      expect(AiRetryPolicyViewSchema.safeParse({ maxRetries: value }).success).toBe(false)
+      expect(SetAiRetryPolicyInputSchema.safeParse({ maxRetries: value }).success).toBe(false)
+    }
+    for (const shape of [{}, { maxRetries: 1, extra: true }, null, []]) {
+      expect(AiRetryPolicyViewSchema.safeParse(shape).success).toBe(false)
+      expect(SetAiRetryPolicyInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

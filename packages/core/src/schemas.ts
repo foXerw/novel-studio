@@ -82,7 +82,9 @@ import type {
   ProjectFeatureModelView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
+  AiRetryPolicyView,
   SetAiFeatureModelInput,
+  SetAiRetryPolicyInput,
   AnchorRow,
   BackupListView,
   BackupView,
@@ -1604,6 +1606,20 @@ export const ProjectFeatureModelViewSchema: z.ZodType<ProjectFeatureModelView> =
     feature: AiRoutingFeatureSchema,
     globalModel: z.string().trim().min(1).max(100).nullable(),
     projectModel: z.string().trim().min(1).max(100).nullable()
+  })
+  .strict()
+
+const RetryCountSchema = z.number().int().min(0).max(5)
+
+export const AiRetryPolicyViewSchema: z.ZodType<AiRetryPolicyView> = z
+  .object({
+    maxRetries: RetryCountSchema
+  })
+  .strict()
+
+export const SetAiRetryPolicyInputSchema: z.ZodType<SetAiRetryPolicyInput> = z
+  .object({
+    maxRetries: RetryCountSchema
   })
   .strict()
 

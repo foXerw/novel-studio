@@ -50,7 +50,9 @@ import type {
   ReviewInboxView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
+  AiRetryPolicyView,
   SetAiFeatureModelInput,
+  SetAiRetryPolicyInput,
   SetBackupPinnedInput,
   SetBackupRetentionInput,
   StoryDoctorRunDetailView,
@@ -97,6 +99,8 @@ export const IpcChannels = {
   aiSetProviderEnabled: 'ai:setProviderEnabled',
   aiGetFeatureModels: 'ai:getFeatureModels',
   aiSetFeatureModel: 'ai:setFeatureModel',
+  aiGetRetryPolicy: 'ai:getRetryPolicy',
+  aiSetRetryPolicy: 'ai:setRetryPolicy',
   aiGetProjectFeatureModels: 'ai:getProjectFeatureModels',
   aiSetProjectFeatureModel: 'ai:setProjectFeatureModel',
   costGetPricing: 'cost:getPricing',
@@ -191,6 +195,8 @@ export type IpcContract = {
     SetAiFeatureModelInput,
     ProjectFeatureModelView[]
   >
+  [IpcChannels.aiGetRetryPolicy]: IpcMethod<void, AiRetryPolicyView>
+  [IpcChannels.aiSetRetryPolicy]: IpcMethod<SetAiRetryPolicyInput, AiRetryPolicyView>
   [IpcChannels.costGetPricing]: IpcMethod<void, ModelPriceView[]>
   [IpcChannels.costSavePrice]: IpcMethod<SaveModelPriceInput, ModelPriceView[]>
   [IpcChannels.costDeletePrice]: IpcMethod<DeleteModelPriceInput, ModelPriceView[]>

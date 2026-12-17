@@ -1135,6 +1135,16 @@ export interface ProjectFeatureModelView {
   projectModel: string | null
 }
 
+/** Automatic retry count for transient AI provider failures (0 = no retries). */
+export interface AiRetryPolicyView {
+  maxRetries: number
+}
+
+/** Input for updating the automatic retry count (integer 0–5). */
+export interface SetAiRetryPolicyInput {
+  maxRetries: number
+}
+
 /** Input for bulk-dismissing open inbox issues with one shared reason. */
 export interface DismissInboxManyInput {
   issueIds: string[]
