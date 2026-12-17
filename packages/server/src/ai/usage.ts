@@ -7,6 +7,7 @@ import {
   type UsageSummary
 } from '@novel-studio/core'
 import type { SqliteDatabase } from '../db/sqlite'
+import { PricingService } from './pricing'
 
 /** One AI call's token/cost record, written to `library.db.usage_ledger`. */
 export interface UsageEntry {
@@ -64,9 +65,11 @@ function toUsageRow(row: UsageDbRow): UsageRow {
 /** Records and lists AI usage from the library database. */
 export class UsageRepository {
   private readonly library: SqliteDatabase
+  private readonly now: () => string
 
-  constructor(library: SqliteDatabase) {
+  constructor(library: SqliteDatabase, now: () => string = nowIso) {
     this.library = library
+    this.now = now
   }
 
   record(entry: UsageEntry): UsageRow {
@@ -79,8 +82,16 @@ export class UsageRepository {
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
       cachedTokens: entry.cachedTokens ?? 0,
-      costEstimate: entry.costEstimate ?? null,
-      createdAt: nowIso()
+      costEstimate:
+        entry.costEstimate === undefined
+          ? new PricingService(this.library).calculateCost(
+              entry.model,
+              entry.inputTokens,
+              entry.outputTokens,
+              entry.cachedTokens ?? 0
+            )
+          : entry.costEstimate,
+      createdAt: this.now()
     }
 
     this.library
@@ -137,10 +148,11 @@ export class UsageRepository {
   }
 
   /**
-   * Token totals for one project. `byFeature` lists only features that have
-   * ledger rows, in `USAGE_FEATURES` enum order, so the review panel renders a
-   * stable, compact summary. Cached tokens are reported separately and stay out
-   * of the per-run totals (review_runs has no cached column).
+   * Token and cost totals for one project. `byFeature` lists only features
+   * that have ledger rows, in `USAGE_FEATURES` enum order, so the review panel
+   * renders a stable, compact summary. Cached tokens are reported separately
+   * and stay out of the per-run totals (review_runs has no cached column).
+   * Unpriced rows contribute tokens but no cost.
    */
   summary(projectId: string): UsageSummary {
     const rows = this.library
@@ -151,12 +163,14 @@ export class UsageRepository {
           input_tokens: number
           output_tokens: number
           cached_tokens: number
+          cost_estimate: number
         }
       >(
         `SELECT feature,
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                COALESCE(SUM(cached_tokens), 0) AS cached_tokens
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COALESCE(SUM(cost_estimate), 0) AS cost_estimate
          FROM usage_ledger
          WHERE project_id = ?
          GROUP BY feature`
@@ -166,15 +180,18 @@ export class UsageRepository {
     let inputTokens = 0
     let outputTokens = 0
     let cachedTokens = 0
+    let costEstimate = 0
     const features = new Map<UsageFeature, UsageFeatureSummary>()
     for (const row of rows) {
       inputTokens += row.input_tokens
       outputTokens += row.output_tokens
       cachedTokens += row.cached_tokens
+      costEstimate += row.cost_estimate
       features.set(row.feature, {
         feature: row.feature,
         inputTokens: row.input_tokens,
-        outputTokens: row.output_tokens
+        outputTokens: row.output_tokens,
+        costEstimate: roundCost(row.cost_estimate)
       })
     }
 
@@ -182,10 +199,15 @@ export class UsageRepository {
       inputTokens,
       outputTokens,
       cachedTokens,
+      costEstimate: roundCost(costEstimate),
       byFeature: USAGE_FEATURES.flatMap((feature) => {
         const summary = features.get(feature)
         return summary === undefined ? [] : [summary]
       })
     }
   }
+}
+
+function roundCost(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000
 }
