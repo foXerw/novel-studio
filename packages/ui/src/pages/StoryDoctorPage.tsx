@@ -170,6 +170,8 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
   const [jobId, setJobId] = useState<string | null>(null)
   const [jobError, setJobError] = useState<string | null>(null)
   const [jobCancelled, setJobCancelled] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
   const [startError, setStartError] = useState<string | null>(null)
   const [reloadError, setReloadError] = useState<string | null>(null)
   const [actionBusy, setActionBusy] = useState<ActionKind | null>(null)
@@ -321,6 +323,8 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
     setStartError(null)
     setJobError(null)
     setJobCancelled(false)
+    setCancelling(false)
+    setCancelError(null)
     setReloadError(null)
     setActionError(null)
     handledJobRef.current = null
@@ -335,6 +339,41 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
       setStartError(errorMessage(error))
     } finally {
       if (mountedRef.current) setStarting(false)
+    }
+  }
+
+  async function handleCancel() {
+    if (jobId === null || cancelling) return
+    setCancelError(null)
+    setCancelling(true)
+    try {
+      const cancelled = await api.jobs.cancel({ jobId })
+      if (!mountedRef.current) return
+      if (cancelled.status === 'cancelled') {
+        handledJobRef.current = jobId
+        setJobId(null)
+        setJobCancelled(true)
+        setJobError(null)
+      } else if (cancelled.status === 'error') {
+        handledJobRef.current = jobId
+        setJobId(null)
+        setJobError(
+          cancelled.error !== undefined && cancelled.error.trim().length > 0
+            ? cancelled.error
+            : FALLBACK_JOB_ERROR
+        )
+      } else if (cancelled.status === 'done') {
+        handledJobRef.current = jobId
+        setJobId(null)
+        void processCompletedJob(cancelled)
+      } else {
+        refresh()
+      }
+    } catch (error) {
+      if (!mountedRef.current) return
+      setCancelError(errorMessage(error))
+    } finally {
+      if (mountedRef.current) setCancelling(false)
     }
   }
 
@@ -432,6 +471,15 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
             >
               重试
             </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {cancelError !== null ? (
+        <div className="alert alert-danger" role="alert">
+          <div className="alert-body">
+            <strong>无法取消生成</strong>
+            <p>{cancelError}</p>
           </div>
         </div>
       ) : null}
@@ -534,6 +582,16 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
                 <Button variant="primary" type="submit" disabled={busy}>
                   生成修正提案
                 </Button>
+                {jobId !== null && proposeLive ? (
+                  <Button
+                    onClick={() => {
+                      void handleCancel()
+                    }}
+                    disabled={cancelling}
+                  >
+                    {cancelling ? '取消中…' : '取消生成'}
+                  </Button>
+                ) : null}
                 <span className="doctor-form-hint">
                   生成后先查看理解与影响预览，应用前不会改动任何内容。
                 </span>

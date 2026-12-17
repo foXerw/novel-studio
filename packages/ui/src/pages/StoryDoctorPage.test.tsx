@@ -48,6 +48,7 @@ interface RenderOptions {
   reject?: UiApi['storyDoctor']['reject']
   undo?: UiApi['storyDoctor']['undo']
   jobsGet?: UiApi['jobs']['get']
+  cancel?: UiApi['jobs']['cancel']
 }
 
 function renderPage(options: RenderOptions = {}) {
@@ -86,7 +87,7 @@ function renderPage(options: RenderOptions = {}) {
 
   const api = mockApi({
     storyDoctor: { runs, get, propose, apply, reject, undo },
-    jobs: { get: jobsGet }
+    jobs: { get: jobsGet, cancel: options.cancel }
   })
 
   render(<StoryDoctorPage api={api} onBack={onBack} />)
@@ -792,5 +793,94 @@ describe('StoryDoctorPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '应用修正' }))
     expect(await screen.findByRole('button', { name: '撤销修正' })).toBeInTheDocument()
     expect(apply).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('StoryDoctorPage cancel', () => {
+  it('cancels a live proposal job, shows the cancelled note, and re-enables the form', async () => {
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      makeJob({ id: jobId, type: 'story_doctor', status: 'running', progress: 0.4 })
+    )
+    const cancel = vi.fn<UiApi['jobs']['cancel']>(async ({ jobId }) =>
+      makeJob({ id: jobId, type: 'story_doctor', status: 'cancelled' })
+    )
+    renderPage({ runs: vi.fn(async () => []), jobsGet, cancel })
+
+    const textarea = await screen.findByLabelText(FORM_LABEL)
+    fireEvent.change(textarea, { target: { value: '取消这次提案' } })
+    fireEvent.click(screen.getByRole('button', { name: SUBMIT_LABEL }))
+
+    const cancelButton = await screen.findByRole('button', { name: '取消生成' })
+    expect(cancelButton).toBeEnabled()
+    fireEvent.click(cancelButton)
+
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith({ jobId: 'job-doctor' }))
+    expect(await screen.findByText('提案生成已取消。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '取消生成' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: SUBMIT_LABEL })).toBeEnabled()
+  })
+
+  it('shows a busy label while the cancel request is in flight', async () => {
+    let resolveCancel!: (value: JobRecord) => void
+    const pending = new Promise<JobRecord>((resolve) => {
+      resolveCancel = resolve
+    })
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      makeJob({ id: jobId, type: 'story_doctor', status: 'running', progress: 0.2 })
+    )
+    const cancel = vi.fn<UiApi['jobs']['cancel']>(async () => pending)
+    renderPage({ runs: vi.fn(async () => []), jobsGet, cancel })
+
+    fireEvent.change(await screen.findByLabelText(FORM_LABEL), {
+      target: { value: '取消进行中' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: SUBMIT_LABEL }))
+    fireEvent.click(await screen.findByRole('button', { name: '取消生成' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '取消中…' })).toBeDisabled()
+    )
+    resolveCancel(makeJob({ id: 'job-doctor', type: 'story_doctor', status: 'cancelled' }))
+    expect(await screen.findByText('提案生成已取消。')).toBeInTheDocument()
+  })
+
+  it('shows an alert and keeps the live job when cancelling fails', async () => {
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      makeJob({ id: jobId, type: 'story_doctor', status: 'running', progress: 0.4 })
+    )
+    const cancel = vi.fn<UiApi['jobs']['cancel']>(async () => {
+      throw new Error('取消失败原因')
+    })
+    renderPage({ runs: vi.fn(async () => []), jobsGet, cancel })
+
+    fireEvent.change(await screen.findByLabelText(FORM_LABEL), {
+      target: { value: '无法取消' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: SUBMIT_LABEL }))
+    fireEvent.click(await screen.findByRole('button', { name: '取消生成' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('无法取消生成')
+    expect(alert).toHaveTextContent('取消失败原因')
+    expect(screen.getByRole('button', { name: '取消生成' })).toBeEnabled()
+    expect(screen.queryByText('提案生成已取消。')).not.toBeInTheDocument()
+  })
+
+  it('does not show the cancel button before a job starts or after it completes', async () => {
+    const jobsGet = vi.fn<UiApi['jobs']['get']>(async ({ jobId }) =>
+      makeJob({ id: jobId, type: 'story_doctor', status: 'done' })
+    )
+    renderPage({ runs: vi.fn(async () => []), jobsGet })
+
+    await screen.findByLabelText(FORM_LABEL)
+    expect(screen.queryByRole('button', { name: '取消生成' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(FORM_LABEL), { target: { value: '很快完成' } })
+    fireEvent.click(screen.getByRole('button', { name: SUBMIT_LABEL }))
+
+    await waitFor(() => expect(jobsGet).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '取消生成' })).not.toBeInTheDocument()
+    )
+    expect(screen.getByRole('button', { name: SUBMIT_LABEL })).toBeEnabled()
   })
 })
