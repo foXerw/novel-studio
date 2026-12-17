@@ -3542,6 +3542,75 @@
 
 .reviews-volume-list,
 .reviews-run-list,
+/* ---------- review inbox bulk dismissal (M14) ---------- */
+
+.reviews-issue-select {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.reviews-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  font-size: var(--text-sm);
+}
+
+.reviews-bulk-select {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: var(--weight-medium);
+}
+
+.reviews-bulk-count {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.reviews-bulk-reason-label {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.reviews-bulk-reason {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.reviews-bulk-reason:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.reviews-bulk-reason[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.reviews-bulk-success {
+  margin: 0;
+  color: var(--tone-ok-ink);
+  font-size: var(--text-sm);
+}
+
+.reviews-bulk-hint {
+  margin: 0;
+  color: var(--tone-danger-ink);
+  font-size: var(--text-xs);
+}
+
 .reviews-issue-list {
   display: flex;
   flex-direction: column;

@@ -135,6 +135,11 @@ function isL0Blocker(layer: ProjectReviewIssueView['layer'], severity: ReviewIss
   return layer === 'L0' && severity === 'blocker'
 }
 
+/** Open, non-blocker issues can be dismissed (individually or in bulk). */
+function isDismissibleIssue(issue: ProjectReviewIssueView): boolean {
+  return issue.status === 'open' && !isL0Blocker(issue.layer, issue.severity)
+}
+
 /**
  * R19: chapter order comes from the chapter list (the core inbox issue view has
  * no order fields); missing order falls back to a plain chapter label. Volume
@@ -195,6 +200,12 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
   const [dismissForm, setDismissForm] = useState<DismissFormState | null>(null)
   const [dismissingIssueId, setDismissingIssueId] = useState<string | null>(null)
   const [dismissError, setDismissError] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [bulkReason, setBulkReason] = useState('')
+  const [bulkBlank, setBulkBlank] = useState(false)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkError, setBulkError] = useState<string | null>(null)
+  const [bulkSuccess, setBulkSuccess] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [jobError, setJobError] = useState<string | null>(null)
@@ -237,24 +248,46 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
     }
   }, [api, loadAttempt])
 
+  const pruneSelection = useCallback((inboxView: ReviewInboxView) => {
+    setSelectedIds((current) => {
+      if (current.size === 0) return current
+      const selectable = new Set(
+        inboxView.issues.filter(isDismissibleIssue).map((issue) => issue.id)
+      )
+      const next = new Set<string>()
+      for (const id of current) {
+        if (selectable.has(id)) next.add(id)
+      }
+      return next.size === current.size ? current : next
+    })
+  }, [])
+
+  const adoptInbox = useCallback(
+    (nextInbox: ReviewInboxView) => {
+      setLoadState((current) =>
+        current.status === 'ready'
+          ? { status: 'ready', inbox: nextInbox, chapters: current.chapters }
+          : current
+      )
+      pruneSelection(nextInbox)
+    },
+    [pruneSelection]
+  )
+
   const reloadInbox = useCallback(async () => {
     setReloading(true)
     setReloadError(null)
     try {
       const nextInbox = await api.reviews.inbox()
       if (!mountedRef.current) return
-      setLoadState((current) =>
-        current.status === 'ready'
-          ? { status: 'ready', inbox: nextInbox, chapters: current.chapters }
-          : current
-      )
+      adoptInbox(nextInbox)
     } catch (error) {
       if (!mountedRef.current) return
       setReloadError(errorMessage(error))
     } finally {
       if (mountedRef.current) setReloading(false)
     }
-  }, [api])
+  }, [api, adoptInbox])
 
   const currentJob =
     activeJobId !== null && job !== null && job.id === activeJobId ? job : null
@@ -307,10 +340,89 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
           return true
         })
 
+  const selectableFiltered = filteredIssues.filter(isDismissibleIssue)
+  const allSelectableFilteredSelected =
+    selectableFiltered.length > 0 &&
+    selectableFiltered.every((issue) => selectedIds.has(issue.id))
+  const bulkBarVisible =
+    inbox !== null && (selectableFiltered.length > 0 || selectedIds.size > 0)
+  const singleDismissBusy = dismissingIssueId !== null
+
+  function clearSelectionForFilter() {
+    setSelectedIds(new Set())
+    setBulkBlank(false)
+    setBulkError(null)
+    setBulkSuccess(null)
+  }
+
+  function toggleIssueSelection(issueId: string) {
+    if (bulkBusy || dismissingIssueId !== null) return
+    setSelectedIds((current) => {
+      const next = new Set(current)
+      if (next.has(issueId)) {
+        next.delete(issueId)
+      } else {
+        next.add(issueId)
+      }
+      return next
+    })
+    setBulkBlank(false)
+    setBulkError(null)
+    setBulkSuccess(null)
+  }
+
+  function handleToggleSelectAll() {
+    if (bulkBusy || dismissingIssueId !== null) return
+    setSelectedIds((current) => {
+      const allSelected =
+        selectableFiltered.length > 0 &&
+        selectableFiltered.every((issue) => current.has(issue.id))
+      if (allSelected) return new Set()
+      const next = new Set(current)
+      for (const issue of selectableFiltered) next.add(issue.id)
+      return next
+    })
+    setBulkBlank(false)
+    setBulkError(null)
+    setBulkSuccess(null)
+  }
+
+  async function handleConfirmBulkDismiss() {
+    if (bulkBusy || dismissingIssueId !== null || selectedIds.size === 0) return
+    const trimmed = bulkReason.trim()
+    if (trimmed.length === 0) {
+      setBulkBlank(true)
+      setBulkSuccess(null)
+      setBulkError(null)
+      return
+    }
+    const issueIds = Array.from(selectedIds)
+    setBulkBusy(true)
+    setBulkBlank(false)
+    setBulkError(null)
+    setBulkSuccess(null)
+    setDismissForm(null)
+    setDismissError(null)
+    try {
+      const nextInbox = await api.reviews.inboxDismissMany({ issueIds, reason: trimmed })
+      if (!mountedRef.current) return
+      adoptInbox(nextInbox)
+      setSelectedIds(new Set())
+      setBulkReason('')
+      setBulkSuccess(`已批量驳回 ${issueIds.length} 个问题`)
+    } catch (error) {
+      if (!mountedRef.current) return
+      setBulkError(errorMessage(error))
+    } finally {
+      if (mountedRef.current) setBulkBusy(false)
+    }
+  }
+
   function beginDismiss(issueId: string) {
-    if (dismissingIssueId !== null) return
+    if (dismissingIssueId !== null || bulkBusy) return
     setDismissForm({ issueId, reason: '', blank: false })
     setDismissError(null)
+    setBulkSuccess(null)
   }
 
   function cancelDismiss() {
@@ -342,11 +454,7 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
     try {
       const nextInbox = await api.reviews.inboxDismiss({ issueId, reason })
       if (!mountedRef.current) return
-      setLoadState((current) =>
-        current.status === 'ready'
-          ? { status: 'ready', inbox: nextInbox, chapters: current.chapters }
-          : current
-      )
+      adoptInbox(nextInbox)
       setDismissForm(null)
     } catch (error) {
       if (!mountedRef.current) return
@@ -391,7 +499,7 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
     const canDismiss = issue.status === 'open' && !blocker
     const form = dismissForm !== null && dismissForm.issueId === issue.id ? dismissForm : null
     const dismissing = dismissingIssueId === issue.id
-    const anyDismissing = dismissingIssueId !== null
+    const anyDismissing = dismissingIssueId !== null || bulkBusy
     const inputId = `${idPrefix}-dismiss-${issue.id}`
     const location = issueLocationLabel(issue, chapters, volumes)
     const chapterId = issue.chapterId
@@ -409,6 +517,16 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
         data-status={issue.status}
       >
         <div className="reviews-issue-head">
+          {canDismiss ? (
+            <input
+              type="checkbox"
+              className="reviews-issue-select"
+              aria-label={`选择问题：${issue.title}`}
+              checked={selectedIds.has(issue.id)}
+              disabled={anyDismissing}
+              onChange={() => toggleIssueSelection(issue.id)}
+            />
+          ) : null}
           <Badge tone={issue.layer === 'L0' ? 'neutral' : 'info'}>{issue.layer}</Badge>
           <Badge tone={SEVERITY_TONES[issue.severity]}>
             {SEVERITY_LABELS[issue.severity]}
@@ -733,9 +851,10 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
                       id={`${idPrefix}-layer`}
                       className="reviews-filter-select"
                       value={layerFilter}
-                      onChange={(event) =>
+                      onChange={(event) => {
                         setLayerFilter(event.target.value as LayerFilter)
-                      }
+                        clearSelectionForFilter()
+                      }}
                     >
                       <option value="all">全部</option>
                       {REVIEW_ISSUE_LAYERS.map((layer) => (
@@ -756,9 +875,10 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
                       id={`${idPrefix}-status`}
                       className="reviews-filter-select"
                       value={statusFilter}
-                      onChange={(event) =>
+                      onChange={(event) => {
                         setStatusFilter(event.target.value as StatusFilter)
-                      }
+                        clearSelectionForFilter()
+                      }}
                     >
                       <option value="open">待处理</option>
                       <option value="all">全部</option>
@@ -775,9 +895,10 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
                       id={`${idPrefix}-severity`}
                       className="reviews-filter-select"
                       value={severityFilter}
-                      onChange={(event) =>
+                      onChange={(event) => {
                         setSeverityFilter(event.target.value as SeverityFilter)
-                      }
+                        clearSelectionForFilter()
+                      }}
                     >
                       <option value="all">全部</option>
                       {REVIEW_ISSUE_SEVERITIES.map((severity) => (
@@ -789,6 +910,69 @@ export function ReviewInboxPage({ api, onBack, onOpenChapter }: ReviewInboxPageP
                   </div>
                 </div>
               </div>
+
+              {bulkBarVisible ? (
+                <div className="reviews-bulk" role="group" aria-label="批量驳回">
+                  <label className="reviews-bulk-select">
+                    <input
+                      type="checkbox"
+                      checked={allSelectableFilteredSelected}
+                      disabled={
+                        bulkBusy || singleDismissBusy || selectableFiltered.length === 0
+                      }
+                      onChange={handleToggleSelectAll}
+                    />
+                    全选可驳回问题
+                  </label>
+                  <span className="reviews-bulk-count">{`已选 ${selectedIds.size} 项`}</span>
+                  <label className="reviews-bulk-reason-label" htmlFor={`${idPrefix}-bulk-reason`}>
+                    批量驳回原因
+                  </label>
+                  <input
+                    id={`${idPrefix}-bulk-reason`}
+                    className="reviews-bulk-reason"
+                    value={bulkReason}
+                    aria-invalid={bulkBlank}
+                    disabled={bulkBusy}
+                    onChange={(event) => {
+                      setBulkReason(event.target.value)
+                      setBulkBlank(false)
+                      setBulkError(null)
+                      setBulkSuccess(null)
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={selectedIds.size === 0 || bulkBusy || singleDismissBusy}
+                    onClick={() => {
+                      void handleConfirmBulkDismiss()
+                    }}
+                  >
+                    {bulkBusy ? '批量驳回中…' : '批量驳回'}
+                  </Button>
+                </div>
+              ) : null}
+
+              {bulkSuccess !== null ? (
+                <p className="reviews-bulk-success" role="status">
+                  {bulkSuccess}
+                </p>
+              ) : null}
+
+              {bulkBlank ? (
+                <p className="reviews-bulk-hint" role="status">
+                  请填写批量驳回原因。
+                </p>
+              ) : null}
+
+              {bulkError !== null ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>批量驳回失败</strong>
+                    <p>{bulkError}</p>
+                  </div>
+                </div>
+              ) : null}
 
               {filteredIssues.length === 0 ? (
                 <EmptyState

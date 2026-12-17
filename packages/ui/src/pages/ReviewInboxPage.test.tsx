@@ -70,6 +70,7 @@ interface RenderOptions {
   inbox?: UiApi['reviews']['inbox']
   chapters?: UiApi['chapters']['list']
   inboxDismiss?: UiApi['reviews']['inboxDismiss']
+  inboxDismissMany?: UiApi['reviews']['inboxDismissMany']
   runVolume?: UiApi['reviews']['runVolume']
   runBook?: UiApi['reviews']['runBook']
   jobsGet?: UiApi['jobs']['get']
@@ -83,6 +84,9 @@ function renderPage(options: RenderOptions = {}) {
     options.chapters ?? vi.fn<UiApi['chapters']['list']>(async () => chapterList())
   const inboxDismiss =
     options.inboxDismiss ?? vi.fn<UiApi['reviews']['inboxDismiss']>(async () => inboxWith())
+  const inboxDismissMany =
+    options.inboxDismissMany ??
+    vi.fn<UiApi['reviews']['inboxDismissMany']>(async () => inboxWith())
   const runVolume =
     options.runVolume ??
     vi.fn<UiApi['reviews']['runVolume']>(async ({ volumeId }) =>
@@ -103,7 +107,7 @@ function renderPage(options: RenderOptions = {}) {
 
   const api = mockApi({
     chapters: { list: chapters },
-    reviews: { inbox, inboxDismiss, runVolume, runBook },
+    reviews: { inbox, inboxDismiss, inboxDismissMany, runVolume, runBook },
     jobs: { get: jobsGet }
   })
 
@@ -117,6 +121,7 @@ function renderPage(options: RenderOptions = {}) {
     inbox,
     chapters,
     inboxDismiss,
+    inboxDismissMany,
     runVolume,
     runBook,
     jobsGet,
@@ -956,5 +961,258 @@ describe('ReviewInboxPage', () => {
     expect(await screen.findByText('暂无审阅问题。')).toBeInTheDocument()
     expect(screen.getByText('还没有卷级或全书审阅记录。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '全书审阅' })).toBeEnabled()
+  })
+})
+
+describe('ReviewInboxPage bulk dismissal', () => {
+  function issue(
+    id: string,
+    title: string,
+    overrides: Partial<Parameters<typeof makeProjectReviewIssueView>[0]> = {}
+  ) {
+    return makeProjectReviewIssueView({
+      id,
+      title,
+      layer: 'L2',
+      severity: 'medium',
+      status: 'open',
+      ...overrides
+    })
+  }
+
+  function dismissedCopy(source: ReturnType<typeof issue>, reason = '批量误报') {
+    return { ...source, status: 'dismissed' as const, resolutionReason: reason }
+  }
+
+  function bulkBar(): HTMLElement {
+    return screen.getByRole('group', { name: '批量驳回' })
+  }
+
+  it('renders selection checkboxes only for dismissible open issues', async () => {
+    const initial = inboxWith({
+      issues: [
+        issue('bulk-1', '可批量一'),
+        issue('bulk-2', 'L0 高危可批量', { layer: 'L0', severity: 'high' }),
+        issue('blocker-1', '硬冲突不可选', { layer: 'L0', severity: 'blocker' }),
+        issue('done-1', '已驳回不可选', { status: 'dismissed', resolutionReason: '旧原因' })
+      ]
+    })
+    renderPage({ inbox: vi.fn(async () => initial) })
+
+    await screen.findByText('可批量一')
+    expect(
+      within(issueCard('可批量一')).getByRole('checkbox', { name: '选择问题：可批量一' })
+    ).toBeInTheDocument()
+    expect(
+      within(issueCard('L0 高危可批量')).getByRole('checkbox', {
+        name: '选择问题：L0 高危可批量'
+      })
+    ).toBeInTheDocument()
+    expect(within(issueCard('硬冲突不可选')).queryByRole('checkbox')).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('状态'), { target: { value: 'all' } })
+    expect(within(issueCard('已驳回不可选')).queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+
+  it('dismisses selected issues with a trimmed shared reason and clears the selection', async () => {
+    const first = issue('bulk-1', '批量问题一')
+    const second = issue('bulk-2', '批量问题二')
+    const kept = issue('bulk-3', '保留问题三')
+    const initial = inboxWith({ issues: [first, second, kept] })
+    const updated = inboxWith({ issues: [dismissedCopy(first), dismissedCopy(second), kept] })
+    const inboxDismissMany = vi.fn<UiApi['reviews']['inboxDismissMany']>(async () => updated)
+    renderPage({ inbox: vi.fn(async () => initial), inboxDismissMany })
+
+    await screen.findByText('批量问题一')
+    fireEvent.click(
+      within(issueCard('批量问题一')).getByRole('checkbox', { name: '选择问题：批量问题一' })
+    )
+    fireEvent.click(
+      within(issueCard('批量问题二')).getByRole('checkbox', { name: '选择问题：批量问题二' })
+    )
+    expect(screen.getByText('已选 2 项')).toBeInTheDocument()
+
+    const reasonInput = screen.getByLabelText('批量驳回原因')
+    fireEvent.change(reasonInput, { target: { value: '  统一误报  ' } })
+    fireEvent.click(screen.getByRole('button', { name: '批量驳回' }))
+
+    await waitFor(() =>
+      expect(inboxDismissMany).toHaveBeenCalledWith({
+        issueIds: ['bulk-1', 'bulk-2'],
+        reason: '统一误报'
+      })
+    )
+    expect(await screen.findByText('已批量驳回 2 个问题')).toBeInTheDocument()
+    expect(screen.queryByText('批量问题一')).not.toBeInTheDocument()
+    expect(screen.queryByText('批量问题二')).not.toBeInTheDocument()
+    expect(screen.getByText('保留问题三')).toBeInTheDocument()
+    expect(screen.getByText('已选 0 项')).toBeInTheDocument()
+    expect(screen.getByLabelText('批量驳回原因')).toHaveValue('')
+  })
+
+  it('select-all only toggles selectable issues in the current filter and clears selection on filter change', async () => {
+    const l2 = issue('bulk-l2', 'L2 问题甲')
+    const l1 = issue('bulk-l1', 'L1 问题乙', { layer: 'L1', severity: 'high' })
+    const blocker = issue('bulk-blocker', 'L2 硬冲突', { layer: 'L0', severity: 'blocker' })
+    const initial = inboxWith({ issues: [l2, l1, blocker] })
+    const updated = inboxWith({
+      issues: [dismissedCopy(l2), l1, blocker]
+    })
+    const inboxDismissMany = vi.fn<UiApi['reviews']['inboxDismissMany']>(async () => updated)
+    renderPage({ inbox: vi.fn(async () => initial), inboxDismissMany })
+
+    await screen.findByText('L2 问题甲')
+    const selectAll = within(bulkBar()).getByRole('checkbox', { name: '全选可驳回问题' })
+    fireEvent.click(selectAll)
+    expect(screen.getByText('已选 2 项')).toBeInTheDocument()
+    fireEvent.click(selectAll)
+    expect(screen.getByText('已选 0 项')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('层级'), { target: { value: 'L2' } })
+    await waitFor(() => expect(screen.queryByText('L1 问题乙')).not.toBeInTheDocument())
+    fireEvent.click(
+      within(bulkBar()).getByRole('checkbox', { name: '全选可驳回问题' })
+    )
+    expect(screen.getByText('已选 1 项')).toBeInTheDocument()
+    expect(
+      within(issueCard('L2 问题甲')).getByRole('checkbox', { name: '选择问题：L2 问题甲' })
+    ).toBeChecked()
+
+    fireEvent.change(screen.getByLabelText('严重度'), { target: { value: 'high' } })
+    expect(screen.queryByRole('group', { name: '批量驳回' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('严重度'), { target: { value: 'all' } })
+    expect(screen.getByText('已选 0 项')).toBeInTheDocument()
+    expect(
+      within(issueCard('L2 问题甲')).getByRole('checkbox', { name: '选择问题：L2 问题甲' })
+    ).not.toBeChecked()
+
+    fireEvent.click(
+      within(bulkBar()).getByRole('checkbox', { name: '全选可驳回问题' })
+    )
+    fireEvent.change(screen.getByLabelText('批量驳回原因'), { target: { value: '仅驳回 L2' } })
+    fireEvent.click(screen.getByRole('button', { name: '批量驳回' }))
+    await waitFor(() =>
+      expect(inboxDismissMany).toHaveBeenCalledWith({
+        issueIds: ['bulk-l2'],
+        reason: '仅驳回 L2'
+      })
+    )
+  })
+
+  it('requires a non-blank bulk reason before calling the API', async () => {
+    const first = issue('bulk-1', '待校验问题')
+    const inboxDismissMany = vi.fn<UiApi['reviews']['inboxDismissMany']>(async () => inboxWith())
+    renderPage({ inbox: vi.fn(async () => inboxWith({ issues: [first] })), inboxDismissMany })
+
+    await screen.findByText('待校验问题')
+    fireEvent.click(
+      within(issueCard('待校验问题')).getByRole('checkbox', { name: '选择问题：待校验问题' })
+    )
+    fireEvent.click(screen.getByRole('button', { name: '批量驳回' }))
+    expect(screen.getByText('请填写批量驳回原因。')).toBeInTheDocument()
+    expect(inboxDismissMany).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('批量驳回原因'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: '批量驳回' }))
+    expect(screen.getByText('请填写批量驳回原因。')).toBeInTheDocument()
+    expect(inboxDismissMany).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择问题：待校验问题' }))
+    fireEvent.change(screen.getByLabelText('批量驳回原因'), { target: { value: '有理由' } })
+    expect(screen.getByRole('button', { name: '批量驳回' })).toBeDisabled()
+    expect(inboxDismissMany).not.toHaveBeenCalled()
+  })
+
+  it('shows the bulk error alert and keeps the selection and reason', async () => {
+    const first = issue('bulk-1', '失败保留问题')
+    const inboxDismissMany = vi
+      .fn<UiApi['reviews']['inboxDismissMany']>()
+      .mockRejectedValueOnce(new UiError('IPC_ERROR', '批量驳回失败原因'))
+    renderPage({ inbox: vi.fn(async () => inboxWith({ issues: [first] })), inboxDismissMany })
+
+    await screen.findByText('失败保留问题')
+    fireEvent.click(
+      within(issueCard('失败保留问题')).getByRole('checkbox', { name: '选择问题：失败保留问题' })
+    )
+    fireEvent.change(screen.getByLabelText('批量驳回原因'), { target: { value: '保留的理由' } })
+    fireEvent.click(screen.getByRole('button', { name: '批量驳回' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('批量驳回失败')
+    expect(alert).toHaveTextContent('批量驳回失败原因')
+    expect(screen.getByText('失败保留问题')).toBeInTheDocument()
+    expect(screen.getByText('已选 1 项')).toBeInTheDocument()
+    expect(screen.getByLabelText('批量驳回原因')).toHaveValue('保留的理由')
+    expect(
+      within(issueCard('失败保留问题')).getByRole('checkbox', { name: '选择问题：失败保留问题' })
+    ).toBeChecked()
+  })
+
+  it('disables bulk and single dismissal controls while a bulk request is running', async () => {
+    let resolveBulk!: (value: ReviewInboxView) => void
+    const pending = new Promise<ReviewInboxView>((resolve) => {
+      resolveBulk = resolve
+    })
+    const first = issue('bulk-1', '进行中问题一')
+    const second = issue('bulk-2', '进行中问题二')
+    const inboxDismissMany = vi.fn<UiApi['reviews']['inboxDismissMany']>(async () => pending)
+    renderPage({
+      inbox: vi.fn(async () => inboxWith({ issues: [first, second] })),
+      inboxDismissMany
+    })
+
+    await screen.findByText('进行中问题一')
+    fireEvent.click(
+      within(issueCard('进行中问题一')).getByRole('checkbox', { name: '选择问题：进行中问题一' })
+    )
+    fireEvent.change(screen.getByLabelText('批量驳回原因'), { target: { value: '批量原因' } })
+    fireEvent.click(screen.getByRole('button', { name: '批量驳回' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '批量驳回中…' })).toBeDisabled()
+    )
+    expect(screen.getByLabelText('批量驳回原因')).toBeDisabled()
+    expect(within(bulkBar()).getByRole('checkbox', { name: '全选可驳回问题' })).toBeDisabled()
+    expect(
+      within(issueCard('进行中问题二')).getByRole('checkbox', { name: '选择问题：进行中问题二' })
+    ).toBeDisabled()
+    expect(
+      within(issueCard('进行中问题二')).getByRole('button', { name: '驳回' })
+    ).toBeDisabled()
+
+    resolveBulk(
+      inboxWith({ issues: [dismissedCopy(first), dismissedCopy(second, '批量原因') ] })
+    )
+  })
+
+  it('prunes the selection after a single dismissal succeeds', async () => {
+    const first = issue('bulk-1', '单条先驳回')
+    const second = issue('bulk-2', '仍选中问题')
+    const initial = inboxWith({ issues: [first, second] })
+    const updated = inboxWith({ issues: [dismissedCopy(first, '单条原因'), second] })
+    const inboxDismiss = vi.fn<UiApi['reviews']['inboxDismiss']>(async () => updated)
+    renderPage({ inbox: vi.fn(async () => initial), inboxDismiss })
+
+    await screen.findByText('单条先驳回')
+    fireEvent.click(
+      within(issueCard('单条先驳回')).getByRole('checkbox', { name: '选择问题：单条先驳回' })
+    )
+    fireEvent.click(
+      within(issueCard('仍选中问题')).getByRole('checkbox', { name: '选择问题：仍选中问题' })
+    )
+    expect(screen.getByText('已选 2 项')).toBeInTheDocument()
+
+    const card = issueCard('单条先驳回')
+    fireEvent.click(within(card).getByRole('button', { name: '驳回' }))
+    fireEvent.change(within(card).getByLabelText('驳回原因'), { target: { value: '单条原因' } })
+    fireEvent.click(within(card).getByRole('button', { name: '确认驳回' }))
+
+    await waitFor(() =>
+      expect(inboxDismiss).toHaveBeenCalledWith({ issueId: 'bulk-1', reason: '单条原因' })
+    )
+    expect(await screen.findByText('已选 1 项')).toBeInTheDocument()
+    expect(
+      within(issueCard('仍选中问题')).getByRole('checkbox', { name: '选择问题：仍选中问题' })
+    ).toBeChecked()
   })
 })
