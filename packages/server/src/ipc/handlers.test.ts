@@ -17,6 +17,8 @@ import {
   nowIso,
   type AiConnectionTestResult,
   type AiFeatureModelView,
+  type AiRetryPolicyView,
+  type SetAiRetryPolicyInput,
   type AiRoutingFeature,
   type AiSettingsInput,
   type AiSettingsView,
@@ -432,6 +434,21 @@ class StubAiSettings implements AiSettingsLike {
 
   async resolve(): Promise<AiResolvedProvider> {
     return { provider: this.provider, model: 'stub-model', providerId: 'stub-provider' }
+  }
+
+  retryPolicy: AiRetryPolicyView = { maxRetries: 0 }
+
+  getRetryPolicy(): AiRetryPolicyView {
+    return this.retryPolicy
+  }
+
+  setRetryPolicy(input: SetAiRetryPolicyInput): AiRetryPolicyView {
+    this.retryPolicy = { maxRetries: input.maxRetries }
+    return this.retryPolicy
+  }
+
+  getMaxRetries(): number {
+    return this.retryPolicy.maxRetries
   }
 
   async getFeatureModels(): Promise<AiFeatureModelView[]> {
@@ -1277,7 +1294,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(86)
+    expect(channels).toHaveLength(88)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -5518,6 +5535,40 @@ describe('createIpcHandlers', () => {
           model: 'm'
         })
       ).toEqual(NO_ACTIVE_PROJECT)
+    })
+
+    it('exposes and updates the AI retry policy through the IPC envelope', async () => {
+      expect(await fixture.handlers[IpcChannels.aiGetRetryPolicy](undefined)).toEqual({
+        ok: true,
+        data: { maxRetries: 0 }
+      })
+      expect(await fixture.handlers[IpcChannels.aiSetRetryPolicy]({ maxRetries: 3 })).toEqual({
+        ok: true,
+        data: { maxRetries: 3 }
+      })
+      expect(await fixture.handlers[IpcChannels.aiGetRetryPolicy](undefined)).toEqual({
+        ok: true,
+        data: { maxRetries: 3 }
+      })
+      for (const payload of [
+        undefined,
+        {},
+        { maxRetries: -1 },
+        { maxRetries: 6 },
+        { maxRetries: 1.5 },
+        { maxRetries: '2' },
+        { maxRetries: 2, extra: true },
+        null
+      ]) {
+        expect(await fixture.handlers[IpcChannels.aiSetRetryPolicy](payload)).toEqual(INVALID_INPUT)
+      }
+      expect(await fixture.handlers[IpcChannels.aiGetRetryPolicy]({ extra: true })).toEqual(
+        INVALID_INPUT
+      )
+      expect(await fixture.handlers[IpcChannels.aiGetRetryPolicy](undefined)).toEqual({
+        ok: true,
+        data: { maxRetries: 3 }
+      })
     })
 
     it('routes AI jobs by project override first, then global override, then provider default while keeping budget blocking', async () => {

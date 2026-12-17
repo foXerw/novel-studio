@@ -1089,7 +1089,7 @@ describe('AiSettingsService retry policy', () => {
   it('falls back to the default when the stored value is malformed', () => {
     for (const raw of ['"oops"', '{"maxRetries":-1}', '{"maxRetries":6}', '{"maxRetries":2.5}', 'null', '{}']) {
       fixture.library
-        .prepare<[string, string]>(
+        .prepare<[string]>(
           `INSERT INTO app_settings (key, value_json, updated_at) VALUES ('ai.retryPolicy', ?, '2026-12-18T00:00:00.000Z')
            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
         )

@@ -45,6 +45,8 @@ import {
   ReviewInboxViewSchema,
   SaveModelPriceInputSchema,
   SaveProjectBudgetInputSchema,
+  AiRetryPolicyViewSchema,
+  SetAiRetryPolicyInputSchema,
   SetBackupPinnedInputSchema,
   SetBackupRetentionInputSchema,
   StoryDoctorRunDetailViewSchema,
@@ -53,6 +55,7 @@ import {
   StyleProfileViewSchema,
   type AiConnectionTestResult,
   type AiFeatureModelView,
+  type AiRetryPolicyView,
   type AiRoutingFeature,
   type AiSettingsInput,
   type AiSettingsView,
@@ -85,11 +88,13 @@ import {
   type StoryDoctorRunDetailView,
   type StoryDoctorRunSummaryView,
   type SetAiFeatureModelInput,
+  type SetAiRetryPolicyInput,
   type StyleProfileView
 } from '@novel-studio/core'
 import { z, ZodError } from 'zod'
 import type { BudgetService } from '../ai/budget'
 import { guardAiProvider } from '../ai/budgetGuard'
+import { retryAiProvider } from '../ai/retry'
 import type { PricingService } from '../ai/pricing'
 import type { AiResolvedProvider } from '../ai/types'
 import type { UsageRepository } from '../ai/usage'
@@ -162,6 +167,9 @@ export interface AiSettingsLike {
     projectDb: SqliteDatabase,
     input: SetAiFeatureModelInput
   ): Promise<ProjectFeatureModelView[]>
+  getRetryPolicy(): AiRetryPolicyView
+  setRetryPolicy(input: SetAiRetryPolicyInput): AiRetryPolicyView
+  getMaxRetries(): number
   resolve(providerId?: string, modelOverride?: string): Promise<AiResolvedProvider>
   resolveForFeature(
     feature: AiRoutingFeature,
@@ -506,13 +514,15 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     jobs.failOrphaned()
     const activeDb = active.db
     const activeProjectId = active.summary.id
-    // Every AI job call resolves its feature-specific model and then passes
-    // through the budget guard, so routing composes with the monthly limit.
+    // Every AI job call resolves its feature-specific model, passes through the
+    // budget guard on each attempt, and retries transient failures according to
+    // the stored retry policy, so routing, budgets, and retries compose.
     const resolveAi = async (feature: AiRoutingFeature): Promise<AiResolvedProvider> => {
       const resolved = await deps.aiSettings.resolveForFeature(feature, activeDb)
+      const guarded = guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId)
       return {
         ...resolved,
-        provider: guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId)
+        provider: retryAiProvider(guarded, () => deps.aiSettings.getMaxRetries())
       }
     }
     const blueprintJobs = new BlueprintJobService({
@@ -886,6 +896,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
         const active = requireActiveProject()
         return deps.aiSettings.setProjectFeatureModel(active.db, input)
       }
+    ),
+
+    [IpcChannels.aiGetRetryPolicy]: handle(VoidInput, AiRetryPolicyViewSchema, () =>
+      deps.aiSettings.getRetryPolicy()
+    ),
+
+    [IpcChannels.aiSetRetryPolicy]: handle(
+      SetAiRetryPolicyInputSchema,
+      AiRetryPolicyViewSchema,
+      (input) => deps.aiSettings.setRetryPolicy(input)
     ),
 
     [IpcChannels.costGetPricing]: handle(VoidInput, ModelPriceListOutput, () =>
