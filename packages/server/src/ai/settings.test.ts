@@ -548,3 +548,227 @@ describe('AiSettingsService provider lifecycle', () => {
     await expect(fixture.service.resolve('p2')).resolves.toMatchObject({ providerId: 'p2' })
   })
 })
+
+describe('AiSettingsService feature model overrides', () => {
+  let fixture: SettingsFixture
+
+  beforeEach(() => {
+    fixture = createFixture()
+  })
+
+  afterEach(() => {
+    dispose(fixture)
+  })
+
+  const ROUTING_ORDER = [
+    'blueprint',
+    'generation',
+    'extraction',
+    'review_l1',
+    'review_l2',
+    'review_l3',
+    'impact',
+    'story_doctor'
+  ] as const
+
+  function allNull(): Array<{ feature: string; model: null }> {
+    return ROUTING_ORDER.map((feature) => ({ feature, model: null }))
+  }
+
+  it('returns every routing feature in canonical order with null models by default', async () => {
+    expect(await fixture.service.getFeatureModels()).toEqual(allNull())
+  })
+
+  it('stores trimmed overrides sparsely and persists them across instances', async () => {
+    const updated = await fixture.service.setFeatureModel({
+      feature: 'generation',
+      model: '  gen-model  '
+    })
+    expect(updated).toEqual(
+      allNull().map((row) => (row.feature === 'generation' ? { feature: 'generation', model: 'gen-model' } : row))
+    )
+
+    await fixture.service.setFeatureModel({ feature: 'extraction', model: 'cheap-model' })
+    const all = await fixture.service.getFeatureModels()
+    expect(all.find((row) => row.feature === 'generation')).toEqual({
+      feature: 'generation',
+      model: 'gen-model'
+    })
+    expect(all.find((row) => row.feature === 'extraction')).toEqual({
+      feature: 'extraction',
+      model: 'cheap-model'
+    })
+    expect(all).toHaveLength(8)
+
+    const raw = fixture.library
+      .prepare<[string], { value_json: string; updated_at: string }>(
+        'SELECT value_json, updated_at FROM app_settings WHERE key = ?'
+      )
+      .get('ai.featureModels')
+    expect(JSON.parse(raw?.value_json ?? 'null')).toEqual({
+      generation: 'gen-model',
+      extraction: 'cheap-model'
+    })
+    expect(Number.isFinite(Date.parse(raw?.updated_at ?? ''))).toBe(true)
+
+    const fresh = new AiSettingsService({
+      library: fixture.library,
+      secretStore: fixture.secrets
+    })
+    expect((await fresh.getFeatureModels()).filter((row) => row.model !== null)).toEqual([
+      { feature: 'generation', model: 'gen-model' },
+      { feature: 'extraction', model: 'cheap-model' }
+    ])
+  })
+
+  it('updates an existing override and clears it with null', async () => {
+    await fixture.service.setFeatureModel({ feature: 'review_l1', model: 'fast-model' })
+    await fixture.service.setFeatureModel({ feature: 'review_l1', model: 'better-model' })
+    expect(
+      (await fixture.service.getFeatureModels()).find((row) => row.feature === 'review_l1')
+    ).toEqual({ feature: 'review_l1', model: 'better-model' })
+
+    const cleared = await fixture.service.setFeatureModel({ feature: 'review_l1', model: null })
+    expect(cleared).toEqual(allNull())
+    const raw = fixture.library
+      .prepare<[string], { value_json: string }>(
+        'SELECT value_json FROM app_settings WHERE key = ?'
+      )
+      .get('ai.featureModels')
+    expect(raw).toBeDefined()
+    expect(JSON.parse(raw?.value_json ?? 'null')).toEqual({})
+  })
+
+  it('reads corrupt or partially invalid stored overrides as absent', async () => {
+    const setRaw = (valueJson: string): void => {
+      fixture.library
+        .prepare<[string, string, string]>(
+          `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             value_json = excluded.value_json,
+             updated_at = excluded.updated_at`
+        )
+        .run('ai.featureModels', valueJson, '2026-01-01T00:00:00.000Z')
+    }
+
+    setRaw('{not json')
+    expect(await fixture.service.getFeatureModels()).toEqual(allNull())
+
+    setRaw(JSON.stringify(['generation', 'gen-model']))
+    expect(await fixture.service.getFeatureModels()).toEqual(allNull())
+
+    setRaw(
+      JSON.stringify({
+        generation: '  gen-model  ',
+        blueprint: '   ',
+        extraction: 5,
+        review_l1: 'x'.repeat(101),
+        unknown_feature: 'm',
+        impact: 'impact-model'
+      })
+    )
+    expect(await fixture.service.getFeatureModels()).toEqual(
+      allNull().map((row) => {
+        if (row.feature === 'generation') return { feature: 'generation', model: 'gen-model' }
+        if (row.feature === 'impact') return { feature: 'impact', model: 'impact-model' }
+        return row
+      })
+    )
+  })
+
+  it('rejects invalid features and model names without writing', async () => {
+    const invalidFeatures = ['plan', 'other', 'unknown', '', 1]
+    for (const feature of invalidFeatures) {
+      try {
+        await fixture.service.setFeatureModel({
+          feature,
+          model: 'm'
+        } as unknown as { feature: 'blueprint'; model: string | null })
+        expect.unreachable('setFeatureModel should have thrown')
+      } catch (error) {
+        expect(error).toBeInstanceOf(AppError)
+        expect((error as AppError).code).toBe('INVALID_INPUT')
+        expect((error as AppError).message).toBe('AI 功能无效')
+      }
+    }
+    const invalidModels: unknown[] = ['', '   ', 'x'.repeat(101), 5]
+    for (const model of invalidModels) {
+      try {
+        await fixture.service.setFeatureModel({
+          feature: 'blueprint',
+          model
+        } as unknown as { feature: 'blueprint'; model: string | null })
+        expect.unreachable('setFeatureModel should have thrown')
+      } catch (error) {
+        expect(error).toBeInstanceOf(AppError)
+        expect((error as AppError).code).toBe('INVALID_INPUT')
+        expect((error as AppError).message).toBe('模型名称不能为空且不超过 100 字')
+      }
+    }
+    expect(await fixture.service.getFeatureModels()).toEqual(allNull())
+    expect(
+      fixture.library
+        .prepare<[string], { value_json: string }>(
+          'SELECT value_json FROM app_settings WHERE key = ?'
+        )
+        .get('ai.featureModels')
+    ).toBeUndefined()
+  })
+
+  it('resolves overrides per feature and falls back to the provider default model', async () => {
+    await fixture.service.save(settingsInput())
+    await fixture.service.setFeatureModel({ feature: 'generation', model: 'gen-model' })
+
+    await expect(fixture.service.resolveForFeature('generation')).resolves.toMatchObject({
+      providerId: 'p1',
+      model: 'gen-model'
+    })
+    await expect(fixture.service.resolveForFeature('blueprint')).resolves.toMatchObject({
+      providerId: 'p1',
+      model: 'deepseek-chat'
+    })
+
+    // Explicit resolve calls are not affected by stored overrides.
+    await expect(fixture.service.resolve()).resolves.toMatchObject({ model: 'deepseek-chat' })
+    await expect(fixture.service.resolve(undefined, 'explicit-model')).resolves.toMatchObject({
+      model: 'explicit-model'
+    })
+
+    await fixture.service.setFeatureModel({ feature: 'generation', model: null })
+    await expect(fixture.service.resolveForFeature('generation')).resolves.toMatchObject({
+      model: 'deepseek-chat'
+    })
+  })
+
+  it('keeps missing, keyless, and disabled provider errors for feature resolution', async () => {
+    await expect(fixture.service.resolveForFeature('generation')).rejects.toMatchObject({
+      code: 'AI_NOT_CONFIGURED'
+    })
+
+    await fixture.service.save(settingsInput())
+    await fixture.service.save({
+      provider: providerInput({ id: 'p2', name: 'Second', protocol: 'anthropic' }),
+      defaultProviderId: 'p1'
+    })
+    await fixture.service.setFeatureModel({ feature: 'generation', model: 'gen-model' })
+    await fixture.service.clearKey('p1')
+    await expect(fixture.service.resolveForFeature('generation')).rejects.toMatchObject({
+      code: 'AI_NOT_CONFIGURED',
+      message: 'AI 服务商未配置 API Key'
+    })
+
+    await fixture.service.save(settingsInput())
+    await fixture.service.save({
+      provider: providerInput({ id: 'p2', name: 'Second', protocol: 'anthropic' }),
+      defaultProviderId: 'p1'
+    })
+    await fixture.service.setProviderEnabled('p2', false)
+    await fixture.service.setDefaultProvider('p2').catch(() => undefined)
+    // Directly disable the default to prove resolveForFeature reuses the disabled check.
+    fixture.library.prepare('UPDATE ai_providers SET enabled = 0 WHERE id = ?').run('p1')
+    await expect(fixture.service.resolveForFeature('generation')).rejects.toMatchObject({
+      code: 'AI_NOT_CONFIGURED',
+      message: 'AI 服务商已停用，请启用或选择其它默认服务商'
+    })
+  })
+})

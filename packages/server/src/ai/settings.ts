@@ -1,11 +1,15 @@
 import {
+  AI_ROUTING_FEATURES,
   AiSettingsInputSchema,
   AppError,
   nowIso,
+  type AiFeatureModelView,
   type AiProtocol,
   type AiProviderView,
+  type AiRoutingFeature,
   type AiSettingsInput,
-  type AiSettingsView
+  type AiSettingsView,
+  type SetAiFeatureModelInput
 } from '@novel-studio/core'
 import type { SqliteDatabase } from '../db/sqlite'
 import type { SecretStore } from '../secrets/secretStore'
@@ -14,6 +18,9 @@ import { errorMessage } from './providers/http'
 import type { AiProviderConfig, AiResolvedProvider } from './types'
 
 const DEFAULT_PROVIDER_SETTING_KEY = 'ai.defaultProviderId'
+export const FEATURE_MODELS_SETTING_KEY = 'ai.featureModels'
+export const FEATURE_MODEL_INVALID_MESSAGE = '模型名称不能为空且不超过 100 字'
+export const FEATURE_INVALID_MESSAGE = 'AI 功能无效'
 
 interface ProviderRow {
   id: string
@@ -245,6 +252,63 @@ export class AiSettingsService {
     return this.getView()
   }
 
+  /** One row per routing feature in canonical order; null uses the provider default model. */
+  async getFeatureModels(): Promise<AiFeatureModelView[]> {
+    const overrides = this.readFeatureModels()
+    return AI_ROUTING_FEATURES.map((feature) => ({
+      feature,
+      model: overrides[feature] ?? null
+    }))
+  }
+
+  /**
+   * Sets (trimmed non-empty model) or clears (`null`) one feature's model
+   * override, then returns the refreshed canonical list.
+   */
+  async setFeatureModel(input: SetAiFeatureModelInput): Promise<AiFeatureModelView[]> {
+    const feature = input.feature
+    if (!isRoutingFeature(feature)) {
+      throw new AppError('INVALID_INPUT', FEATURE_INVALID_MESSAGE)
+    }
+    let model: string | null
+    if (input.model === null) {
+      model = null
+    } else if (typeof input.model === 'string') {
+      const trimmed = input.model.trim()
+      if (trimmed.length === 0 || trimmed.length > 100) {
+        throw new AppError('INVALID_INPUT', FEATURE_MODEL_INVALID_MESSAGE)
+      }
+      model = trimmed
+    } else {
+      throw new AppError('INVALID_INPUT', FEATURE_MODEL_INVALID_MESSAGE)
+    }
+
+    const next = { ...this.readFeatureModels() }
+    if (model === null) {
+      delete next[feature]
+    } else {
+      next[feature] = model
+    }
+    this.library
+      .prepare<[string, string, string]>(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(FEATURE_MODELS_SETTING_KEY, JSON.stringify(next), nowIso())
+    return this.getFeatureModels()
+  }
+
+  /** Resolves the default provider using the feature's override model when set. */
+  async resolveForFeature(feature: AiRoutingFeature): Promise<AiResolvedProvider> {
+    if (!isRoutingFeature(feature)) {
+      throw new AppError('INVALID_INPUT', FEATURE_INVALID_MESSAGE)
+    }
+    const override = this.readFeatureModels()[feature]
+    return this.resolve(undefined, override ?? undefined)
+  }
+
   /**
    * Probes the provider's models endpoint. Never throws: the caller receives a
    * Chinese `{ ok, message }` result for display.
@@ -364,6 +428,36 @@ export class AiSettingsService {
     }
   }
 
+  private readFeatureModels(): Partial<Record<AiRoutingFeature, string>> {
+    const row = this.library
+      .prepare<[string], SettingRow>('SELECT value_json FROM app_settings WHERE key = ?')
+      .get(FEATURE_MODELS_SETTING_KEY)
+    if (row === undefined) {
+      return {}
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(row.value_json)
+    } catch {
+      return {}
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return {}
+    }
+    const record = parsed as Record<string, unknown>
+    const overrides: Partial<Record<AiRoutingFeature, string>> = {}
+    for (const feature of AI_ROUTING_FEATURES) {
+      const value = record[feature]
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (trimmed.length > 0 && trimmed.length <= 100) {
+          overrides[feature] = trimmed
+        }
+      }
+    }
+    return overrides
+  }
+
   private writeDefaultProviderId(providerId: string, updatedAt: string): void {
     this.library
       .prepare<[string, string, string]>(
@@ -374,4 +468,10 @@ export class AiSettingsService {
       )
       .run(DEFAULT_PROVIDER_SETTING_KEY, JSON.stringify(providerId), updatedAt)
   }
+}
+
+function isRoutingFeature(value: unknown): value is AiRoutingFeature {
+  return (
+    typeof value === 'string' && (AI_ROUTING_FEATURES as readonly string[]).includes(value)
+  )
 }
