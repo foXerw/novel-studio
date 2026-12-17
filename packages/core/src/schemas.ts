@@ -79,6 +79,7 @@ import type {
   GlobalBudgetInput,
   GlobalBudgetView,
   ModelPriceView,
+  ProjectFeatureModelView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
   SetAiFeatureModelInput,
@@ -1586,6 +1587,14 @@ export const SetAiFeatureModelInputSchema: z.ZodType<SetAiFeatureModelInput> = z
   .object({
     feature: AiRoutingFeatureSchema,
     model: z.string().trim().min(1).max(100).nullable()
+  })
+  .strict()
+
+export const ProjectFeatureModelViewSchema: z.ZodType<ProjectFeatureModelView> = z
+  .object({
+    feature: AiRoutingFeatureSchema,
+    globalModel: z.string().trim().min(1).max(100).nullable(),
+    projectModel: z.string().trim().min(1).max(100).nullable()
   })
   .strict()
 

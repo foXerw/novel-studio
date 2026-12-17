@@ -1120,6 +1120,13 @@ export interface SetAiFeatureModelInput {
   model: string | null
 }
 
+/** Project-level routing row: global override plus the project's own override. */
+export interface ProjectFeatureModelView {
+  feature: AiRoutingFeature
+  globalModel: string | null
+  projectModel: string | null
+}
+
 /** Input for bulk-dismissing open inbox issues with one shared reason. */
 export interface DismissInboxManyInput {
   issueIds: string[]

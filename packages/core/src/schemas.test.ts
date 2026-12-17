@@ -127,6 +127,7 @@ import {
   ManuscriptPreviewViewSchema,
   ModelPriceViewSchema,
   PickPathInputSchema,
+  ProjectFeatureModelViewSchema,
   ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
   ProjectReviewIssueViewSchema,
@@ -3224,6 +3225,53 @@ describe('DismissInboxManyInputSchema', () => {
     ]
     for (const shape of invalidShapes) {
       expect(DismissInboxManyInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// M15 project-level feature model overrides
+// ---------------------------------------------------------------------------
+
+describe('ProjectFeatureModelViewSchema', () => {
+  const validRow: ProjectFeatureModelView = {
+    feature: 'blueprint',
+    globalModel: 'global-model',
+    projectModel: 'project-model'
+  }
+
+  it('accepts rows with global and project models or nulls', () => {
+    expect(ProjectFeatureModelViewSchema.parse(validRow)).toEqual(validRow)
+    expect(
+      ProjectFeatureModelViewSchema.parse({
+        feature: 'review_l1',
+        globalModel: null,
+        projectModel: null
+      })
+    ).toEqual({ feature: 'review_l1', globalModel: null, projectModel: null })
+    expect(
+      ProjectFeatureModelViewSchema.parse({
+        feature: 'generation',
+        globalModel: '  g  ',
+        projectModel: '  p  '
+      })
+    ).toEqual({ feature: 'generation', globalModel: 'g', projectModel: 'p' })
+  })
+
+  it('rejects unknown features, blank or oversized models, and unknown fields', () => {
+    const invalidShapes: unknown[] = [
+      { ...validRow, feature: 'plan' },
+      { ...validRow, globalModel: '' },
+      { ...validRow, projectModel: '   ' },
+      { ...validRow, globalModel: 'x'.repeat(101) },
+      { ...validRow, projectModel: 1 },
+      { feature: 'blueprint', globalModel: null },
+      { ...validRow, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(ProjectFeatureModelViewSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

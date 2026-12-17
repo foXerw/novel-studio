@@ -43,6 +43,7 @@ import type {
   ManuscriptPreviewView,
   ModelPriceView,
   PickPathInput,
+  ProjectFeatureModelView,
   ProjectArchiveView,
   ProjectCreateInput,
   ProjectSummary,
@@ -94,6 +95,8 @@ export const IpcChannels = {
   aiSetProviderEnabled: 'ai:setProviderEnabled',
   aiGetFeatureModels: 'ai:getFeatureModels',
   aiSetFeatureModel: 'ai:setFeatureModel',
+  aiGetProjectFeatureModels: 'ai:getProjectFeatureModels',
+  aiSetProjectFeatureModel: 'ai:setProjectFeatureModel',
   costGetPricing: 'cost:getPricing',
   costSavePrice: 'cost:savePrice',
   costDeletePrice: 'cost:deletePrice',
@@ -180,6 +183,11 @@ export type IpcContract = {
   [IpcChannels.aiSetProviderEnabled]: IpcMethod<AiSetProviderEnabledInput, AiSettingsView>
   [IpcChannels.aiGetFeatureModels]: IpcMethod<void, AiFeatureModelView[]>
   [IpcChannels.aiSetFeatureModel]: IpcMethod<SetAiFeatureModelInput, AiFeatureModelView[]>
+  [IpcChannels.aiGetProjectFeatureModels]: IpcMethod<void, ProjectFeatureModelView[]>
+  [IpcChannels.aiSetProjectFeatureModel]: IpcMethod<
+    SetAiFeatureModelInput,
+    ProjectFeatureModelView[]
+  >
   [IpcChannels.costGetPricing]: IpcMethod<void, ModelPriceView[]>
   [IpcChannels.costSavePrice]: IpcMethod<SaveModelPriceInput, ModelPriceView[]>
   [IpcChannels.costDeletePrice]: IpcMethod<DeleteModelPriceInput, ModelPriceView[]>
