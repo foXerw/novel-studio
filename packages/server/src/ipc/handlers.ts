@@ -99,6 +99,7 @@ import { LongReviewService } from '../services/longReviewService'
 import { ManuscriptImportService } from '../services/manuscriptImportService'
 import { StoryDoctorJobService } from '../services/storyDoctorJobService'
 import { StoryDoctorService } from '../services/storyDoctorService'
+import type { TrueTypeFont } from '../services/truetypeFont'
 
 /** Structural faces of the services so tests can supply fakes. */
 export interface ProjectRegistryLike {
@@ -139,6 +140,8 @@ export interface IpcHandlerDeps {
   exportRecords: ExportRecordRepository
   /** Native folder/file picker injected by the main process. */
   pickPath: (input: PickPathInput) => Promise<string | null>
+  /** Optional PDF font loader (tests inject a synthetic font; production discovers system fonts). */
+  loadPdfFont?: () => TrueTypeFont
 }
 
 export type IpcHandler = (input: unknown) => Promise<IpcResult<unknown>>
@@ -538,7 +541,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       projectFolder: active.summary.folderPath,
       exports: deps.exportRecords,
       repository: new ExportRepository(active.db),
-      impact
+      impact,
+      ...(deps.loadPdfFont === undefined ? {} : { loadPdfFont: deps.loadPdfFont })
     })
     const doctorRepo = new StoryDoctorRepository(active.db)
     const doctorService = new StoryDoctorService({

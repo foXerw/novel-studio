@@ -125,7 +125,7 @@ const EXPORT_FORMAT_LABELS: Record<ExportFormat, string> = {
   pdf: 'PDF'
 }
 
-type ExportableFormat = 'markdown' | 'json' | 'docx' | 'epub'
+type ExportableFormat = 'markdown' | 'json' | 'docx' | 'epub' | 'pdf'
 
 const EXPORT_STATUS_LABELS: Record<ExportResultView['status'], string> = {
   done: '已完成'
@@ -881,6 +881,14 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                   }}
                 >
                   导出 ePub
+                </Button>
+                <Button
+                  disabled={hasPendingBlocker || exporting !== null}
+                  onClick={() => {
+                    void handleExport('pdf')
+                  }}
+                >
+                  导出 PDF
                 </Button>
               </div>
 

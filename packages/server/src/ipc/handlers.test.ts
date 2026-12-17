@@ -70,6 +70,8 @@ import { ImpactRepository } from '../repositories/impactRepository'
 import { StoryDoctorRepository } from '../repositories/storyDoctorRepository'
 import { MemorySecretStore } from '../secrets/memorySecretStore'
 import { ManuscriptImportService } from '../services/manuscriptImportService'
+import { buildTestTrueTypeFont, decodePdfTextForTest } from '../services/pdfTestUtils'
+import { parseTrueTypeFont, type TrueTypeFont } from '../services/truetypeFont'
 import {
   createIpcHandlers,
   type AiSettingsLike,
@@ -470,7 +472,10 @@ interface HandlerFixture {
 interface FixtureOptions {
   aiSettings?: AiSettingsLike
   pickPath?: (input: PickPathInput) => Promise<string | null>
+  loadPdfFont?: () => TrueTypeFont
 }
+
+const TEST_PDF_FONT: TrueTypeFont = parseTrueTypeFont(buildTestTrueTypeFont())
 
 function createFixture(options: FixtureOptions = {}): HandlerFixture {
   const dir = mkdtempSync(join(tmpdir(), 'novel-studio-ipc-'))
@@ -553,7 +558,8 @@ function createFixture(options: FixtureOptions = {}): HandlerFixture {
     aiSettings,
     usage,
     exportRecords,
-    pickPath
+    pickPath,
+    loadPdfFont: options.loadPdfFont ?? (() => TEST_PDF_FONT)
   })
 
   return {
@@ -3528,16 +3534,37 @@ describe('createIpcHandlers', () => {
     }
   })
 
-  it('enforces export format and consistency gates through IPC', async () => {
+  it('exports pdf canon snapshots and enforces the consistency gate through IPC', async () => {
     fixture.seedChapter('c1')
     commitChapterWithFacts(fixture, 'c1', [], '雨夜定稿正文。')
 
-    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'pdf' })).toEqual({
-      ok: false,
-      error: {
-        code: 'INVALID_INPUT',
-        message: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
-      }
+    const pdfResult = await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'pdf' })
+    if (!pdfResult.ok) {
+      throw new Error(`expected pdf export to succeed: ${JSON.stringify(pdfResult.error)}`)
+    }
+    const pdfView = pdfResult.data as ExportResultView
+    expect(pdfView).toMatchObject({ format: 'pdf', status: 'done' })
+    expect(dirname(pdfView.path)).toBe(join(fixture.project.folderPath, 'exports'))
+    expect(existsSync(join(pdfView.path, 'manifest.json'))).toBe(true)
+    expect(existsSync(join(pdfView.path, '测试项目.pdf'))).toBe(true)
+    const pdfBook = readFileSync(join(pdfView.path, '测试项目.pdf'))
+    expect(pdfBook.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4')
+    expect(decodePdfTextForTest(pdfBook).replace(/\s+/g, '')).toContain('雨夜定稿正文。')
+    const pdfManifest = JSON.parse(
+      readFileSync(join(pdfView.path, 'manifest.json'), 'utf8')
+    ) as {
+      schemaVersion: number
+      projectId: string
+      title: string
+      format: string
+      files: string[]
+    }
+    expect(pdfManifest).toMatchObject({
+      schemaVersion: 1,
+      projectId: fixture.project.id,
+      title: fixture.project.name,
+      format: 'pdf',
+      files: ['manifest.json', '测试项目.pdf']
     })
 
     const now = nowIso()
@@ -3550,29 +3577,39 @@ describe('createIpcHandlers', () => {
       )
       .run(newId(), now, now)
 
-    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'markdown' })).toEqual({
+    const gate = {
       ok: false,
       error: {
         code: 'INVALID_INPUT',
         message: '存在未解决的高严重度一致性影响项，暂不能导出'
       }
-    })
+    }
+    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'markdown' })).toEqual(gate)
+    expect(await fixture.handlers[IpcChannels.exportsSnapshot]({ format: 'pdf' })).toEqual(gate)
     const rows = fixture.exportRecords.list(fixture.project.id)
-    expect(rows).toHaveLength(2)
-    expect(rows.filter((row) => row.format === 'markdown')).toEqual([
+    expect(rows).toHaveLength(3)
+    expect(rows.filter((row) => row.status === 'done')).toEqual([
       expect.objectContaining({
-        status: 'error',
-        error: '存在未解决的高严重度一致性影响项，暂不能导出'
+        id: pdfView.id,
+        format: 'pdf',
+        path: pdfView.path,
+        status: 'done',
+        error: null
       })
     ])
-    expect(rows.filter((row) => row.format === 'pdf')).toEqual([
-      expect.objectContaining({
-        status: 'error',
-        error: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
-      })
+    const errorRows = rows.filter((row) => row.status === 'error')
+    expect(errorRows.map((row) => row.format).sort()).toEqual(['markdown', 'pdf'])
+    expect(
+      errorRows.every(
+        (row) =>
+          row.error === '存在未解决的高严重度一致性影响项，暂不能导出' &&
+          !existsSync(row.path)
+      )
+    ).toBe(true)
+    expect(existsSync(pdfView.path)).toBe(true)
+    expect(readdirSync(join(fixture.project.folderPath, 'exports'))).toEqual([
+      pdfView.path.split(/[\\/]/).at(-1)
     ])
-    expect(rows.every((row) => !existsSync(row.path))).toBe(true)
-    expect(existsSync(join(fixture.project.folderPath, 'exports'))).toBe(false)
   })
 
   it('validates M6 style, review inbox, and export inputs', async () => {
@@ -3647,7 +3684,7 @@ describe('createIpcHandlers', () => {
       ok: false,
       error: {
         code: 'INVALID_INPUT',
-        message: '只支持导出 Markdown、JSON、DOCX 或 ePub 快照'
+        message: '没有可导出的已定稿章节'
       }
     })
   })

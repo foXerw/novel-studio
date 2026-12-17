@@ -684,7 +684,25 @@ describe('ConsistencyPage', () => {
     expect(screen.getByText('已完成')).toBeInTheDocument()
   })
 
-  it('disables all four export buttons and explains why when a pending blocker exists', async () => {
+  it('exports a pdf snapshot with the exact format payload and shows the PDF label', async () => {
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>(async ({ format }) =>
+      makeExportResultView({ format, path: 'C:/novel-studio/p1/exports/pdf-1' })
+    )
+    renderPage({ snapshot })
+
+    const pdfButton = await screen.findByRole('button', { name: '导出 PDF' })
+    expect(pdfButton).toBeEnabled()
+    fireEvent.click(pdfButton)
+
+    await waitFor(() => expect(snapshot).toHaveBeenCalledWith({ format: 'pdf' }))
+    expect(
+      await screen.findByText('已导出：C:/novel-studio/p1/exports/pdf-1')
+    ).toBeInTheDocument()
+    expect(screen.getByText('PDF')).toBeInTheDocument()
+    expect(screen.getByText('已完成')).toBeInTheDocument()
+  })
+
+  it('disables all five export buttons and explains why when a pending blocker exists', async () => {
     const snapshot = vi.fn<UiApi['exports']['snapshot']>()
     renderPage({
       snapshot,
@@ -706,16 +724,19 @@ describe('ConsistencyPage', () => {
     const jsonButton = screen.getByRole('button', { name: '导出 JSON' })
     const docxButton = screen.getByRole('button', { name: '导出 DOCX' })
     const epubButton = screen.getByRole('button', { name: '导出 ePub' })
+    const pdfButton = screen.getByRole('button', { name: '导出 PDF' })
     expect(markdownButton).toBeDisabled()
     expect(jsonButton).toBeDisabled()
     expect(docxButton).toBeDisabled()
     expect(epubButton).toBeDisabled()
+    expect(pdfButton).toBeDisabled()
     expect(screen.getByText('存在未处理的高严重度影响项，暂不能导出。')).toBeInTheDocument()
 
     fireEvent.click(markdownButton)
     fireEvent.click(jsonButton)
     fireEvent.click(docxButton)
     fireEvent.click(epubButton)
+    fireEvent.click(pdfButton)
     expect(snapshot).not.toHaveBeenCalled()
   })
 
@@ -750,10 +771,12 @@ describe('ConsistencyPage', () => {
     const jsonButton = screen.getByRole('button', { name: '导出 JSON' })
     const docxButton = screen.getByRole('button', { name: '导出 DOCX' })
     const epubButton = screen.getByRole('button', { name: '导出 ePub' })
+    const pdfButton = screen.getByRole('button', { name: '导出 PDF' })
     expect(markdownButton).toBeEnabled()
     expect(jsonButton).toBeEnabled()
     expect(docxButton).toBeEnabled()
     expect(epubButton).toBeEnabled()
+    expect(pdfButton).toBeEnabled()
     expect(
       screen.queryByText('存在未处理的高严重度影响项，暂不能导出。')
     ).not.toBeInTheDocument()
@@ -762,7 +785,7 @@ describe('ConsistencyPage', () => {
     await waitFor(() => expect(snapshot).toHaveBeenCalledWith({ format: 'markdown' }))
   })
 
-  it('disables all four export buttons while an export is in flight', async () => {
+  it('disables all five export buttons while an export is in flight', async () => {
     let resolveSnapshot!: (result: ExportResultView) => void
     const snapshot = vi.fn<UiApi['exports']['snapshot']>(
       () =>
@@ -776,15 +799,18 @@ describe('ConsistencyPage', () => {
     const jsonButton = screen.getByRole('button', { name: '导出 JSON' })
     const docxButton = screen.getByRole('button', { name: '导出 DOCX' })
     const epubButton = screen.getByRole('button', { name: '导出 ePub' })
+    const pdfButton = screen.getByRole('button', { name: '导出 PDF' })
     fireEvent.click(markdownButton)
 
     await waitFor(() => expect(markdownButton).toBeDisabled())
     expect(jsonButton).toBeDisabled()
     expect(docxButton).toBeDisabled()
     expect(epubButton).toBeDisabled()
+    expect(pdfButton).toBeDisabled()
     fireEvent.click(jsonButton)
     fireEvent.click(docxButton)
     fireEvent.click(epubButton)
+    fireEvent.click(pdfButton)
     expect(snapshot).toHaveBeenCalledTimes(1)
 
     await act(async () => {
@@ -799,6 +825,7 @@ describe('ConsistencyPage', () => {
     expect(jsonButton).toBeEnabled()
     expect(docxButton).toBeEnabled()
     expect(epubButton).toBeEnabled()
+    expect(pdfButton).toBeEnabled()
   })
 
   it.each([
@@ -813,9 +840,15 @@ describe('ConsistencyPage', () => {
       buttonName: '导出 ePub',
       label: 'ePub',
       path: 'C:/novel-studio/p1/exports/epub-slow'
+    },
+    {
+      format: 'pdf',
+      buttonName: '导出 PDF',
+      label: 'PDF',
+      path: 'C:/novel-studio/p1/exports/pdf-slow'
     }
   ] as const)(
-    'disables all four export buttons while a $format export is in flight and resolves success',
+    'disables all five export buttons while a $format export is in flight and resolves success',
     async ({ format, buttonName, label, path }) => {
       let resolveSnapshot!: (result: ExportResultView) => void
       const snapshot = vi.fn<UiApi['exports']['snapshot']>(
@@ -831,6 +864,7 @@ describe('ConsistencyPage', () => {
       const jsonButton = screen.getByRole('button', { name: '导出 JSON' })
       const docxButton = screen.getByRole('button', { name: '导出 DOCX' })
       const epubButton = screen.getByRole('button', { name: '导出 ePub' })
+      const pdfButton = screen.getByRole('button', { name: '导出 PDF' })
 
       fireEvent.click(targetButton)
       expect(snapshot).toHaveBeenCalledWith({ format })
@@ -840,6 +874,7 @@ describe('ConsistencyPage', () => {
       expect(jsonButton).toBeDisabled()
       expect(docxButton).toBeDisabled()
       expect(epubButton).toBeDisabled()
+      expect(pdfButton).toBeDisabled()
       fireEvent.click(markdownButton)
       expect(snapshot).toHaveBeenCalledTimes(1)
 
@@ -852,12 +887,14 @@ describe('ConsistencyPage', () => {
       expect(jsonButton).toBeEnabled()
       expect(docxButton).toBeEnabled()
       expect(epubButton).toBeEnabled()
+      expect(pdfButton).toBeEnabled()
     }
   )
 
   it.each([
     { format: 'docx', buttonName: '导出 DOCX', message: 'DOCX 导出失败：缺少字体' },
-    { format: 'epub', buttonName: '导出 ePub', message: 'ePub 导出失败：EPUB 打包错误' }
+    { format: 'epub', buttonName: '导出 ePub', message: 'ePub 导出失败：EPUB 打包错误' },
+    { format: 'pdf', buttonName: '导出 PDF', message: 'PDF 导出失败：未找到字体' }
   ] as const)(
     'shows an export error alert for $format and keeps the page usable',
     async ({ format, buttonName, message }) => {
@@ -888,6 +925,7 @@ describe('ConsistencyPage', () => {
       expect(screen.getByRole('button', { name: '导出 JSON' })).toBeEnabled()
       expect(screen.getByRole('button', { name: '导出 DOCX' })).toBeEnabled()
       expect(screen.getByRole('button', { name: '导出 ePub' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: '导出 PDF' })).toBeEnabled()
     }
   )
 
