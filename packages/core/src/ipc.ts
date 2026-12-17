@@ -9,6 +9,7 @@
 import type { AnchorHardness, ConsistencyExceptionScope, ExportFormat } from './enums'
 import type {
   AiConnectionTestResult,
+  AiFeatureModelView,
   AiProviderIdInput,
   AiSetProviderEnabledInput,
   AiSettingsInput,
@@ -47,6 +48,7 @@ import type {
   ReviewInboxView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
+  SetAiFeatureModelInput,
   SetBackupRetentionInput,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView,
@@ -89,6 +91,8 @@ export const IpcChannels = {
   aiDeleteProvider: 'ai:deleteProvider',
   aiSetDefaultProvider: 'ai:setDefaultProvider',
   aiSetProviderEnabled: 'ai:setProviderEnabled',
+  aiGetFeatureModels: 'ai:getFeatureModels',
+  aiSetFeatureModel: 'ai:setFeatureModel',
   costGetPricing: 'cost:getPricing',
   costSavePrice: 'cost:savePrice',
   costDeletePrice: 'cost:deletePrice',
@@ -172,6 +176,8 @@ export type IpcContract = {
   [IpcChannels.aiDeleteProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
   [IpcChannels.aiSetDefaultProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
   [IpcChannels.aiSetProviderEnabled]: IpcMethod<AiSetProviderEnabledInput, AiSettingsView>
+  [IpcChannels.aiGetFeatureModels]: IpcMethod<void, AiFeatureModelView[]>
+  [IpcChannels.aiSetFeatureModel]: IpcMethod<SetAiFeatureModelInput, AiFeatureModelView[]>
   [IpcChannels.costGetPricing]: IpcMethod<void, ModelPriceView[]>
   [IpcChannels.costSavePrice]: IpcMethod<SaveModelPriceInput, ModelPriceView[]>
   [IpcChannels.costDeletePrice]: IpcMethod<DeleteModelPriceInput, ModelPriceView[]>

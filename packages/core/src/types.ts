@@ -1,5 +1,6 @@
 import type {
   AiProtocol,
+  AiRoutingFeature,
   AnalysisStatus,
   AnchorHardness,
   AnchorStatus,
@@ -1105,6 +1106,18 @@ export interface BudgetFeatureCost {
   outputTokens: number
   cachedTokens: number
   costEstimate: number
+}
+
+/** Stored model override for one AI feature; null means the provider default model. */
+export interface AiFeatureModelView {
+  feature: AiRoutingFeature
+  model: string | null
+}
+
+/** Input for setting (`model` string) or clearing (`model: null`) a feature override. */
+export interface SetAiFeatureModelInput {
+  feature: AiRoutingFeature
+  model: string | null
 }
 
 /** Monthly spend and budget status for the active project. */

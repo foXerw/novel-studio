@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type {
+  AiFeatureModelView,
   AiProviderIdInput,
   AiSetProviderEnabledInput,
   AiSettingsInput,
@@ -59,6 +60,7 @@ import type {
   ReviewRunView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
+  SetAiFeatureModelInput,
   SetBackupRetentionInput,
   StaleChapterView,
   StoryDoctorAiCorrection,
@@ -72,8 +74,11 @@ import type {
   UsageSummary
 } from './types'
 import {
+  AiFeatureModelViewSchema,
   AiProviderIdInputSchema,
+  AiRoutingFeatureSchema,
   AiSetProviderEnabledInputSchema,
+  SetAiFeatureModelInputSchema,
   AiSettingsInputSchema,
   BackupListViewSchema,
   BackupViewSchema,
@@ -143,6 +148,7 @@ import {
   UsageSummarySchema
 } from './schemas'
 import {
+  AI_ROUTING_FEATURES,
   BACKUP_REASONS,
   BUDGET_ENFORCEMENTS,
   EXPORT_FORMATS,
@@ -3092,5 +3098,91 @@ describe('UsageSummarySchema cost fields (M11)', () => {
     expect(
       UsageFeatureSummarySchema.safeParse({ ...validUsageFeatureSummary, extra: true }).success
     ).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// M12 per-feature model routing
+// ---------------------------------------------------------------------------
+
+describe('AI_ROUTING_FEATURES', () => {
+  it('lists the eight routable AI features in canonical order', () => {
+    expect(AI_ROUTING_FEATURES).toEqual([
+      'blueprint',
+      'generation',
+      'extraction',
+      'review_l1',
+      'review_l2',
+      'review_l3',
+      'impact',
+      'story_doctor'
+    ])
+  })
+})
+
+describe('AiFeatureModelViewSchema', () => {
+  const validRow: AiFeatureModelView = { feature: 'blueprint', model: 'deepseek-chat' }
+
+  it('accepts a model override and a null default row', () => {
+    expect(AiFeatureModelViewSchema.parse(validRow)).toEqual(validRow)
+    expect(AiFeatureModelViewSchema.parse({ feature: 'review_l1', model: null })).toEqual({
+      feature: 'review_l1',
+      model: null
+    })
+  })
+
+  it('trims model names and rejects unknown features, blank names, and extra keys', () => {
+    expect(AiFeatureModelViewSchema.parse({ feature: 'impact', model: '  m1  ' })).toEqual({
+      feature: 'impact',
+      model: 'm1'
+    })
+    for (const shape of [
+      { feature: 'plan', model: 'm' },
+      { feature: 'other', model: 'm' },
+      { feature: 'blueprint', model: '' },
+      { feature: 'blueprint', model: '   ' },
+      { feature: 'blueprint', model: 'x'.repeat(101) },
+      { feature: 'blueprint', model: 1 },
+      { feature: 'blueprint', model: 'm', extra: true },
+      { model: 'm' },
+      null,
+      []
+    ]) {
+      expect(AiFeatureModelViewSchema.safeParse(shape).success).toBe(false)
+    }
+    expect(AiRoutingFeatureSchema.safeParse('story_doctor').success).toBe(true)
+    expect(AiRoutingFeatureSchema.safeParse('summary').success).toBe(false)
+  })
+})
+
+describe('SetAiFeatureModelInputSchema', () => {
+  const validInput: SetAiFeatureModelInput = { feature: 'generation', model: 'gen-model' }
+
+  it('accepts a model override or null to clear', () => {
+    expect(SetAiFeatureModelInputSchema.parse(validInput)).toEqual(validInput)
+    expect(SetAiFeatureModelInputSchema.parse({ feature: 'generation', model: '  gen-model  ' })).toEqual(
+      validInput
+    )
+    expect(SetAiFeatureModelInputSchema.parse({ feature: 'generation', model: null })).toEqual({
+      feature: 'generation',
+      model: null
+    })
+  })
+
+  it('rejects unknown features, blank or oversized models, missing fields, and extra keys', () => {
+    for (const shape of [
+      { feature: 'plan', model: 'm' },
+      { feature: 'other', model: null },
+      { ...validInput, model: '' },
+      { ...validInput, model: '   ' },
+      { ...validInput, model: 'x'.repeat(101) },
+      { ...validInput, extra: true },
+      { feature: 'generation' },
+      { model: 'gen-model' },
+      null,
+      []
+    ]) {
+      expect(SetAiFeatureModelInputSchema.safeParse(shape).success).toBe(false)
+    }
   })
 })

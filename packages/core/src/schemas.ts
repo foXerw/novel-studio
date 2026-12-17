@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   AI_PROTOCOLS,
+  AI_ROUTING_FEATURES,
   ANALYSIS_STATUSES,
   BACKUP_REASONS,
   BUDGET_ENFORCEMENTS,
@@ -64,6 +65,7 @@ import {
   type FactOverrideAction
 } from './enums'
 import type {
+  AiFeatureModelView,
   AiProviderIdInput,
   AiProviderInput,
   AiProviderView,
@@ -78,6 +80,7 @@ import type {
   ModelPriceView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
+  SetAiFeatureModelInput,
   AnchorRow,
   BackupListView,
   BackupView,
@@ -1566,6 +1569,22 @@ export const SaveModelPriceInputSchema: z.ZodType<SaveModelPriceInput> = z
 export const DeleteModelPriceInputSchema: z.ZodType<DeleteModelPriceInput> = z
   .object({
     model: ModelNameSchema
+  })
+  .strict()
+
+export const AiRoutingFeatureSchema = z.enum(AI_ROUTING_FEATURES)
+
+export const AiFeatureModelViewSchema: z.ZodType<AiFeatureModelView> = z
+  .object({
+    feature: AiRoutingFeatureSchema,
+    model: z.string().trim().min(1).max(100).nullable()
+  })
+  .strict()
+
+export const SetAiFeatureModelInputSchema: z.ZodType<SetAiFeatureModelInput> = z
+  .object({
+    feature: AiRoutingFeatureSchema,
+    model: z.string().trim().min(1).max(100).nullable()
   })
   .strict()
 

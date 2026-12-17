@@ -243,6 +243,19 @@ export const USAGE_FEATURES = [
 ] as const
 export type UsageFeature = (typeof USAGE_FEATURES)[number]
 
+/** AI features that route to a model; order is the canonical display/storage order. */
+export const AI_ROUTING_FEATURES = [
+  'blueprint',
+  'generation',
+  'extraction',
+  'review_l1',
+  'review_l2',
+  'review_l3',
+  'impact',
+  'story_doctor'
+] as const
+export type AiRoutingFeature = (typeof AI_ROUTING_FEATURES)[number]
+
 export const AI_PROTOCOLS = ['openai_compatible', 'anthropic'] as const
 export type AiProtocol = (typeof AI_PROTOCOLS)[number]
 
