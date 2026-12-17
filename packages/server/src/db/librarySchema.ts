@@ -91,7 +91,8 @@ export const backups = sqliteTable('backups', {
   reason: text('reason', { enum: BACKUP_REASONS }).notNull(),
   schemaVersion: integer('schema_version').notNull(),
   sizeBytes: integer('size_bytes').notNull(),
-  createdAt: text('created_at').notNull()
+  createdAt: text('created_at').notNull(),
+  pinned: integer('pinned').notNull().default(0)
 })
 
 export const exportRecords = sqliteTable(

@@ -1,6 +1,7 @@
 import initSql from './migrations/library/001_init.sql?raw'
 import exportsSql from './migrations/library/002_exports.sql?raw'
 import storyDoctorUsageSql from './migrations/library/003_story_doctor_usage.sql?raw'
+import backupPinSql from './migrations/library/004_backup_pin_pre_restore.sql?raw'
 import { applyMigrationList, type SqlMigration } from './migrate'
 import type { SqliteDatabase } from './sqlite'
 
@@ -19,6 +20,12 @@ export const LIBRARY_MIGRATIONS: readonly SqlMigration[] = [
     description: 'story doctor usage',
     sql: storyDoctorUsageSql,
     name: '003_story_doctor_usage.sql'
+  },
+  {
+    version: 4,
+    description: 'backup pin pre restore',
+    sql: backupPinSql,
+    name: '004_backup_pin_pre_restore.sql'
   }
 ]
 

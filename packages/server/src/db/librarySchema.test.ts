@@ -46,7 +46,7 @@ describe('librarySchema', () => {
   it('bundles the library migration SQL for packaged builds', () => {
     // R9: the SQL is imported with `?raw` so it ships inside `out/main/index.js`;
     // there is no migrations directory next to the packaged entry point.
-    expect(LIBRARY_MIGRATIONS).toHaveLength(3)
+    expect(LIBRARY_MIGRATIONS).toHaveLength(4)
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE projects')
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE backups')
     expect(LIBRARY_MIGRATIONS[1]).toMatchObject({
@@ -68,6 +68,19 @@ describe('librarySchema', () => {
       'ALTER TABLE usage_ledger_new RENAME TO usage_ledger'
     )
     expect(LIBRARY_MIGRATIONS[2].sql).toContain("'story_doctor'")
+    expect(LIBRARY_MIGRATIONS[3]).toMatchObject({
+      version: 4,
+      description: 'backup pin pre restore',
+      name: '004_backup_pin_pre_restore.sql'
+    })
+    expect(LIBRARY_MIGRATIONS[3].sql).toContain('CREATE TABLE backups_new')
+    expect(LIBRARY_MIGRATIONS[3].sql).toContain('INSERT INTO backups_new')
+    expect(LIBRARY_MIGRATIONS[3].sql).toContain('DROP TABLE backups')
+    expect(LIBRARY_MIGRATIONS[3].sql).toContain(
+      'ALTER TABLE backups_new RENAME TO backups'
+    )
+    expect(LIBRARY_MIGRATIONS[3].sql).toContain("'pre_restore'")
+    expect(LIBRARY_MIGRATIONS[3].sql).toContain('pinned')
   })
 
   it('creates the v2 exports table with documented columns, indexes, and checks', () => {
@@ -105,7 +118,8 @@ describe('librarySchema', () => {
       expect(rows).toEqual([
         { version: 1, description: 'init' },
         { version: 2, description: 'exports' },
-        { version: 3, description: 'story doctor usage' }
+        { version: 3, description: 'story doctor usage' },
+        { version: 4, description: 'backup pin pre restore' }
       ])
 
       const now = new Date().toISOString()
@@ -441,7 +455,8 @@ describe('librarySchema', () => {
       ).toEqual([
         { version: 1, description: 'init' },
         { version: 2, description: 'exports' },
-        { version: 3, description: 'story doctor usage' }
+        { version: 3, description: 'story doctor usage' },
+        { version: 4, description: 'backup pin pre restore' }
       ])
       expect(
         sqlite
@@ -553,7 +568,7 @@ describe('librarySchema', () => {
         .prepare<[number, string, string]>(
           'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
         )
-        .run(4, 'future', new Date().toISOString())
+        .run(5, 'future', new Date().toISOString())
       let error: unknown
       try {
         applyLibraryMigrations(fixture.sqlite)
@@ -562,7 +577,7 @@ describe('librarySchema', () => {
       }
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect((error as AppError).message).toContain('版本 4')
+      expect((error as AppError).message).toContain('版本 5')
       expect(
         fixture.sqlite
           .prepare<[], { version: number }>(
@@ -570,9 +585,103 @@ describe('librarySchema', () => {
           )
           .all()
           .map((row) => row.version)
-      ).toEqual([1, 2, 3, 4])
+      ).toEqual([1, 2, 3, 4, 5])
     } finally {
       dispose(fixture)
+    }
+  })
+
+  it('upgrades an existing v3 library database preserving backups with pinned defaulting to false', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'novel-studio-library-v3-upgrade-'))
+    const sqlite = openSqlite(join(dir, 'library.db'))
+    try {
+      applyMigrationList(sqlite, LIBRARY_MIGRATIONS.slice(0, 3), 'library')
+      const now = new Date().toISOString()
+      sqlite
+        .prepare<[string, string, string, string, string]>(
+          'INSERT INTO projects (id, name, folder_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run('project-1', '旧项目', join(dir, 'old-project'), now, now)
+      sqlite
+        .prepare<[string, string, string, string, number, number, string]>(
+          `INSERT INTO backups (id, project_id, path, reason, schema_version, size_bytes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run('backup-old', 'project-1', join(dir, 'old-project', 'backups', 'manual.db'), 'manual', 8, 512, now)
+
+      applyLibraryMigrations(sqlite)
+
+      expect(
+        sqlite
+          .prepare<[], { name: string }>('PRAGMA table_info(backups)')
+          .all()
+          .map((row) => row.name)
+      ).toEqual([
+        'id',
+        'project_id',
+        'path',
+        'reason',
+        'schema_version',
+        'size_bytes',
+        'created_at',
+        'pinned'
+      ])
+      expect(
+        sqlite.prepare<[], Record<string, unknown>>('SELECT * FROM backups ORDER BY id').all()
+      ).toEqual([
+        {
+          id: 'backup-old',
+          project_id: 'project-1',
+          path: join(dir, 'old-project', 'backups', 'manual.db'),
+          reason: 'manual',
+          schema_version: 8,
+          size_bytes: 512,
+          created_at: now,
+          pinned: 0
+        }
+      ])
+
+      const insertBackup = sqlite.prepare<
+        [string, string, string, string, number, number, string, number]
+      >(
+        `INSERT INTO backups (id, project_id, path, reason, schema_version, size_bytes, created_at, pinned)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      expect(() =>
+        insertBackup.run('backup-pre', 'project-1', join(dir, 'pre.db'), 'pre_restore', 8, 1, now, 1)
+      ).not.toThrow()
+      expect(() =>
+        insertBackup.run('backup-pin-2', 'project-1', join(dir, 'p2.db'), 'manual', 8, 1, now, 2)
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertBackup.run('backup-unknown', 'project-1', join(dir, 'p3.db'), 'hourly', 8, 1, now, 0)
+      ).toThrow(/CHECK/)
+
+      // Pinned rows default to 0 and invalid reasons stay rejected.
+      sqlite
+        .prepare<[string, string, string, string, number, number, string]>(
+          `INSERT INTO backups (id, project_id, path, reason, schema_version, size_bytes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run('backup-default', 'project-1', join(dir, 'default.db'), 'manual', 8, 1, now)
+      expect(
+        sqlite
+          .prepare<[], { id: string; pinned: number }>('SELECT id, pinned FROM backups ORDER BY id')
+          .all()
+      ).toEqual([
+        { id: 'backup-default', pinned: 0 },
+        { id: 'backup-old', pinned: 0 },
+        { id: 'backup-pre', pinned: 1 }
+      ])
+
+      // Deleting a project still cascades to backups.
+      sqlite.prepare<[string]>('DELETE FROM projects WHERE id = ?').run('project-1')
+      expect(
+        sqlite.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM backups').get()
+      ).toEqual({ count: 0 })
+    } finally {
+      sqlite.close()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
