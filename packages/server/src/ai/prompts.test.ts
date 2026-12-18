@@ -12,6 +12,7 @@ import {
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
+import { estimateTokens } from './tokens'
 import type { LongReviewContext } from '../services/longReviewContext'
 import type { StateSlice } from '../services/stateSlice'
 import type { StoryDoctorContext } from '../services/storyDoctorContext'
@@ -27,11 +28,14 @@ import {
   REPAIR_SYSTEM,
   STORY_DOCTOR_PROMPT_VERSION_ID,
   STORY_DOCTOR_SYSTEM,
+  buildBudgetedL1ReviewPrompt,
   buildChapterPrompt,
   buildL1ReviewPrompt,
+  L1_REVIEW_CONTEXT_BUDGET_TOKENS,
   buildL2ReviewPrompt,
   buildL3ReviewPrompt,
-  buildStoryDoctorPrompt
+  buildStoryDoctorPrompt,
+  type L1ReviewPromptInput
 } from './prompts'
 
 const TIMESTAMP = '2026-01-01T00:00:00.000Z'
@@ -816,5 +820,203 @@ describe('Story Doctor prompts', () => {
     expect(buildStoryDoctorPrompt({ context })).toBe(
       buildStoryDoctorPrompt({ context })
     )
+  })
+})
+
+describe('buildBudgetedL1ReviewPrompt', () => {
+  function budgetInput(overrides: Partial<L1ReviewPromptInput> = {}): L1ReviewPromptInput {
+    return {
+      chapter: { order: 3, title: '第三章 钟楼', content },
+      plan,
+      anchors: [makeAnchor()],
+      entities,
+      stateSlice,
+      recentSummaries,
+      rubric: L1_REVIEW_RUBRIC,
+      styleProfile: makeStyleProfile(),
+      ...overrides
+    }
+  }
+
+  const noDrops = {
+    recentSummaries: 0,
+    foreshadows: 0,
+    claims: 0,
+    knowledge: 0,
+    worldFacts: 0,
+    anchors: 0,
+    styleProfile: false
+  }
+
+  const longSummaries: RecentChapterSummary[] = [1, 2, 3].map((n) => ({
+    chapterId: `chapter-${n}`,
+    chapterOrder: n,
+    chapterTitle: `第${n}章`,
+    content: `摘要${n}：${'远'.repeat(200)}`
+  }))
+
+  it('returns the untouched full prompt when within budget and falls back on invalid budgets', () => {
+    const input = budgetInput()
+    const full = buildL1ReviewPrompt(input)
+    expect(L1_REVIEW_CONTEXT_BUDGET_TOKENS).toBe(16_000)
+
+    const result = buildBudgetedL1ReviewPrompt(input)
+    expect(result).toEqual({
+      prompt: full,
+      estimatedTokens: estimateTokens(full),
+      budgetTokens: L1_REVIEW_CONTEXT_BUDGET_TOKENS,
+      dropped: noDrops
+    })
+    // Exact boundary: equal to the estimate still fits without trimming.
+    expect(buildBudgetedL1ReviewPrompt(input, estimateTokens(full))).toEqual({
+      ...result,
+      budgetTokens: estimateTokens(full)
+    })
+    expect(buildBudgetedL1ReviewPrompt(input, estimateTokens(full) - 1).prompt).not.toBe(full)
+
+    for (const invalid of [Number.NaN, -5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const fallback = buildBudgetedL1ReviewPrompt(input, invalid)
+      expect(fallback.budgetTokens).toBe(L1_REVIEW_CONTEXT_BUDGET_TOKENS)
+      expect(fallback.prompt).toBe(full)
+    }
+    expect(buildBudgetedL1ReviewPrompt(input, 9.9).budgetTokens).toBe(9)
+    expect(buildBudgetedL1ReviewPrompt(input).prompt).toBe(buildBudgetedL1ReviewPrompt(input).prompt)
+  })
+
+  it('drops the oldest recent summaries first and keeps the nearest ones', () => {
+    const input = budgetInput({ recentSummaries: longSummaries })
+    const full = buildL1ReviewPrompt(input)
+    const afterOne = buildL1ReviewPrompt({ ...input, recentSummaries: longSummaries.slice(1) })
+    const budget = estimateTokens(afterOne)
+    expect(budget).toBeLessThan(estimateTokens(full))
+
+    const result = buildBudgetedL1ReviewPrompt(input, budget)
+    expect(result.prompt).toBe(afterOne)
+    expect(result.estimatedTokens).toBe(budget)
+    expect(result.dropped).toEqual({ ...noDrops, recentSummaries: 1 })
+    expect(result.prompt).not.toContain('摘要1：')
+    expect(result.prompt).toContain('摘要2：')
+    expect(result.prompt).toContain('摘要3：')
+    expect(result.prompt).not.toContain('已省略')
+  })
+
+  it('drops all summaries before touching foreshadows, then stops once it fits', () => {
+    const longForeshadows = [1, 2].map((n) => ({
+      ...stateSlice.foreshadows[0]!,
+      id: `foreshadow-${n}`,
+      title: `伏笔${n}`,
+      description: `${'伏'.repeat(150)}`
+    }))
+    const input = budgetInput({
+      recentSummaries: longSummaries,
+      stateSlice: { ...stateSlice, foreshadows: longForeshadows }
+    })
+    const afterDrop = buildL1ReviewPrompt({
+      ...input,
+      recentSummaries: [],
+      stateSlice: { ...input.stateSlice, foreshadows: [] }
+    })
+    const budget = estimateTokens(afterDrop)
+
+    const result = buildBudgetedL1ReviewPrompt(input, budget)
+    expect(result.estimatedTokens).toBeLessThanOrEqual(budget)
+    expect(result.dropped).toEqual({ ...noDrops, recentSummaries: 3, foreshadows: 2 })
+    expect(result.prompt).not.toContain('摘要1：')
+    expect(result.prompt).not.toContain('伏笔1')
+    expect(result.prompt).not.toContain('伏笔2')
+    expect(result.prompt).not.toContain('无近章摘要')
+    expect(result.prompt).not.toContain('无伏笔记录')
+    expect(result.prompt).toContain('被抹去的王国真相')
+    expect(result.prompt).toContain('影拥有王国记忆')
+    expect(result.prompt).toContain('听见影子说话')
+    expect(result.prompt).toContain('雨夜初遇')
+    expect(result.prompt.match(/已省略/g)).toHaveLength(2)
+  })
+
+  it('drops the style profile section before world facts and anchors', () => {
+    const input = budgetInput({
+      recentSummaries: [],
+      anchors: [makeAnchor(), makeAnchor({ id: 'anchor-2', title: '中段转折' })],
+      stateSlice: { ...stateSlice, claims: [], knowledge: [], foreshadows: [] },
+      styleProfile: makeStyleProfile({ sampleText: '风'.repeat(300) })
+    })
+    const withoutStyle = { ...input, styleProfile: null }
+    const budget = estimateTokens(buildL1ReviewPrompt(withoutStyle))
+    expect(budget).toBeLessThan(estimateTokens(buildL1ReviewPrompt(input)))
+
+    const result = buildBudgetedL1ReviewPrompt(input, budget)
+    expect(result.prompt).toBe(buildL1ReviewPrompt(withoutStyle))
+    expect(result.dropped).toEqual({ ...noDrops, styleProfile: true })
+    expect(result.prompt).not.toContain('## 文风档案与禁用表达')
+    expect(result.prompt).toContain('雨夜初遇')
+    expect(result.prompt).toContain('中段转折')
+    expect(result.prompt).toContain('听见影子说话')
+  })
+
+  it('drops all trimmable context for a tiny budget but keeps the chapter body, plan, rubric, and output rules', () => {
+    const input = budgetInput()
+    const result = buildBudgetedL1ReviewPrompt(input, 1)
+    expect(result.budgetTokens).toBe(1)
+    expect(result.estimatedTokens).toBeGreaterThan(1)
+    expect(result.dropped).toEqual({
+      recentSummaries: 2,
+      foreshadows: 1,
+      claims: 1,
+      knowledge: 1,
+      worldFacts: 1,
+      anchors: 1,
+      styleProfile: true
+    })
+    expect(result.prompt).toContain(content)
+    expect(result.prompt).toContain(plan.title)
+    expect(result.prompt).toContain(plan.summary)
+    for (const beat of plan.beats) {
+      expect(result.prompt).toContain(beat)
+    }
+    expect(result.prompt).toContain(L1_REVIEW_RUBRIC)
+    expect(result.prompt).toContain('只输出 JSON')
+    expect(result.prompt).not.toContain('## 文风档案与禁用表达')
+    expect(result.prompt).not.toContain('雨夜初遇')
+    expect(result.prompt).not.toContain('第一章 雨夜')
+    expect(result.prompt).not.toContain('钥匙将在后续开启无光之城')
+    expect(result.prompt.match(/已省略/g)).toHaveLength(6)
+    for (const marker of [
+      '无已批准锚点',
+      '无近章摘要',
+      '无已确认的世界事实',
+      '无传闻或不确定信息',
+      '无角色认知记录',
+      '无伏笔记录'
+    ]) {
+      expect(result.prompt).not.toContain(marker)
+    }
+  })
+
+  it('leaves already-empty sections with their normal empty markers', () => {
+    const emptyInput: L1ReviewPromptInput = {
+      chapter: { order: 1, title: '第一章', content: '空章节。' },
+      plan: { id: 'plan-1', title: '第一章', summary: '', beats: [] },
+      anchors: [],
+      entities: [],
+      stateSlice: {
+        chapterOrder: 1,
+        storyTick: null,
+        worldFacts: [],
+        claims: [],
+        knowledge: [],
+        foreshadows: []
+      },
+      recentSummaries: [],
+      rubric: L1_REVIEW_RUBRIC
+    }
+
+    const result = buildBudgetedL1ReviewPrompt(emptyInput, 1)
+    expect(result.prompt).toBe(buildL1ReviewPrompt(emptyInput))
+    expect(result.dropped).toEqual(noDrops)
+    expect(result.prompt).not.toContain('已省略')
+    expect(result.prompt).toContain('无已批准锚点')
+    expect(result.prompt).toContain('无近章摘要')
+    expect(result.prompt).toContain('无已确认的世界事实')
+    expect(result.prompt).toContain('无伏笔记录')
   })
 })

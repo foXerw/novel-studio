@@ -15,6 +15,7 @@ import {
   type StyleProfileView
 } from '@novel-studio/core'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
+import { estimateTokens } from './tokens'
 import type { LongReviewContext } from '../services/longReviewContext'
 import type { StateSlice } from '../services/stateSlice'
 import type { StoryDoctorContext } from '../services/storyDoctorContext'
@@ -585,17 +586,32 @@ function renderStyleProfileSection(profile: StyleProfileView | null): string {
     : `## 文风档案与禁用表达\n${lines}\n\n`
 }
 
-/**
- * User prompt for chapter-level L1 review: the chapter plan, approved anchors,
- * the prior state slice with entity names resolved, recent canon summaries,
- * the optional style profile section, the rubric, the verbatim chapter body,
- * and strict JSON output rules.
- */
-export function buildL1ReviewPrompt(input: L1ReviewPromptInput): string {
+interface L1EmptyMarkers {
+  anchors: string
+  summaries: string
+  worldFacts: string
+  claims: string
+  knowledge: string
+  foreshadows: string
+}
+
+const L1_EMPTY_MARKERS: L1EmptyMarkers = {
+  anchors: '- （无已批准锚点。）',
+  summaries: '- （无近章摘要。）',
+  worldFacts: '- （无已确认的世界事实。）',
+  claims: '- （无传闻或不确定信息。）',
+  knowledge: '- （无角色认知记录。）',
+  foreshadows: '- （无伏笔记录。）'
+}
+
+/** Placeholder for a section whose rows were all dropped to fit the token budget. */
+const L1_DROPPED_MARKER = '- （已省略）'
+
+function renderL1ReviewPrompt(input: L1ReviewPromptInput, markers: L1EmptyMarkers): string {
   const entities = new Map(input.entities.map((entity) => [entity.id, entity]))
   const anchors =
     input.anchors.length === 0
-      ? '- （无已批准锚点。）'
+      ? markers.anchors
       : input.anchors
           .map(
             (anchor) =>
@@ -604,7 +620,7 @@ export function buildL1ReviewPrompt(input: L1ReviewPromptInput): string {
           .join('\n')
   const summaries =
     input.recentSummaries.length === 0
-      ? '- （无近章摘要。）'
+      ? markers.summaries
       : input.recentSummaries
           .map(
             (summary) =>
@@ -618,22 +634,22 @@ export function buildL1ReviewPrompt(input: L1ReviewPromptInput): string {
   const worldFacts = renderLines(
     input.stateSlice.worldFacts,
     (fact) => formatStateFactLine(fact, entities),
-    '- （无已确认的世界事实。）'
+    markers.worldFacts
   )
   const claims = renderLines(
     input.stateSlice.claims,
     (claim) => formatStateFactLine(claim, entities),
-    '- （无传闻或不确定信息。）'
+    markers.claims
   )
   const knowledge = renderLines(
     input.stateSlice.knowledge,
     (item) => formatKnowledgeLine(item, entities),
-    '- （无角色认知记录。）'
+    markers.knowledge
   )
   const foreshadows = renderLines(
     input.stateSlice.foreshadows,
     formatForeshadowLine,
-    '- （无伏笔记录。）'
+    markers.foreshadows
   )
   const styleSection = renderStyleProfileSection(input.styleProfile ?? null)
 
@@ -676,6 +692,199 @@ ${JSON_ONLY_RULE}
 - severity 只能取 ${L1_SEVERITIES.join('、')}；category 只能取 ${L1_CATEGORIES.join('、')}。
 - anchorQuote 必须逐字出现在正文中（≤300 字）或为 null；confidence 为 0 到 1 之间的小数。
 - 只报告问题，不写赞美；所有建议都不阻断定稿。`
+}
+
+/**
+ * User prompt for chapter-level L1 review: the chapter plan, approved anchors,
+ * the prior state slice with entity names resolved, recent canon summaries,
+ * the optional style profile section, the rubric, the verbatim chapter body,
+ * and strict JSON output rules.
+ */
+export function buildL1ReviewPrompt(input: L1ReviewPromptInput): string {
+  return renderL1ReviewPrompt(input, L1_EMPTY_MARKERS)
+}
+
+/** Default estimated-token budget for the whole L1 review user prompt (~1.6 万 token/章). */
+export const L1_REVIEW_CONTEXT_BUDGET_TOKENS = 16_000
+
+/** How many context items were omitted (or, for style, whether the section was dropped). */
+export interface L1ReviewDroppedContext {
+  recentSummaries: number
+  foreshadows: number
+  claims: number
+  knowledge: number
+  worldFacts: number
+  anchors: number
+  styleProfile: boolean
+}
+
+/** Budgeted L1 prompt plus the deterministic trimming outcome. */
+export interface L1ReviewBudgetResult {
+  prompt: string
+  estimatedTokens: number
+  budgetTokens: number
+  dropped: L1ReviewDroppedContext
+}
+
+interface L1WorkingContext {
+  recentSummaries: RecentChapterSummary[]
+  foreshadows: StateSlice['foreshadows']
+  claims: StateSlice['claims']
+  knowledge: StateSlice['knowledge']
+  worldFacts: StateSlice['worldFacts']
+  anchors: AnchorRow[]
+  styleProfile: StyleProfileView | null
+}
+
+type L1CountedContextKey =
+  | 'recentSummaries'
+  | 'foreshadows'
+  | 'claims'
+  | 'knowledge'
+  | 'worldFacts'
+  | 'anchors'
+
+function normalizeL1Budget(budgetTokens: number): number {
+  if (!Number.isFinite(budgetTokens) || budgetTokens < 0) {
+    return L1_REVIEW_CONTEXT_BUDGET_TOKENS
+  }
+  return Math.floor(budgetTokens)
+}
+
+/**
+ * Builds the L1 review prompt within an estimated-token budget.
+ *
+ * When the full prompt already fits, it is returned byte-identical to
+ * `buildL1ReviewPrompt`. Otherwise trimmable context is dropped greedily in a
+ * fixed priority order — recent summaries oldest-first, foreshadows, claims,
+ * knowledge, the style profile section, world facts, then approved anchors,
+ * each from the tail — removing only the minimal number of items per category
+ * needed to fit. The chapter body, plan, rubric, and output rules are never
+ * trimmed. Sections emptied by trimming render `- （已省略）`.
+ */
+export function buildBudgetedL1ReviewPrompt(
+  input: L1ReviewPromptInput,
+  budgetTokens: number = L1_REVIEW_CONTEXT_BUDGET_TOKENS
+): L1ReviewBudgetResult {
+  const budget = normalizeL1Budget(budgetTokens)
+  const initial: L1WorkingContext = {
+    recentSummaries: [...input.recentSummaries],
+    foreshadows: [...input.stateSlice.foreshadows],
+    claims: [...input.stateSlice.claims],
+    knowledge: [...input.stateSlice.knowledge],
+    worldFacts: [...input.stateSlice.worldFacts],
+    anchors: [...input.anchors],
+    styleProfile: input.styleProfile ?? null
+  }
+  const markerFor = (hadItems: boolean, keptCount: number, fallback: string): string =>
+    hadItems && keptCount === 0 ? L1_DROPPED_MARKER : fallback
+  const render = (state: L1WorkingContext): string =>
+    renderL1ReviewPrompt(
+      {
+        ...input,
+        recentSummaries: state.recentSummaries,
+        anchors: state.anchors,
+        stateSlice: {
+          ...input.stateSlice,
+          worldFacts: state.worldFacts,
+          claims: state.claims,
+          knowledge: state.knowledge,
+          foreshadows: state.foreshadows
+        },
+        styleProfile: state.styleProfile
+      },
+      {
+        anchors: markerFor(
+          initial.anchors.length > 0,
+          state.anchors.length,
+          L1_EMPTY_MARKERS.anchors
+        ),
+        summaries: markerFor(
+          initial.recentSummaries.length > 0,
+          state.recentSummaries.length,
+          L1_EMPTY_MARKERS.summaries
+        ),
+        worldFacts: markerFor(
+          initial.worldFacts.length > 0,
+          state.worldFacts.length,
+          L1_EMPTY_MARKERS.worldFacts
+        ),
+        claims: markerFor(
+          initial.claims.length > 0,
+          state.claims.length,
+          L1_EMPTY_MARKERS.claims
+        ),
+        knowledge: markerFor(
+          initial.knowledge.length > 0,
+          state.knowledge.length,
+          L1_EMPTY_MARKERS.knowledge
+        ),
+        foreshadows: markerFor(
+          initial.foreshadows.length > 0,
+          state.foreshadows.length,
+          L1_EMPTY_MARKERS.foreshadows
+        )
+      }
+    )
+  const fits = (state: L1WorkingContext): boolean => estimateTokens(render(state)) <= budget
+
+  let state = initial
+  const dropped: L1ReviewDroppedContext = {
+    recentSummaries: 0,
+    foreshadows: 0,
+    claims: 0,
+    knowledge: 0,
+    worldFacts: 0,
+    anchors: 0,
+    styleProfile: false
+  }
+
+  const dropCategory = (key: L1CountedContextKey, fromStart: boolean): void => {
+    const items: readonly unknown[] = state[key]
+    const count = items.length
+    if (count === 0 || fits(state)) {
+      return
+    }
+    const withDrop = (dropCount: number): L1WorkingContext =>
+      ({
+        ...state,
+        [key]: fromStart ? items.slice(dropCount) : items.slice(0, count - dropCount)
+      }) as L1WorkingContext
+    const allDropped = withDrop(count)
+    if (!fits(allDropped)) {
+      state = allDropped
+      dropped[key] = count
+      return
+    }
+    let lo = 1
+    let hi = count
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (fits(withDrop(mid))) {
+        hi = mid
+      } else {
+        lo = mid + 1
+      }
+    }
+    state = withDrop(lo)
+    dropped[key] = lo
+  }
+
+  if (!fits(state)) {
+    dropCategory('recentSummaries', true)
+    dropCategory('foreshadows', false)
+    dropCategory('claims', false)
+    dropCategory('knowledge', false)
+    if (!fits(state) && state.styleProfile !== null) {
+      state = { ...state, styleProfile: null }
+      dropped.styleProfile = true
+    }
+    dropCategory('worldFacts', false)
+    dropCategory('anchors', false)
+  }
+
+  const prompt = render(state)
+  return { prompt, estimatedTokens: estimateTokens(prompt), budgetTokens: budget, dropped }
 }
 
 // ---------------------------------------------------------------------------
