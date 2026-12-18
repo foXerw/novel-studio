@@ -1,6 +1,6 @@
 # Novel Studio M21 收尾记录（2026-12-18）
 
-> 范围：M21 L1 阅上下文 token 预算（计划 `docs/superpowers/plans/2026-12-18-novel-studio-m21-l1-context-budget.md`）。
+> 范围：M21 L1 审阅上下文 token 预算（计划 `docs/superpowers/plans/2026-12-18-novel-studio-m21-l1-context-budget.md`）。
 > 基线 `0128c61`（master，M20 收尾，本地领先 origin 32 个提交）；分支 `feat/m21-l1-context-budget`。
 > 环境：Windows 11，Node v24.22.3，npm 11.19.1，npm workspaces。
 
