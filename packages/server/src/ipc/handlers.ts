@@ -41,6 +41,8 @@ import {
   ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
   ProjectFeatureModelViewSchema,
+  ProjectProviderViewSchema,
+  SetProjectProviderInputSchema,
   ProjectSummarySchema,
   ReviewInboxViewSchema,
   SaveModelPriceInputSchema,
@@ -87,6 +89,8 @@ import {
   type ProjectArchiveView,
   type ProjectCreateInput,
   type ProjectFeatureModelView,
+  type ProjectProviderView,
+  type SetProjectProviderInput,
   type ProjectSummary,
   type ReviewInboxView,
   type StoryDoctorRunDetailView,
@@ -176,6 +180,11 @@ export interface AiSettingsLike {
     projectDb: SqliteDatabase,
     input: SetAiFeatureModelInput
   ): Promise<ProjectFeatureModelView[]>
+  getProjectProvider(projectDb: SqliteDatabase): Promise<ProjectProviderView>
+  setProjectProvider(
+    projectDb: SqliteDatabase,
+    input: SetProjectProviderInput
+  ): Promise<ProjectProviderView>
   getRetryPolicy(): AiRetryPolicyView
   setRetryPolicy(input: SetAiRetryPolicyInput): AiRetryPolicyView
   getMaxRetries(): number
@@ -936,6 +945,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => {
         const active = requireActiveProject()
         return deps.aiSettings.setProjectFeatureModel(active.db, input)
+      }
+    ),
+
+    [IpcChannels.aiGetProjectProvider]: handle(
+      VoidInput,
+      ProjectProviderViewSchema,
+      () => {
+        const active = requireActiveProject()
+        return deps.aiSettings.getProjectProvider(active.db)
+      }
+    ),
+
+    [IpcChannels.aiSetProjectProvider]: handle(
+      SetProjectProviderInputSchema,
+      ProjectProviderViewSchema,
+      (input) => {
+        const active = requireActiveProject()
+        return deps.aiSettings.setProjectProvider(active.db, input)
       }
     ),
 

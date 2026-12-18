@@ -47,6 +47,8 @@ import {
   type PickPathInput,
   type ProjectArchiveView,
   type ProjectFeatureModelView,
+  type ProjectProviderView,
+  type SetProjectProviderInput,
   type ProjectCreateInput,
   type ProjectSummary,
   type ReviewInboxView,
@@ -522,6 +524,23 @@ class StubAiSettings implements AiSettingsLike {
       globalModel: null,
       projectModel: feature === input.feature ? input.model : null
     }))
+  }
+
+  projectProviderId: string | null = null
+
+  async getProjectProvider(): Promise<ProjectProviderView> {
+    return {
+      projectProviderId: this.projectProviderId,
+      effectiveProviderId: this.projectProviderId ?? 'stub-provider'
+    }
+  }
+
+  async setProjectProvider(
+    _projectDb: SqliteDatabase,
+    input: SetProjectProviderInput
+  ): Promise<ProjectProviderView> {
+    this.projectProviderId = input.providerId === null ? null : input.providerId.trim()
+    return this.getProjectProvider()
   }
 }
 
@@ -1329,7 +1348,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(91)
+    expect(channels).toHaveLength(93)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -5585,6 +5604,91 @@ describe('createIpcHandlers', () => {
       expect(blocked.error).toBe('本月 AI 预算已用尽（已用 ¥0.00 / 预算 ¥0.00），本次调用已阻止')
       expect(provider.calls).toHaveLength(2)
     })
+  })
+
+  it('exposes and updates the project provider selection through the IPC envelope', async () => {
+    const providerA = {
+      id: 'p1',
+      name: '服务一',
+      protocol: 'openai_compatible' as const,
+      baseUrl: 'https://a.example.com/v1',
+      apiKey: RAW_KEY,
+      defaultModel: 'model-p1'
+    }
+    const providerB = {
+      ...providerA,
+      id: 'p2',
+      name: '服务二',
+      apiKey: 'sk-222222222222',
+      defaultModel: 'model-p2'
+    }
+
+    expect(await fixture.handlers[IpcChannels.aiGetProjectProvider](undefined)).toEqual({
+      ok: true,
+      data: { projectProviderId: null, effectiveProviderId: null }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.aiSaveSettings]({
+        provider: providerA,
+        defaultProviderId: 'p1'
+      })
+    ).toMatchObject({ ok: true })
+    expect(
+      await fixture.handlers[IpcChannels.aiSaveSettings]({
+        provider: providerB,
+        defaultProviderId: 'p1'
+      })
+    ).toMatchObject({ ok: true })
+    expect(await fixture.handlers[IpcChannels.aiGetProjectProvider](undefined)).toEqual({
+      ok: true,
+      data: { projectProviderId: null, effectiveProviderId: 'p1' }
+    })
+
+    expect(
+      await fixture.handlers[IpcChannels.aiSetProjectProvider]({ providerId: '  p2  ' })
+    ).toEqual({
+      ok: true,
+      data: { projectProviderId: 'p2', effectiveProviderId: 'p2' }
+    })
+    expect(await fixture.handlers[IpcChannels.aiGetProjectProvider](undefined)).toEqual({
+      ok: true,
+      data: { projectProviderId: 'p2', effectiveProviderId: 'p2' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.aiSetProjectProvider]({ providerId: null })
+    ).toEqual({
+      ok: true,
+      data: { projectProviderId: null, effectiveProviderId: 'p1' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.aiSetProjectProvider]({ providerId: 'missing' })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'AI 服务商不存在' } })
+
+    for (const payload of [
+      undefined,
+      {},
+      { providerId: '' },
+      { providerId: '   ' },
+      { providerId: 42 },
+      { providerId: 'x'.repeat(101) },
+      { providerId: null, extra: true },
+      null
+    ]) {
+      expect(await fixture.handlers[IpcChannels.aiSetProjectProvider](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+    expect(await fixture.handlers[IpcChannels.aiGetProjectProvider]({ extra: true })).toEqual(
+      INVALID_INPUT
+    )
+
+    fixture.registry.activeProject = null
+    expect(await fixture.handlers[IpcChannels.aiGetProjectProvider](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
+    expect(
+      await fixture.handlers[IpcChannels.aiSetProjectProvider]({ providerId: 'p1' })
+    ).toEqual(NO_ACTIVE_PROJECT)
   })
 
   describe('M15 project feature model override channels', () => {
