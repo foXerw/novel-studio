@@ -80,6 +80,8 @@ import type {
   GlobalBudgetView,
   ModelPriceView,
   ProjectFeatureModelView,
+  ProjectProviderView,
+  SetProjectProviderInput,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
   AiRetryPolicyView,
@@ -1666,6 +1668,19 @@ export const ProjectFeatureModelViewSchema: z.ZodType<ProjectFeatureModelView> =
   .strict()
 
 const RetryCountSchema = z.number().int().min(0).max(5)
+
+export const ProjectProviderViewSchema: z.ZodType<ProjectProviderView> = z
+  .object({
+    projectProviderId: z.string().trim().min(1).max(100).nullable(),
+    effectiveProviderId: z.string().trim().min(1).max(100).nullable()
+  })
+  .strict()
+
+export const SetProjectProviderInputSchema: z.ZodType<SetProjectProviderInput> = z
+  .object({
+    providerId: z.string().trim().min(1).max(100).nullable()
+  })
+  .strict()
 
 export const AiRetryPolicyViewSchema: z.ZodType<AiRetryPolicyView> = z
   .object({

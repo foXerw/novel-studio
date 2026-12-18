@@ -44,6 +44,8 @@ import type {
   ModelPriceView,
   PickPathInput,
   ProjectFeatureModelView,
+  ProjectProviderView,
+  SetProjectProviderInput,
   ProjectArchiveView,
   ProjectCreateInput,
   ProjectSummary,
@@ -110,6 +112,8 @@ export const IpcChannels = {
   aiSetRetryPolicy: 'ai:setRetryPolicy',
   aiGetProjectFeatureModels: 'ai:getProjectFeatureModels',
   aiSetProjectFeatureModel: 'ai:setProjectFeatureModel',
+  aiGetProjectProvider: 'ai:getProjectProvider',
+  aiSetProjectProvider: 'ai:setProjectProvider',
   costGetPricing: 'cost:getPricing',
   costSavePrice: 'cost:savePrice',
   costDeletePrice: 'cost:deletePrice',
@@ -205,6 +209,8 @@ export type IpcContract = {
     SetAiFeatureModelInput,
     ProjectFeatureModelView[]
   >
+  [IpcChannels.aiGetProjectProvider]: IpcMethod<void, ProjectProviderView>
+  [IpcChannels.aiSetProjectProvider]: IpcMethod<SetProjectProviderInput, ProjectProviderView>
   [IpcChannels.aiGetRetryPolicy]: IpcMethod<void, AiRetryPolicyView>
   [IpcChannels.aiSetRetryPolicy]: IpcMethod<SetAiRetryPolicyInput, AiRetryPolicyView>
   [IpcChannels.costGetPricing]: IpcMethod<void, ModelPriceView[]>

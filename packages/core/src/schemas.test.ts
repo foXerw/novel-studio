@@ -50,6 +50,8 @@ import type {
   ModelPriceView,
   ManuscriptPreviewView,
   ProjectFeatureModelView,
+  ProjectProviderView,
+  SetProjectProviderInput,
   PickPathInput,
   PickPathKind,
   ProjectArchiveView,
@@ -139,6 +141,8 @@ import {
   ModelPriceViewSchema,
   PickPathInputSchema,
   ProjectFeatureModelViewSchema,
+  ProjectProviderViewSchema,
+  SetProjectProviderInputSchema,
   ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
   ProjectReviewIssueViewSchema,
@@ -3405,6 +3409,49 @@ describe('PdfLayoutOptionsSchema / ExportSnapshotInputSchema (M23)', () => {
       []
     ]) {
       expect(ExportSnapshotInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('ProjectProviderViewSchema / SetProjectProviderInputSchema (M26)', () => {
+  it('accepts project provider views and inputs', () => {
+    const view: ProjectProviderView = { projectProviderId: 'p1', effectiveProviderId: 'p1' }
+    expect(ProjectProviderViewSchema.parse(view)).toEqual(view)
+    expect(
+      ProjectProviderViewSchema.parse({ projectProviderId: null, effectiveProviderId: 'p1' })
+    ).toEqual({ projectProviderId: null, effectiveProviderId: 'p1' })
+    expect(
+      ProjectProviderViewSchema.parse({ projectProviderId: null, effectiveProviderId: null })
+    ).toEqual({ projectProviderId: null, effectiveProviderId: null })
+    const input: SetProjectProviderInput = { providerId: 'p1' }
+    expect(SetProjectProviderInputSchema.parse(input)).toEqual(input)
+    expect(SetProjectProviderInputSchema.parse({ providerId: '  p1  ' })).toEqual({ providerId: 'p1' })
+    expect(SetProjectProviderInputSchema.parse({ providerId: null })).toEqual({ providerId: null })
+  })
+
+  it('rejects blank or overlong ids, missing fields, mistyped values, and unknown keys', () => {
+    for (const shape of [
+      {},
+      { projectProviderId: 'p1' },
+      { projectProviderId: 1, effectiveProviderId: null },
+      { projectProviderId: 'p1', effectiveProviderId: '' },
+      { projectProviderId: null, effectiveProviderId: null, extra: true },
+      null,
+      []
+    ]) {
+      expect(ProjectProviderViewSchema.safeParse(shape).success).toBe(false)
+    }
+    for (const shape of [
+      {},
+      { providerId: '' },
+      { providerId: '   ' },
+      { providerId: 'x'.repeat(101) },
+      { providerId: 42 },
+      { providerId: null, extra: true },
+      null,
+      []
+    ]) {
+      expect(SetProjectProviderInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

@@ -43,6 +43,8 @@ const EXPECTED_CHANNELS = [
   'ai:setRetryPolicy',
   'ai:getProjectFeatureModels',
   'ai:setProjectFeatureModel',
+  'ai:getProjectProvider',
+  'ai:setProjectProvider',
   'cost:getPricing',
   'cost:savePrice',
   'cost:deletePrice',
@@ -118,9 +120,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 91-channel contract', () => {
-    expect(values).toHaveLength(91)
-    expect(EXPECTED_CHANNELS).toHaveLength(91)
+  it('exposes exactly the 93-channel contract', () => {
+    expect(values).toHaveLength(93)
+    expect(EXPECTED_CHANNELS).toHaveLength(93)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

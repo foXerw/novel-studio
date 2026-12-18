@@ -1171,6 +1171,17 @@ export interface SetAiFeatureModelInput {
   model: string | null
 }
 
+/** Project-level AI provider selection; null follows the global default provider. */
+export interface ProjectProviderView {
+  projectProviderId: string | null
+  effectiveProviderId: string | null
+}
+
+/** Input for selecting (`providerId` string) or clearing (`providerId: null`) the project provider. */
+export interface SetProjectProviderInput {
+  providerId: string | null
+}
+
 /** Project-level routing row: global override plus the project's own override. */
 export interface ProjectFeatureModelView {
   feature: AiRoutingFeature
