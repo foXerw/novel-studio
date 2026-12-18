@@ -176,6 +176,7 @@ import {
   BACKUP_REASONS,
   BUDGET_ENFORCEMENTS,
   EXPORT_FORMATS,
+  PDF_PAPERS,
   EXPORT_RECORD_STATUSES,
   REVIEW_ISSUE_LAYERS,
   REVIEW_SCOPES,
@@ -3366,6 +3367,15 @@ describe('PdfLayoutOptionsSchema / ExportSnapshotInputSchema (M23)', () => {
     expect(
       PdfLayoutOptionsSchema.parse({ bodyFontSize: 18, marginX: 100, marginY: 120 })
     ).toEqual({ bodyFontSize: 18, marginX: 100, marginY: 120 })
+    expect(PDF_PAPERS).toEqual(['A4', 'A5'])
+    expect(
+      PdfLayoutOptionsSchema.parse({
+        paper: 'A5',
+        bodyFontSize: 12,
+        marginX: 64,
+        marginY: 72
+      })
+    ).toEqual({ paper: 'A5', bodyFontSize: 12, marginX: 64, marginY: 72 })
     const input: ExportSnapshotInput = { format: 'pdf', pdfLayout: layout }
     expect(ExportSnapshotInputSchema.parse(input)).toEqual(input)
     expect(ExportSnapshotInputSchema.parse({ format: 'pdf' })).toEqual({ format: 'pdf' })
@@ -3386,6 +3396,10 @@ describe('PdfLayoutOptionsSchema / ExportSnapshotInputSchema (M23)', () => {
       { bodyFontSize: '12', marginX: 64, marginY: 72 },
       { bodyFontSize: 12, marginX: 64 },
       { bodyFontSize: 12, marginX: 64, marginY: 72, extra: true },
+      { paper: 'A3', bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { paper: 'a4', bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { paper: null, bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { paper: 'A5', bodyFontSize: 12, marginX: 64 },
       null,
       []
     ]) {

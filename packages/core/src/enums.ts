@@ -343,6 +343,9 @@ export const EXPORT_FORMATS = ['markdown', 'json', 'docx', 'epub', 'pdf'] as con
 export type ExportFormat = (typeof EXPORT_FORMATS)[number]
 
 export const EXPORT_RECORD_STATUSES = ['running', 'done', 'error'] as const
+
+export const PDF_PAPERS = ['A4', 'A5'] as const
+export type PdfPaper = (typeof PDF_PAPERS)[number]
 export type ExportRecordStatus = (typeof EXPORT_RECORD_STATUSES)[number]
 
 // ---------------------------------------------------------------------------
