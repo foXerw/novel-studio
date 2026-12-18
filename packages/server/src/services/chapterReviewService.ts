@@ -10,7 +10,7 @@ import {
   L1_REVIEW_PROMPT_VERSION_ID,
   L1_REVIEW_RUBRIC,
   L1_REVIEW_SYSTEM,
-  buildL1ReviewPrompt
+  buildBudgetedL1ReviewPrompt
 } from '../ai/prompts'
 import { generateStructured } from '../ai/structured'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
@@ -46,6 +46,8 @@ export interface ChapterReviewServiceDeps {
   usage: UsageRepository
   /** Optional project style profile source for the L1 prompt. */
   styleProfiles?: StyleProfileRepository
+  /** Optional L1 prompt token budget override (defaults to 16,000). */
+  l1ContextBudgetTokens?: number
 }
 
 function errorMessage(error: unknown): string {
@@ -82,6 +84,7 @@ export class ChapterReviewService {
   private readonly consistency: ConsistencyRepository
   private readonly usage: UsageRepository
   private readonly styleProfiles: StyleProfileRepository | undefined
+  private readonly l1ContextBudgetTokens: number | undefined
 
   constructor(deps: ChapterReviewServiceDeps) {
     this.projectId = deps.projectId
@@ -90,6 +93,7 @@ export class ChapterReviewService {
     this.consistency = deps.consistency
     this.usage = deps.usage
     this.styleProfiles = deps.styleProfiles
+    this.l1ContextBudgetTokens = deps.l1ContextBudgetTokens
   }
 
   async run(input: ChapterReviewRunInput): Promise<ChapterReviewView> {
@@ -111,24 +115,30 @@ export class ChapterReviewService {
     }
 
     const content = revision.content
-    const prompt = buildL1ReviewPrompt({
-      chapter: {
-        order: chapterView.chapter.order,
-        title: chapterView.chapter.title,
-        content
+    // The prompt is bounded to the L1 context budget: optional context is
+    // trimmed deterministically while the chapter body, plan, rubric, and
+    // output rules always stay verbatim.
+    const prompt = buildBudgetedL1ReviewPrompt(
+      {
+        chapter: {
+          order: chapterView.chapter.order,
+          title: chapterView.chapter.title,
+          content
+        },
+        plan: chapterView.plan,
+        // Only approved anchors inform the review.
+        anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null),
+        entities: blueprint.entities,
+        // R12/R15: the full prior state slice is evaluated strictly before the
+        // review chapter (order - 1), so a revision's own old canon rows never
+        // leak into its advisory review; the heading still uses chapter.order.
+        stateSlice: this.consistency.stateSlice(chapterView.chapter.order - 1, null),
+        recentSummaries: this.chapters.listRecentSummaries(3, chapterView.chapter.order),
+        rubric: L1_REVIEW_RUBRIC,
+        styleProfile: this.styleProfiles?.get() ?? null
       },
-      plan: chapterView.plan,
-      // Only approved anchors inform the review.
-      anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null),
-      entities: blueprint.entities,
-      // R12/R15: the full prior state slice is evaluated strictly before the
-      // review chapter (order - 1), so a revision's own old canon rows never
-      // leak into its advisory review; the heading still uses chapter.order.
-      stateSlice: this.consistency.stateSlice(chapterView.chapter.order - 1, null),
-      recentSummaries: this.chapters.listRecentSummaries(3, chapterView.chapter.order),
-      rubric: L1_REVIEW_RUBRIC,
-      styleProfile: this.styleProfiles?.get() ?? null
-    })
+      this.l1ContextBudgetTokens
+    ).prompt
 
     let runId: string | null = null
     let inputTokens = 0

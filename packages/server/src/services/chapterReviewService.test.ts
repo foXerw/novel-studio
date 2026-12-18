@@ -1659,3 +1659,40 @@ describe('ChapterReviewService.addException and revokeException', () => {
     }
   })
 })
+
+describe('ChapterReviewService L1 context budget', () => {
+  it('trims optional context to the configured token budget while keeping the chapter body and plan', async () => {
+    const fixture = createFixture()
+    try {
+      const service = new ChapterReviewService({
+        projectId: fixture.projectId,
+        chapters: fixture.chapters,
+        blueprints: fixture.blueprints,
+        consistency: fixture.consistency,
+        usage: fixture.usage,
+        l1ContextBudgetTokens: 1
+      })
+      const provider = makeProvider([])
+
+      const view = await service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'review-model'
+      })
+
+      expect(view.runs[0]).toMatchObject({ status: 'done' })
+      const prompt = provider.calls[0]!.prompt
+      expect(prompt).toContain(CHAPTER_CONTENT)
+      expect(prompt).toContain('第二章 无光之城')
+      expect(prompt).toContain('进入无光之城')
+      expect(prompt).toContain(L1_REVIEW_RUBRIC)
+      expect(prompt).toContain('已省略')
+      expect(prompt).not.toContain('第一章摘要：林昼在雨夜听见影说话。')
+      expect(prompt).not.toContain('雨夜初遇')
+      expect(prompt).not.toContain('未批准锚点')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})
