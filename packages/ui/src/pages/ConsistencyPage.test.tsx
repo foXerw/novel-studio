@@ -701,7 +701,7 @@ describe('ConsistencyPage', () => {
     await waitFor(() =>
       expect(snapshot).toHaveBeenCalledWith({
         format: 'pdf',
-        pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+        pdfLayout: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
       })
     )
     expect(
@@ -755,7 +755,7 @@ describe('ConsistencyPage', () => {
     await waitFor(() =>
       expect(snapshot).toHaveBeenCalledWith({
         format: 'pdf',
-        pdfLayout: { bodyFontSize: 15, marginX: 50, marginY: 80 }
+        pdfLayout: { paper: 'A4', bodyFontSize: 15, marginX: 50, marginY: 80 }
       })
     )
     expect(
@@ -930,7 +930,7 @@ describe('ConsistencyPage', () => {
       fireEvent.click(targetButton)
       expect(snapshot).toHaveBeenCalledWith(
         format === 'pdf'
-          ? { format, pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 } }
+          ? { format, pdfLayout: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 } }
           : { format }
       )
 
@@ -980,7 +980,7 @@ describe('ConsistencyPage', () => {
       await waitFor(() =>
         expect(snapshot).toHaveBeenCalledWith(
           format === 'pdf'
-            ? { format, pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 } }
+            ? { format, pdfLayout: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 } }
             : { format }
         )
       )
@@ -1038,6 +1038,7 @@ describe('ConsistencyPage', () => {
 describe('ConsistencyPage M27 PDF layout preferences', () => {
   it('loads the saved default PDF layout into the inputs', async () => {
     const getPdfLayout = vi.fn<UiApi['exports']['getPdfLayout']>(async () => ({
+      paper: 'A5',
       bodyFontSize: 15,
       marginX: 50,
       marginY: 80
@@ -1046,6 +1047,7 @@ describe('ConsistencyPage M27 PDF layout preferences', () => {
 
     await screen.findByRole('heading', { name: '导出' })
     await waitFor(() => expect(screen.getByLabelText('正文字号（pt）')).toHaveValue('15'))
+    expect(screen.getByLabelText('纸张')).toHaveValue('A5')
     expect(screen.getByLabelText('左右页边距（pt）')).toHaveValue('50')
     expect(screen.getByLabelText('上下页边距（pt）')).toHaveValue('80')
     expect(getPdfLayout).toHaveBeenCalledTimes(1)
@@ -1085,7 +1087,12 @@ describe('ConsistencyPage M27 PDF layout preferences', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
     )
-    expect(setPdfLayout).toHaveBeenCalledWith({ bodyFontSize: 16, marginX: 40, marginY: 40 })
+    expect(setPdfLayout).toHaveBeenCalledWith({
+      paper: 'A4',
+      bodyFontSize: 16,
+      marginX: 40,
+      marginY: 40
+    })
 
     resolveSave({ bodyFontSize: 16, marginX: 40, marginY: 40 })
     expect(await screen.findByText('默认版式已保存')).toBeInTheDocument()
@@ -1100,5 +1107,49 @@ describe('ConsistencyPage M27 PDF layout preferences', () => {
     expect(alert).toHaveTextContent('存储不可写')
     expect(screen.getByRole('button', { name: '保存默认版式' })).toBeEnabled()
     expect(setPdfLayout).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ConsistencyPage M28 PDF paper size', () => {
+  it('exports and saves an A5 paper selection with the other layout fields', async () => {
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>(async ({ format }) =>
+      makeExportResultView({ format, path: 'C:/novel-studio/p1/exports/pdf-a5' })
+    )
+    const setPdfLayout = vi.fn<UiApi['exports']['setPdfLayout']>(async (input) => ({
+      paper: input.paper === 'A5' ? ('A5' as const) : ('A4' as const),
+      bodyFontSize: input.bodyFontSize,
+      marginX: input.marginX,
+      marginY: input.marginY
+    }))
+    renderPage({ snapshot, setPdfLayout })
+
+    await screen.findByRole('heading', { name: '导出' })
+    const paperSelect = screen.getByLabelText('纸张')
+    expect(paperSelect).toHaveValue('A4')
+    fireEvent.change(paperSelect, { target: { value: 'A5' } })
+    expect(paperSelect).toHaveValue('A5')
+
+    fireEvent.click(screen.getByRole('button', { name: '导出 PDF' }))
+    await waitFor(() =>
+      expect(snapshot).toHaveBeenCalledWith({
+        format: 'pdf',
+        pdfLayout: { paper: 'A5', bodyFontSize: 12, marginX: 64, marginY: 72 }
+      })
+    )
+    expect(
+      await screen.findByText('已导出：C:/novel-studio/p1/exports/pdf-a5')
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存默认版式' }))
+    await waitFor(() =>
+      expect(setPdfLayout).toHaveBeenCalledWith({
+        paper: 'A5',
+        bodyFontSize: 12,
+        marginX: 64,
+        marginY: 72
+      })
+    )
+    expect(await screen.findByText('默认版式已保存')).toBeInTheDocument()
+    expect(screen.getByLabelText('纸张')).toHaveValue('A5')
   })
 })

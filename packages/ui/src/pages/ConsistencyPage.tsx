@@ -10,6 +10,7 @@ import type {
   ImpactSeverity,
   ImpactStatus,
   JobStatus,
+  PdfPaper,
   StaleChapterView
 } from '@novel-studio/core'
 import { IMPACT_SEVERITIES } from '@novel-studio/core'
@@ -136,6 +137,7 @@ const PDF_LAYOUT_INVALID_COPY =
   'PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）'
 
 interface ParsedPdfLayout {
+  paper: PdfPaper
   bodyFontSize: number
   marginX: number
   marginY: number
@@ -151,6 +153,7 @@ function parsePdfLayoutInteger(raw: string, min: number, max: number): number | 
 }
 
 function parsePdfLayoutInput(
+  paper: PdfPaper,
   bodyFontSize: string,
   marginX: string,
   marginY: string
@@ -161,7 +164,7 @@ function parsePdfLayoutInput(
   if (size === null || horizontal === null || vertical === null) {
     return null
   }
-  return { bodyFontSize: size, marginX: horizontal, marginY: vertical }
+  return { paper, bodyFontSize: size, marginX: horizontal, marginY: vertical }
 }
 
 const REPAIR_LIVE_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
@@ -244,6 +247,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const [exporting, setExporting] = useState<ExportableFormat | null>(null)
   const [exportResult, setExportResult] = useState<ExportResultView | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
+  const [pdfPaper, setPdfPaper] = useState<PdfPaper>('A4')
   const [pdfBodyFontSize, setPdfBodyFontSize] = useState('12')
   const [pdfMarginX, setPdfMarginX] = useState('64')
   const [pdfMarginY, setPdfMarginY] = useState('72')
@@ -268,6 +272,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const pdfBodyFontSizeId = useId()
   const pdfMarginXId = useId()
   const pdfMarginYId = useId()
+  const pdfPaperId = useId()
 
   useEffect(() => {
     let active = true
@@ -275,6 +280,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
       .getPdfLayout()
       .then((layout) => {
         if (!active) return
+        setPdfPaper(layout.paper === 'A5' ? 'A5' : 'A4')
         setPdfBodyFontSize(String(layout.bodyFontSize))
         setPdfMarginX(String(layout.marginX))
         setPdfMarginY(String(layout.marginY))
@@ -472,7 +478,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
     if (pdfLayoutSaving) return
     setPdfLayoutNotice(null)
     setPdfLayoutError(null)
-    const parsed = parsePdfLayoutInput(pdfBodyFontSize, pdfMarginX, pdfMarginY)
+    const parsed = parsePdfLayoutInput(pdfPaper, pdfBodyFontSize, pdfMarginX, pdfMarginY)
     if (parsed === null) {
       setPdfLayoutError(PDF_LAYOUT_INVALID_COPY)
       return
@@ -480,6 +486,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
     setPdfLayoutSaving(true)
     try {
       const saved = await api.exports.setPdfLayout(parsed)
+      setPdfPaper(saved.paper === 'A5' ? 'A5' : 'A4')
       setPdfBodyFontSize(String(saved.bodyFontSize))
       setPdfMarginX(String(saved.marginX))
       setPdfMarginY(String(saved.marginY))
@@ -499,7 +506,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
 
     let pdfLayout: ParsedPdfLayout | undefined
     if (format === 'pdf') {
-      const parsed = parsePdfLayoutInput(pdfBodyFontSize, pdfMarginX, pdfMarginY)
+      const parsed = parsePdfLayoutInput(pdfPaper, pdfBodyFontSize, pdfMarginX, pdfMarginY)
       if (parsed === null) {
         setExportResult(null)
         setExportError(PDF_LAYOUT_INVALID_COPY)
@@ -948,6 +955,24 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                   PDF 版式（仅用于导出 PDF；默认字号 12、左右页边距 64、上下页边距 72，单位 pt）。
                 </p>
                 <div className="consistency-pdf-layout-fields">
+                  <div className="consistency-pdf-field">
+                    <label htmlFor={pdfPaperId}>纸张</label>
+                    <select
+                      id={pdfPaperId}
+                      className="settings-select"
+                      value={pdfPaper}
+                      disabled={exporting !== null}
+                      onChange={(event) => {
+                        setPdfPaper(event.target.value === 'A5' ? 'A5' : 'A4')
+                        setExportError(null)
+                        setPdfLayoutNotice(null)
+                        setPdfLayoutError(null)
+                      }}
+                    >
+                      <option value="A4">A4</option>
+                      <option value="A5">A5</option>
+                    </select>
+                  </div>
                   <div className="consistency-pdf-field">
                     <label htmlFor={pdfBodyFontSizeId}>正文字号（pt）</label>
                     <input

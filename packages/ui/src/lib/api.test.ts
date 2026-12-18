@@ -494,9 +494,10 @@ const INVOCATIONS: Invocation[] = [
   },
   {
     name: 'exports.setPdfLayout',
-    run: (api) => api.exports.setPdfLayout({ bodyFontSize: 16, marginX: 40, marginY: 40 }),
+    run: (api) =>
+      api.exports.setPdfLayout({ paper: 'A5', bodyFontSize: 16, marginX: 40, marginY: 40 }),
     channel: 'exports:setPdfLayout',
-    payload: { bodyFontSize: 16, marginX: 40, marginY: 40 }
+    payload: { paper: 'A5', bodyFontSize: 16, marginX: 40, marginY: 40 }
   },
   {
     name: 'jobs.get',

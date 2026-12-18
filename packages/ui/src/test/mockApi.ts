@@ -1408,10 +1408,12 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       exportsApi.snapshot ??
       (async (input) => makeExportResultView({ format: input.format })),
     getPdfLayout:
-      exportsApi.getPdfLayout ?? (async () => ({ bodyFontSize: 12, marginX: 64, marginY: 72 })),
+      exportsApi.getPdfLayout ??
+      (async () => ({ paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 })),
     setPdfLayout:
       exportsApi.setPdfLayout ??
       (async (input) => ({
+        paper: input.paper === 'A5' ? 'A5' : 'A4',
         bodyFontSize: input.bodyFontSize,
         marginX: input.marginX,
         marginY: input.marginY
