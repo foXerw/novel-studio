@@ -1099,3 +1099,166 @@ describe('AiSettingsService retry policy', () => {
     }
   })
 })
+
+describe('AiSettingsService project provider selection', () => {
+  let fixture: SettingsFixture
+  let projectDb: SqliteDatabase
+
+  function setProjectSettings(value: string | null): void {
+    projectDb
+      .prepare('UPDATE project SET ai_settings_json = ?, updated_at = ?')
+      .run(value, '2000-01-01T00:00:00.000Z')
+  }
+
+  function readProjectSettings(): { raw: string | null; updatedAt: string | null } {
+    const row = projectDb
+      .prepare<[], { ai_settings_json: string | null; updated_at: string }>(
+        'SELECT ai_settings_json, updated_at FROM project LIMIT 1'
+      )
+      .get()
+    return { raw: row?.ai_settings_json ?? null, updatedAt: row?.updated_at ?? null }
+  }
+
+  beforeEach(async () => {
+    fixture = createFixture()
+    projectDb = openSqlite(join(fixture.dir, 'project.db'))
+    applyProjectMigrations(projectDb)
+    projectDb
+      .prepare('INSERT INTO project (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .run('project-1', '测试项目', '2026-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')
+    await fixture.service.save({
+      provider: providerInput({ id: 'p1', name: '服务一', defaultModel: 'model-p1' }),
+      defaultProviderId: 'p1'
+    })
+    await fixture.service.save({
+      provider: providerInput({
+        id: 'p2',
+        name: '服务二',
+        apiKey: 'sk-222222222222',
+        defaultModel: 'model-p2'
+      }),
+      defaultProviderId: 'p1'
+    })
+  })
+
+  afterEach(() => {
+    projectDb.close()
+    dispose(fixture)
+  })
+
+  it('defaults to following the global default provider and persists a project provider', async () => {
+    expect(await fixture.service.getProjectProvider(projectDb)).toEqual({
+      projectProviderId: null,
+      effectiveProviderId: 'p1'
+    })
+
+    const saved = await fixture.service.setProjectProvider(projectDb, { providerId: '  p2  ' })
+    expect(saved).toEqual({ projectProviderId: 'p2', effectiveProviderId: 'p2' })
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({ providerId: 'p2' })
+    expect(readProjectSettings().updatedAt).not.toBe('2000-01-01T00:00:00.000Z')
+    expect(Number.isFinite(Date.parse(readProjectSettings().updatedAt ?? ''))).toBe(true)
+
+    const fresh = new AiSettingsService({ library: fixture.library, secretStore: fixture.secrets })
+    expect(await fresh.getProjectProvider(projectDb)).toEqual({
+      projectProviderId: 'p2',
+      effectiveProviderId: 'p2'
+    })
+
+    const cleared = await fixture.service.setProjectProvider(projectDb, { providerId: null })
+    expect(cleared).toEqual({ projectProviderId: null, effectiveProviderId: 'p1' })
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({})
+  })
+
+  it('preserves budget and model overrides while selecting and clearing a project provider', async () => {
+    setProjectSettings(
+      JSON.stringify({
+        budget: { monthlyLimit: 25 },
+        modelOverrides: { blueprint: 'project-bp' },
+        note: 'keep'
+      })
+    )
+    await fixture.service.setProjectProvider(projectDb, { providerId: 'p2' })
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({
+      budget: { monthlyLimit: 25 },
+      modelOverrides: { blueprint: 'project-bp' },
+      note: 'keep',
+      providerId: 'p2'
+    })
+
+    await fixture.service.setProjectProvider(projectDb, { providerId: null })
+    expect(JSON.parse(readProjectSettings().raw ?? 'null')).toEqual({
+      budget: { monthlyLimit: 25 },
+      modelOverrides: { blueprint: 'project-bp' },
+      note: 'keep'
+    })
+  })
+
+  it('validates project provider identifiers', async () => {
+    for (const invalid of ['', '   ', 'x'.repeat(101)]) {
+      let error: unknown
+      try {
+        await fixture.service.setProjectProvider(projectDb, { providerId: invalid })
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('INVALID_INPUT')
+      expect((error as AppError).message).toBe('AI 服务商无效')
+    }
+    let unknown: unknown
+    try {
+      await fixture.service.setProjectProvider(projectDb, { providerId: 'missing' })
+    } catch (caught) {
+      unknown = caught
+    }
+    expect(unknown).toBeInstanceOf(AppError)
+    expect((unknown as AppError).code).toBe('NOT_FOUND')
+    expect((unknown as AppError).message).toBe('AI 服务商不存在')
+    expect(readProjectSettings().raw).toBeNull()
+  })
+
+  it('resolves feature calls through the project provider while keeping model override precedence', async () => {
+    await fixture.service.setProjectProvider(projectDb, { providerId: 'p2' })
+
+    await expect(fixture.service.resolveForFeature('blueprint', projectDb)).resolves.toMatchObject(
+      { providerId: 'p2', model: 'model-p2' }
+    )
+    await expect(fixture.service.resolveForFeature('generation')).resolves.toMatchObject({
+      providerId: 'p1',
+      model: 'model-p1'
+    })
+
+    await fixture.service.setFeatureModel({ feature: 'blueprint', model: 'global-bp' })
+    await expect(fixture.service.resolveForFeature('blueprint', projectDb)).resolves.toMatchObject(
+      { providerId: 'p2', model: 'global-bp' }
+    )
+    await fixture.service.setProjectFeatureModel(projectDb, {
+      feature: 'blueprint',
+      model: 'project-bp'
+    })
+    await expect(fixture.service.resolveForFeature('blueprint', projectDb)).resolves.toMatchObject(
+      { providerId: 'p2', model: 'project-bp' }
+    )
+    await expect(fixture.service.resolve()).resolves.toMatchObject({
+      providerId: 'p1',
+      model: 'model-p1'
+    })
+
+    await fixture.service.setProviderEnabled('p2', false)
+    await expect(fixture.service.resolveForFeature('blueprint', projectDb)).rejects.toMatchObject({
+      code: 'AI_NOT_CONFIGURED',
+      message: 'AI 服务商已停用，请启用或选择其它默认服务商'
+    })
+    await fixture.service.setProviderEnabled('p2', true)
+    await fixture.service.deleteProvider('p2')
+    await expect(fixture.service.resolveForFeature('blueprint', projectDb)).rejects.toMatchObject({
+      code: 'AI_NOT_CONFIGURED',
+      message: '未找到指定的 AI 服务商'
+    })
+
+    await fixture.service.setProjectProvider(projectDb, { providerId: null })
+    await expect(fixture.service.resolveForFeature('blueprint', projectDb)).resolves.toMatchObject(
+      { providerId: 'p1', model: 'project-bp' }
+    )
+  })
+})

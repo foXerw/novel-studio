@@ -12,7 +12,9 @@ import {
   type AiSettingsView,
   type SetAiFeatureModelInput,
   type AiRetryPolicyView,
-  type SetAiRetryPolicyInput
+  type SetAiRetryPolicyInput,
+  type ProjectProviderView,
+  type SetProjectProviderInput
 } from '@novel-studio/core'
 import type { SqliteDatabase } from '../db/sqlite'
 import type { SecretStore } from '../secrets/secretStore'
@@ -29,6 +31,7 @@ const DEFAULT_PROVIDER_SETTING_KEY = 'ai.defaultProviderId'
 export const FEATURE_MODELS_SETTING_KEY = 'ai.featureModels'
 export const FEATURE_MODEL_INVALID_MESSAGE = '模型名称不能为空且不超过 100 字'
 export const FEATURE_INVALID_MESSAGE = 'AI 功能无效'
+export const PROJECT_PROVIDER_INVALID_MESSAGE = 'AI 服务商无效'
 
 interface ProviderRow {
   id: string
@@ -335,9 +338,54 @@ export class AiSettingsService {
   }
 
   /**
-   * Resolves the default provider using the feature's model override:
-   * project override (when a project database is supplied) beats the global
-   * override, which beats the provider's default model.
+   * Reads the project's own provider selection (`project.ai_settings_json.providerId`)
+   * plus the provider that actually applies: the project provider when set,
+   * otherwise the global default provider.
+   */
+  async getProjectProvider(projectDb: SqliteDatabase): Promise<ProjectProviderView> {
+    const projectProviderId = this.readProjectProviderId(projectDb)
+    return {
+      projectProviderId,
+      effectiveProviderId: projectProviderId ?? this.getDefaultProviderId()
+    }
+  }
+
+  /**
+   * Selects (`providerId` string) or clears (`providerId: null`) the project
+   * provider while preserving every other key in `project.ai_settings_json`.
+   */
+  async setProjectProvider(
+    projectDb: SqliteDatabase,
+    input: SetProjectProviderInput
+  ): Promise<ProjectProviderView> {
+    let providerId: string | null = null
+    if (input.providerId !== null) {
+      const trimmed = input.providerId.trim()
+      if (trimmed.length === 0 || trimmed.length > 100) {
+        throw new AppError('INVALID_INPUT', PROJECT_PROVIDER_INVALID_MESSAGE)
+      }
+      if (this.findProvider(trimmed) === null) {
+        throw new AppError('NOT_FOUND', 'AI 服务商不存在')
+      }
+      providerId = trimmed
+    }
+    const settings = this.readProjectSettingsJson(projectDb)
+    if (providerId === null) {
+      delete settings.providerId
+    } else {
+      settings.providerId = providerId
+    }
+    projectDb
+      .prepare('UPDATE project SET ai_settings_json = ?, updated_at = ?')
+      .run(JSON.stringify(settings), nowIso())
+    return this.getProjectProvider(projectDb)
+  }
+
+  /**
+   * Resolves the provider using the project's provider selection (when a
+   * project database is supplied) or the global default provider, plus the
+   * feature's model override: project override beats the global override,
+   * which beats the provider's default model.
    */
   async resolveForFeature(
     feature: AiRoutingFeature,
@@ -346,10 +394,15 @@ export class AiSettingsService {
     if (!isRoutingFeature(feature)) {
       throw new AppError('INVALID_INPUT', FEATURE_INVALID_MESSAGE)
     }
+    const projectProviderId =
+      projectDb === undefined ? null : this.readProjectProviderId(projectDb)
     const projectOverride =
       projectDb === undefined ? undefined : this.readProjectFeatureModels(projectDb)[feature]
     const globalOverride = this.readFeatureModels()[feature]
-    return this.resolve(undefined, projectOverride ?? globalOverride ?? undefined)
+    return this.resolve(
+      projectProviderId ?? undefined,
+      projectOverride ?? globalOverride ?? undefined
+    )
   }
 
   /**
@@ -518,6 +571,15 @@ export class AiSettingsService {
     } catch {
       return {}
     }
+  }
+
+  private readProjectProviderId(projectDb: SqliteDatabase): string | null {
+    const raw = this.readProjectSettingsJson(projectDb).providerId
+    if (typeof raw !== 'string') {
+      return null
+    }
+    const trimmed = raw.trim()
+    return trimmed.length > 0 && trimmed.length <= 100 ? trimmed : null
   }
 
   private readProjectFeatureModels(
