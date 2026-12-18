@@ -155,6 +155,8 @@ import type {
   ReviewIssueView,
   ReviewRunView,
   BackupAutoBackupView,
+  ExportSnapshotInput,
+  PdfLayoutOptions,
   RestoreAuditView,
   SetBackupAutoBackupInput,
   SetBackupPinnedInput,
@@ -1563,6 +1565,30 @@ export const SetBackupAutoBackupInputSchema: z.ZodType<SetBackupAutoBackupInput>
     autoBackup: z.boolean()
   })
   .strict()
+
+export const PdfLayoutOptionsSchema: z.ZodType<PdfLayoutOptions> = z
+  .object({
+    bodyFontSize: z.number().int().min(10).max(18),
+    marginX: z.number().int().min(40).max(100),
+    marginY: z.number().int().min(40).max(120)
+  })
+  .strict()
+
+export const ExportSnapshotInputSchema: z.ZodType<ExportSnapshotInput> = z
+  .object({
+    format: ExportFormatSchema,
+    pdfLayout: PdfLayoutOptionsSchema.optional()
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.pdfLayout !== undefined && value.format !== 'pdf') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'PDF 版式仅适用于 PDF 导出',
+        path: ['pdfLayout']
+      })
+    }
+  })
 
 export const RestoreAuditViewSchema: z.ZodType<RestoreAuditView> = z
   .object({

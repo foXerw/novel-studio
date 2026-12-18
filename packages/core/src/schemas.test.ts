@@ -59,6 +59,8 @@ import type {
   ReviewInboxView,
   ReviewInboxVolumeView,
   ReviewIssueView,
+  ExportSnapshotInput,
+  PdfLayoutOptions,
   RestoreAuditView,
   ReviewRunView,
   SaveModelPriceInput,
@@ -144,6 +146,8 @@ import {
   ReviewInboxViewSchema,
   ReviewInboxVolumeViewSchema,
   ReviewIssueViewSchema,
+  ExportSnapshotInputSchema,
+  PdfLayoutOptionsSchema,
   RestoreAuditViewSchema,
   ReviewRunViewSchema,
   SaveModelPriceInputSchema,
@@ -3325,6 +3329,65 @@ describe('BackupAutoBackupViewSchema / SetBackupAutoBackupInputSchema (M20)', ()
     for (const shape of [{}, { autoBackup: 'yes' }, { autoBackup: 1 }, { autoBackup: null }, { autoBackup: true, extra: true }, null, []]) {
       expect(BackupAutoBackupViewSchema.safeParse(shape).success).toBe(false)
       expect(SetBackupAutoBackupInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('PdfLayoutOptionsSchema / ExportSnapshotInputSchema (M23)', () => {
+  it('accepts in-range integer layout values and snapshot inputs', () => {
+    const layout: PdfLayoutOptions = { bodyFontSize: 12, marginX: 64, marginY: 72 }
+    expect(PdfLayoutOptionsSchema.parse(layout)).toEqual(layout)
+    expect(PdfLayoutOptionsSchema.parse({ bodyFontSize: 10, marginX: 40, marginY: 40 })).toEqual({
+      bodyFontSize: 10,
+      marginX: 40,
+      marginY: 40
+    })
+    expect(
+      PdfLayoutOptionsSchema.parse({ bodyFontSize: 18, marginX: 100, marginY: 120 })
+    ).toEqual({ bodyFontSize: 18, marginX: 100, marginY: 120 })
+    const input: ExportSnapshotInput = { format: 'pdf', pdfLayout: layout }
+    expect(ExportSnapshotInputSchema.parse(input)).toEqual(input)
+    expect(ExportSnapshotInputSchema.parse({ format: 'pdf' })).toEqual({ format: 'pdf' })
+    for (const format of ['markdown', 'json', 'docx', 'epub'] as const) {
+      expect(ExportSnapshotInputSchema.parse({ format })).toEqual({ format })
+    }
+  })
+
+  it('rejects out-of-range, fractional, mistyped, partial, and extra layout fields', () => {
+    for (const shape of [
+      { bodyFontSize: 9, marginX: 64, marginY: 72 },
+      { bodyFontSize: 19, marginX: 64, marginY: 72 },
+      { bodyFontSize: 12.5, marginX: 64, marginY: 72 },
+      { bodyFontSize: 12, marginX: 39, marginY: 72 },
+      { bodyFontSize: 12, marginX: 101, marginY: 72 },
+      { bodyFontSize: 12, marginX: 64, marginY: 39 },
+      { bodyFontSize: 12, marginX: 64, marginY: 121 },
+      { bodyFontSize: '12', marginX: 64, marginY: 72 },
+      { bodyFontSize: 12, marginX: 64 },
+      { bodyFontSize: 12, marginX: 64, marginY: 72, extra: true },
+      null,
+      []
+    ]) {
+      expect(PdfLayoutOptionsSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+
+  it('rejects pdfLayout for non-pdf formats, invalid formats, and unknown snapshot fields', () => {
+    const layout = { bodyFontSize: 12, marginX: 64, marginY: 72 }
+    for (const shape of [
+      { format: 'markdown', pdfLayout: layout },
+      { format: 'json', pdfLayout: layout },
+      { format: 'docx', pdfLayout: layout },
+      { format: 'epub', pdfLayout: layout },
+      { format: 'pdf', pdfLayout: null },
+      { format: 'pdf', pdfLayout: { bodyFontSize: 99, marginX: 64, marginY: 72 } },
+      { format: 'html' },
+      { format: 'pdf', extra: true },
+      {},
+      null,
+      []
+    ]) {
+      expect(ExportSnapshotInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

@@ -54,6 +54,8 @@ import type {
   SetAiFeatureModelInput,
   SetAiRetryPolicyInput,
   BackupAutoBackupView,
+  ExportSnapshotInput,
+  PdfLayoutOptions,
   RestoreAuditView,
   SetBackupAutoBackupInput,
   SetBackupPinnedInput,
@@ -295,7 +297,7 @@ export type IpcContract = {
   [IpcChannels.reviewsInboxDismissMany]: IpcMethod<DismissInboxManyInput, ReviewInboxView>
   [IpcChannels.candidatesAccept]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.candidatesReject]: IpcMethod<{ candidateId: string }, ChapterReviewView>
-  [IpcChannels.exportsSnapshot]: IpcMethod<{ format: ExportFormat }, ExportResultView>
+  [IpcChannels.exportsSnapshot]: IpcMethod<ExportSnapshotInput, ExportResultView>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
   [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
   [IpcChannels.storyDoctorPropose]: IpcMethod<{ message: string }, JobRecord>

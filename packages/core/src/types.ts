@@ -830,6 +830,23 @@ export interface ReviewInboxView {
   staleChapterCount: number
 }
 
+/** Layout overrides for PDF publishing exports (points). */
+export interface PdfLayoutOptions {
+  /** Body font size in points (10–18, default 12). */
+  bodyFontSize: number
+  /** Left/right page margin in points (40–100, default 64). */
+  marginX: number
+  /** Top/bottom page margin in points (40–120, default 72). */
+  marginY: number
+}
+
+/** Input for creating a canon export snapshot. */
+export interface ExportSnapshotInput {
+  format: ExportFormat
+  /** Optional PDF layout; only allowed when `format` is `'pdf'`. */
+  pdfLayout?: PdfLayoutOptions
+}
+
 /** Result of a successful canon snapshot export. */
 export interface ExportResultView {
   id: string
