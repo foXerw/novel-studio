@@ -1066,6 +1066,19 @@ export interface SetBackupAutoBackupInput {
   autoBackup: boolean
 }
 
+/** One recorded successful restore from a backup (library-level audit trail). */
+export interface RestoreAuditView {
+  id: string
+  projectId: string
+  backupId: string
+  backupReason: BackupReason
+  backupFileName: string
+  backupCreatedAt: string
+  /** Id of the `pre_restore` snapshot created by this restore, when recorded. */
+  preRestoreBackupId: string | null
+  restoredAt: string
+}
+
 // ---------------------------------------------------------------------------
 // Cost, budgets, and multi-provider management (M11)
 // ---------------------------------------------------------------------------

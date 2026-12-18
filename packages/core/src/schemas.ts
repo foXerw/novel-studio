@@ -155,6 +155,7 @@ import type {
   ReviewIssueView,
   ReviewRunView,
   BackupAutoBackupView,
+  RestoreAuditView,
   SetBackupAutoBackupInput,
   SetBackupPinnedInput,
   SetBackupRetentionInput,
@@ -1560,6 +1561,19 @@ export const BackupAutoBackupViewSchema: z.ZodType<BackupAutoBackupView> = z
 export const SetBackupAutoBackupInputSchema: z.ZodType<SetBackupAutoBackupInput> = z
   .object({
     autoBackup: z.boolean()
+  })
+  .strict()
+
+export const RestoreAuditViewSchema: z.ZodType<RestoreAuditView> = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    backupId: z.string().min(1),
+    backupReason: BackupReasonSchema,
+    backupFileName: z.string().min(1),
+    backupCreatedAt: z.string(),
+    preRestoreBackupId: z.string().min(1).nullable(),
+    restoredAt: z.string()
   })
   .strict()
 

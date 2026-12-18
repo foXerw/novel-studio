@@ -59,6 +59,7 @@ import type {
   ReviewInboxView,
   ReviewInboxVolumeView,
   ReviewIssueView,
+  RestoreAuditView,
   ReviewRunView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
@@ -143,6 +144,7 @@ import {
   ReviewInboxViewSchema,
   ReviewInboxVolumeViewSchema,
   ReviewIssueViewSchema,
+  RestoreAuditViewSchema,
   ReviewRunViewSchema,
   SaveModelPriceInputSchema,
   SaveProjectBudgetInputSchema,
@@ -3257,6 +3259,55 @@ describe('AiRetryPolicyViewSchema / SetAiRetryPolicyInputSchema (M19)', () => {
     for (const shape of [{}, { maxRetries: 1, extra: true }, null, []]) {
       expect(AiRetryPolicyViewSchema.safeParse(shape).success).toBe(false)
       expect(SetAiRetryPolicyInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('RestoreAuditViewSchema (M22)', () => {
+  const validAudit: RestoreAuditView = {
+    id: 'audit-1',
+    projectId: 'p1',
+    backupId: 'backup-1',
+    backupReason: 'manual',
+    backupFileName: 'manual-2026-01-02.db',
+    backupCreatedAt: '2026-01-02T12:00:00.000Z',
+    preRestoreBackupId: 'backup-2',
+    restoredAt: '2026-01-03T12:00:00.000Z'
+  }
+
+  it('accepts every backup reason and a null pre-restore snapshot id', () => {
+    expect(RestoreAuditViewSchema.parse(validAudit)).toEqual(validAudit)
+    for (const reason of BACKUP_REASONS) {
+      expect(RestoreAuditViewSchema.parse({ ...validAudit, backupReason: reason })).toEqual({
+        ...validAudit,
+        backupReason: reason
+      })
+    }
+    expect(
+      RestoreAuditViewSchema.parse({ ...validAudit, preRestoreBackupId: null })
+    ).toEqual({ ...validAudit, preRestoreBackupId: null })
+  })
+
+  it('rejects invalid reasons, blank fields, mistyped values, missing fields, and unknown keys', () => {
+    const withoutPreRestore: Partial<RestoreAuditView> = { ...validAudit }
+    delete withoutPreRestore.preRestoreBackupId
+    const invalidShapes: unknown[] = [
+      {},
+      { ...validAudit, id: '' },
+      { ...validAudit, projectId: '' },
+      { ...validAudit, backupId: '' },
+      { ...validAudit, backupReason: 'hourly' },
+      { ...validAudit, backupFileName: '' },
+      { ...validAudit, backupCreatedAt: 1 },
+      { ...validAudit, preRestoreBackupId: '' },
+      { ...validAudit, restoredAt: null },
+      withoutPreRestore,
+      { ...validAudit, extra: true },
+      null,
+      []
+    ]
+    for (const shape of invalidShapes) {
+      expect(RestoreAuditViewSchema.safeParse(shape).success).toBe(false)
     }
   })
 })
