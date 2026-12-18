@@ -2432,3 +2432,183 @@ describe('StoryDoctorRepository.undoRun', () => {
     }
   })
 })
+
+describe('StoryDoctorRepository batch actions', () => {
+  function makeSuppressRun(fixture: Fixture, message = '移除灵视'): string {
+    return fixture.repo.createRun(
+      makeRunInput(
+        [
+          makeProposal({
+            action: 'suppress',
+            chapterId: CHAPTER_1,
+            factId: 'fact-ability',
+            reason: '林昼没有灵视'
+          })
+        ],
+        { message }
+      )
+    )
+  }
+
+  function makeAssertRun(fixture: Fixture, message = '补充能力'): string {
+    return fixture.repo.createRun(
+      makeRunInput(
+        [
+          makeProposal({
+            action: 'assert',
+            chapterId: CHAPTER_1,
+            factId: null,
+            assertion: {
+              subjectId: HERO_ID,
+              predicate: 'has_ability',
+              objectId: null,
+              value: '预知'
+            },
+            reason: '补充预知能力'
+          })
+        ],
+        { message }
+      )
+    )
+  }
+
+  it('applies several proposed runs sequentially in one transaction', () => {
+    const fixture = createFixture()
+    try {
+      seedLedgerFacts(fixture)
+      const sqlite = fixture.sqlite
+      const runA = makeSuppressRun(fixture, '第一次移除灵视')
+      const runB = makeAssertRun(fixture)
+
+      fixture.repo.applyRuns([runA, runB])
+
+      const runRowA = readRun(sqlite, runA)!
+      const runRowB = readRun(sqlite, runB)!
+      expect(runRowA.status).toBe('applied')
+      expect(runRowB.status).toBe('applied')
+      expect(expectIsoTimestamp(runRowA.resolved_at)).toBe(runRowA.resolved_at)
+      expect(runRowA.resolved_at).toBe(runRowB.resolved_at)
+      expect(readProposals(sqlite, runA).map((row) => row.status)).toEqual(['applied'])
+      expect(readProposals(sqlite, runB).map((row) => row.status)).toEqual(['applied'])
+      expect(readProposals(sqlite, runA)[0]!.override_id).toEqual(expect.any(String))
+      expect(readProposals(sqlite, runB)[0]!.change_set_id).toEqual(expect.any(String))
+      expect(findFactById(readFacts(sqlite), 'fact-ability').status).toBe('retconned')
+      expect(readOverrides(sqlite).map((row) => row.status)).toEqual(['active', 'active'])
+      expect(readChangeSets(sqlite)).toHaveLength(2)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rolls back every earlier run when a later run fails validation', () => {
+    const fixture = createFixture()
+    try {
+      seedLedgerFacts(fixture)
+      const sqlite = fixture.sqlite
+      const validRun = makeSuppressRun(fixture)
+      const conflictingRun = fixture.repo.createRun(
+        makeRunInput([
+          makeProposal({
+            action: 'replace',
+            chapterId: CHAPTER_1,
+            factId: 'fact-status',
+            patch: { value: '潜行' },
+            reason: '状态应为潜行'
+          }),
+          makeProposal({
+            action: 'suppress',
+            chapterId: CHAPTER_2,
+            factId: 'fact-status',
+            reason: '状态不应保留'
+          })
+        ])
+      )
+
+      const error = captureError(() => fixture.repo.applyRuns([validRun, conflictingRun]))
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(readRun(sqlite, validRun)!.status).toBe('proposed')
+      expect(readRun(sqlite, conflictingRun)!.status).toBe('proposed')
+      expect(readProposals(sqlite, validRun).map((row) => row.status)).toEqual(['proposed'])
+      expect(readOverrides(sqlite)).toEqual([])
+      expect(readChangeSets(sqlite)).toEqual([])
+      expect(findFactById(readFacts(sqlite), 'fact-ability').status).toBe('active')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects batch apply when a later run is missing or not proposed, rolling back earlier runs', () => {
+    const fixture = createFixture()
+    try {
+      seedLedgerFacts(fixture)
+      const sqlite = fixture.sqlite
+      const firstRun = makeSuppressRun(fixture)
+      const rejectedRun = makeAssertRun(fixture)
+      fixture.repo.rejectRun(rejectedRun)
+
+      const notProposed = captureError(() => fixture.repo.applyRuns([firstRun, rejectedRun]))
+      expect(notProposed.code).toBe('INVALID_INPUT')
+      expect(notProposed.message).toBe('只能应用待处理的提案')
+      expect(readRun(sqlite, firstRun)!.status).toBe('proposed')
+      expect(readOverrides(sqlite)).toEqual([])
+
+      const missing = captureError(() => fixture.repo.applyRuns([firstRun, 'missing-run']))
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('提案不存在')
+      expect(readRun(sqlite, firstRun)!.status).toBe('proposed')
+      expect(readProposals(sqlite, firstRun).map((row) => row.status)).toEqual(['proposed'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects several proposed runs in one transaction without touching the ledger', () => {
+    const fixture = createFixture()
+    try {
+      seedLedgerFacts(fixture)
+      const sqlite = fixture.sqlite
+      const runA = makeSuppressRun(fixture, '第一次移除灵视')
+      const runB = makeAssertRun(fixture)
+
+      fixture.repo.rejectRuns([runA, runB])
+
+      const runRowA = readRun(sqlite, runA)!
+      const runRowB = readRun(sqlite, runB)!
+      expect(runRowA.status).toBe('rejected')
+      expect(runRowB.status).toBe('rejected')
+      expect(expectIsoTimestamp(runRowA.resolved_at)).toBe(runRowA.resolved_at)
+      expect(runRowA.resolved_at).toBe(runRowB.resolved_at)
+      expect(readProposals(sqlite, runA).map((row) => row.status)).toEqual(['rejected'])
+      expect(readProposals(sqlite, runB).map((row) => row.status)).toEqual(['rejected'])
+      expect(readOverrides(sqlite)).toEqual([])
+      expect(readChangeSets(sqlite)).toEqual([])
+      expect(readFacts(sqlite).map((row) => row.status)).toEqual(['active', 'active', 'active'])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects batch reject when a later run is missing or not proposed, rolling back earlier runs', () => {
+    const fixture = createFixture()
+    try {
+      seedLedgerFacts(fixture)
+      const sqlite = fixture.sqlite
+      const firstRun = makeSuppressRun(fixture)
+      const appliedRun = makeAssertRun(fixture)
+      fixture.repo.applyRun(appliedRun)
+
+      const notProposed = captureError(() => fixture.repo.rejectRuns([firstRun, appliedRun]))
+      expect(notProposed.code).toBe('INVALID_INPUT')
+      expect(notProposed.message).toBe('只能拒绝待处理的提案')
+      expect(readRun(sqlite, firstRun)!.status).toBe('proposed')
+      expect(readProposals(sqlite, firstRun).map((row) => row.status)).toEqual(['proposed'])
+
+      const missing = captureError(() => fixture.repo.rejectRuns([firstRun, 'missing-run']))
+      expect(missing.code).toBe('NOT_FOUND')
+      expect(missing.message).toBe('提案不存在')
+      expect(readRun(sqlite, firstRun)!.status).toBe('proposed')
+    } finally {
+      dispose(fixture)
+    }
+  })
+})

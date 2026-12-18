@@ -1349,7 +1349,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(98)
+    expect(channels).toHaveLength(99)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -4463,6 +4463,102 @@ describe('createIpcHandlers', () => {
         error: { code: 'NOT_FOUND', message: '提案不存在' }
       })
     }
+  })
+
+  it('batch-applies and batch-rejects story doctor runs through the batch channel', async () => {
+    seedStoryDoctorFixture(fixture)
+    const firstRunId = seedStoryDoctorRun(fixture, '批量移除灵视')
+    const doctor = new StoryDoctorRepository(fixture.activeDb)
+    const secondRunId = doctor.createRun({
+      message: '批量补充潜行状态',
+      interpretation: '补充林昼的潜行状态',
+      model: 'test-model',
+      promptVersionId: null,
+      inputTokens: 10,
+      outputTokens: 5,
+      proposals: [
+        {
+          chapterId: 'c1',
+          action: 'assert',
+          factId: null,
+          patch: null,
+          assertion: {
+            subjectId: 'entity-hero',
+            predicate: 'status',
+            objectId: null,
+            value: '潜行'
+          },
+          reason: '补充潜行状态',
+          explanation: '作者说明林昼此时处于潜行状态',
+          confidence: 0.8
+        }
+      ]
+    })
+    const thirdRunId = seedStoryDoctorRun(fixture, '批量拒绝一')
+    const fourthRunId = seedStoryDoctorRun(fixture, '批量拒绝二')
+
+    const applied = await fixture.handlers[IpcChannels.storyDoctorBatch]({
+      runIds: [firstRunId, secondRunId, firstRunId],
+      action: 'apply'
+    })
+    if (!applied.ok) {
+      throw new Error(`expected batch apply to succeed: ${JSON.stringify(applied.error)}`)
+    }
+    const appliedSummaries = applied.data as StoryDoctorRunSummaryView[]
+    expect(appliedSummaries.find((run) => run.id === firstRunId)).toMatchObject({
+      status: 'applied',
+      resolvedAt: expect.any(String)
+    })
+    expect(appliedSummaries.find((run) => run.id === secondRunId)).toMatchObject({
+      status: 'applied',
+      resolvedAt: expect.any(String)
+    })
+    expect(factStatus(fixture.activeDb, 'fact-ability')).toBe('retconned')
+
+    const rejected = await fixture.handlers[IpcChannels.storyDoctorBatch]({
+      runIds: [thirdRunId, fourthRunId],
+      action: 'reject'
+    })
+    if (!rejected.ok) {
+      throw new Error(`expected batch reject to succeed: ${JSON.stringify(rejected.error)}`)
+    }
+    const rejectedSummaries = rejected.data as StoryDoctorRunSummaryView[]
+    expect(rejectedSummaries.find((run) => run.id === thirdRunId)?.status).toBe('rejected')
+    expect(rejectedSummaries.find((run) => run.id === fourthRunId)?.status).toBe('rejected')
+    expect(rejectedSummaries.find((run) => run.id === firstRunId)?.status).toBe('applied')
+
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorBatch]({
+        runIds: [firstRunId, thirdRunId],
+        action: 'apply'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'INVALID_INPUT', message: '只能处理待处理的提案' }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorBatch]({
+        runIds: ['missing-run'],
+        action: 'reject'
+      })
+    ).toEqual({
+      ok: false,
+      error: { code: 'NOT_FOUND', message: '提案不存在' }
+    })
+
+    for (const payload of [
+      { runIds: [], action: 'apply' },
+      { runIds: ['run-1'], action: 'undo' },
+      { runIds: ['run-1'], action: 'apply', extra: true },
+      { runIds: 'run-1', action: 'apply' }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.storyDoctorBatch](payload)).toEqual(INVALID_INPUT)
+    }
+
+    fixture.registry.activeProject = null
+    expect(
+      await fixture.handlers[IpcChannels.storyDoctorBatch]({ runIds: ['run-1'], action: 'apply' })
+    ).toEqual(NO_ACTIVE_PROJECT)
   })
 
   it('lists chapter revisions and rolls back to a superseded canon revision through IPC', async () => {

@@ -57,6 +57,7 @@ import {
   SetBackupAutoBackupInputSchema,
   SetBackupPinnedInputSchema,
   SetBackupRetentionInputSchema,
+  StoryDoctorBatchInputSchema,
   StoryDoctorRunDetailViewSchema,
   StoryDoctorRunSummaryViewSchema,
   StyleProfileInputSchema,
@@ -1352,6 +1353,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       StoryDoctorRunInput,
       StoryDoctorRunDetailOutput,
       (input) => getRuntime().doctorService.undoRun(input.runId)
+    ),
+
+    [IpcChannels.storyDoctorBatch]: handle(
+      StoryDoctorBatchInputSchema,
+      StoryDoctorRunListOutput,
+      (input) => getRuntime().doctorService.batch(input)
     )
   }
 }

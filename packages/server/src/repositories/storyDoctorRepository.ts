@@ -25,7 +25,11 @@ import {
   summaries
 } from '../db/projectSchema'
 import type { SqliteDatabase } from '../db/sqlite'
-import { applyCorrectionInTx, undoCorrectionInTx } from './factOverrideRepository'
+import {
+  applyCorrectionInTx,
+  undoCorrectionInTx,
+  type FactOverrideTx
+} from './factOverrideRepository'
 
 /** One entity option supplied to the Story Doctor context builder. */
 export interface StoryDoctorEntityInfo {
@@ -593,7 +597,27 @@ export class StoryDoctorRepository {
   applyRun(runId: string): StoryDoctorRunDetailView {
     const now = nowIso()
     this.db.transaction((tx) => {
-      const run = tx
+      this.applyRunInTx(tx, runId, now)
+    })
+    return this.requireRunDetail(runId)
+  }
+
+  /**
+   * Applies several proposed runs sequentially inside one transaction. Any
+   * failure (missing/non-proposed run or a correction rule violation) rolls
+   * back every earlier run so a batch is all-or-nothing.
+   */
+  applyRuns(runIds: readonly string[]): void {
+    const now = nowIso()
+    this.db.transaction((tx) => {
+      for (const runId of runIds) {
+        this.applyRunInTx(tx, runId, now)
+      }
+    })
+  }
+
+  private applyRunInTx(tx: FactOverrideTx, runId: string, now: string): void {
+    const run = tx
         .select({ id: storyDoctorRuns.id, status: storyDoctorRuns.status })
         .from(storyDoctorRuns)
         .where(eq(storyDoctorRuns.id, runId))
@@ -648,8 +672,6 @@ export class StoryDoctorRepository {
         .set({ status: 'applied', resolvedAt: now })
         .where(eq(storyDoctorRuns.id, runId))
         .run()
-    })
-    return this.requireRunDetail(runId)
   }
 
   /**
@@ -659,7 +681,26 @@ export class StoryDoctorRepository {
   rejectRun(runId: string): StoryDoctorRunDetailView {
     const now = nowIso()
     this.db.transaction((tx) => {
-      const run = tx
+      this.rejectRunInTx(tx, runId, now)
+    })
+    return this.requireRunDetail(runId)
+  }
+
+  /**
+   * Rejects several proposed runs inside one transaction. Any missing or
+   * non-proposed run rolls back earlier status changes.
+   */
+  rejectRuns(runIds: readonly string[]): void {
+    const now = nowIso()
+    this.db.transaction((tx) => {
+      for (const runId of runIds) {
+        this.rejectRunInTx(tx, runId, now)
+      }
+    })
+  }
+
+  private rejectRunInTx(tx: FactOverrideTx, runId: string, now: string): void {
+    const run = tx
         .select({ id: storyDoctorRuns.id, status: storyDoctorRuns.status })
         .from(storyDoctorRuns)
         .where(eq(storyDoctorRuns.id, runId))
@@ -679,8 +720,6 @@ export class StoryDoctorRepository {
         .set({ status: 'rejected', resolvedAt: now })
         .where(eq(storyDoctorRuns.id, runId))
         .run()
-    })
-    return this.requireRunDetail(runId)
   }
 
   /**

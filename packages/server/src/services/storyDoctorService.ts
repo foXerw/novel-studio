@@ -5,6 +5,7 @@ import {
   type FactCorrectionRequest,
   type ImpactPreviewItem,
   type StoryDoctorAiCorrection,
+  type StoryDoctorBatchInput,
   type StoryDoctorProposalView,
   type StoryDoctorRunDetailView,
   type StoryDoctorRunSummaryView
@@ -266,5 +267,42 @@ export class StoryDoctorService {
   undoRun(runId: string): StoryDoctorRunDetailView {
     this.doctor.undoRun(runId)
     return this.getRun(runId)
+  }
+
+  /**
+   * Batch-applies or batch-rejects pending runs atomically. Run ids are
+   * deduplicated in order and every id is pre-validated (exists, still
+   * proposed) before any write; the repository transaction then applies or
+   * rejects them all-or-nothing. Returns the refreshed run summaries.
+   */
+  batch(input: StoryDoctorBatchInput): StoryDoctorRunSummaryView[] {
+    const uniqueIds: string[] = []
+    const seen = new Set<string>()
+    for (const runId of input.runIds) {
+      if (!seen.has(runId)) {
+        seen.add(runId)
+        uniqueIds.push(runId)
+      }
+    }
+    if (uniqueIds.length === 0) {
+      throw new AppError('INVALID_INPUT', '请选择要处理的提案')
+    }
+
+    for (const runId of uniqueIds) {
+      const run = this.doctor.getRun(runId)
+      if (run === null) {
+        throw new AppError('NOT_FOUND', RUN_NOT_FOUND_MESSAGE)
+      }
+      if (run.status !== 'proposed') {
+        throw new AppError('INVALID_INPUT', '只能处理待处理的提案')
+      }
+    }
+
+    if (input.action === 'apply') {
+      this.doctor.applyRuns(uniqueIds)
+    } else {
+      this.doctor.rejectRuns(uniqueIds)
+    }
+    return this.doctor.listRuns()
   }
 }

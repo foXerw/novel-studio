@@ -8,6 +8,7 @@ import {
   type NarrativeMode,
   type StoryDoctorAiCorrection,
   type StoryDoctorAiResult,
+  type StoryDoctorRunDetailView,
   type TruthStatus
 } from '@novel-studio/core'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1414,5 +1415,101 @@ describe('StoryDoctorService lifecycle', () => {
       const error = captureError(action)
       expectAppError(error, 'NOT_FOUND', '提案不存在')
     }
+  })
+})
+
+describe('StoryDoctorService batch', () => {
+  async function proposeSuppressAndAssert(
+    fixture: Fixture,
+    provider: FakeAiProvider
+  ): Promise<{
+    suppressRun: StoryDoctorRunDetailView
+    assertRun: StoryDoctorRunDetailView
+  }> {
+    provider.enqueue({ interpretation: '移除灵视设定', corrections: [makeSuppress()] })
+    const suppressRun = await fixture.service.propose({
+      message: '移除灵视',
+      provider,
+      model: 'test-model'
+    })
+    provider.enqueue({ interpretation: '补充林昼位置', corrections: [makeAssert()] })
+    const assertRun = await fixture.service.propose({
+      message: '补充位置',
+      provider,
+      model: 'test-model'
+    })
+    return { suppressRun, assertRun }
+  }
+
+  it('applies several proposed runs, dedupes run ids, and returns refreshed summaries', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    const { suppressRun, assertRun } = await proposeSuppressAndAssert(fixture, provider)
+
+    const runs = fixture.service.batch({
+      runIds: [assertRun.id, suppressRun.id, assertRun.id],
+      action: 'apply'
+    })
+    expect(runs.map((run) => run.id).sort()).toEqual([suppressRun.id, assertRun.id].sort())
+    expect(runs.find((run) => run.id === suppressRun.id)).toMatchObject({
+      status: 'applied',
+      resolvedAt: expect.any(String)
+    })
+    expect(runs.find((run) => run.id === assertRun.id)).toMatchObject({
+      status: 'applied',
+      resolvedAt: expect.any(String)
+    })
+    expect(fixture.service.getRun(suppressRun.id)).toMatchObject({
+      status: 'applied',
+      impacts: []
+    })
+    expect(fixture.service.getRun(assertRun.id).status).toBe('applied')
+
+    // Each applied run keeps its normal undo lifecycle.
+    expect(fixture.service.undoRun(suppressRun.id).status).toBe('undone')
+    expect(fixture.service.getRun(assertRun.id).status).toBe('applied')
+  })
+
+  it('validates the selection before writing and rejects empty, missing, and non-proposed runs', async () => {
+    const fixture = createFixture()
+    const provider = new FakeAiProvider()
+    const { suppressRun, assertRun } = await proposeSuppressAndAssert(fixture, provider)
+
+    expectAppError(
+      captureError(() => fixture.service.batch({ runIds: [], action: 'reject' })),
+      'INVALID_INPUT',
+      '请选择要处理的提案'
+    )
+    expectAppError(
+      captureError(() =>
+        fixture.service.batch({ runIds: [assertRun.id, 'missing-run'], action: 'reject' })
+      ),
+      'NOT_FOUND',
+      '提案不存在'
+    )
+    expect(fixture.service.getRun(assertRun.id).status).toBe('proposed')
+
+    expect(fixture.service.applyRun(suppressRun.id).status).toBe('applied')
+    expectAppError(
+      captureError(() =>
+        fixture.service.batch({ runIds: [assertRun.id, suppressRun.id], action: 'reject' })
+      ),
+      'INVALID_INPUT',
+      '只能处理待处理的提案'
+    )
+    expect(fixture.service.getRun(assertRun.id).status).toBe('proposed')
+
+    const rejected = fixture.service.batch({
+      runIds: [assertRun.id, assertRun.id],
+      action: 'reject'
+    })
+    expect(rejected.find((run) => run.id === assertRun.id)).toMatchObject({ status: 'rejected' })
+    expect(fixture.service.getRun(assertRun.id).impacts).toEqual([])
+
+    expectAppError(
+      captureError(() => fixture.service.batch({ runIds: [suppressRun.id], action: 'apply' })),
+      'INVALID_INPUT',
+      '只能处理待处理的提案'
+    )
   })
 })
