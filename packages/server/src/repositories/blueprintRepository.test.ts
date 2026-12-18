@@ -818,3 +818,426 @@ describe('BlueprintRepository chapter lock', () => {
     }
   })
 })
+
+describe('BlueprintRepository plan structure editing', () => {
+  function itemsOf(view: ReturnType<BlueprintRepository['saveDraft']>, parentId: string | null) {
+    return view.planItems
+      .filter((item) => item.parentId === parentId)
+      .sort((a, b) => a.order - b.order)
+  }
+
+  function insertMaterializedVolume(fixture: RepositoryFixture, volumeId: string, title: string): void {
+    const now = nowIso()
+    fixture.sqlite
+      .prepare<[string, string, number, string, string]>(
+        'INSERT INTO volumes (id, title, "order", created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(volumeId, title, 0, now, now)
+  }
+
+  it('adds a root volume appended after existing siblings with user source and proposed status', () => {
+    const fixture = createFixture()
+    try {
+      fixture.repo.saveDraft(makeDraft())
+      const added = fixture.repo.addPlanItem({
+        parentId: null,
+        level: 'volume',
+        title: '第二卷 新篇',
+        summary: '新卷摘要',
+        beats: ['开场', '转折']
+      })
+
+      const volume = added.planItems.find((item) => item.title === '第二卷 新篇')!
+      expect(volume).toMatchObject({
+        parentId: null,
+        level: 'volume',
+        summary: '新卷摘要',
+        beats: ['开场', '转折'],
+        status: 'proposed',
+        order: 1
+      })
+      expect(BlueprintViewSchema.safeParse(added).success).toBe(true)
+      const row = fixture.sqlite
+        .prepare<[string], { source: string; version: number }>(
+          'SELECT source, version FROM plan_items WHERE id = ?'
+        )
+        .get(volume.id)
+      expect(row).toEqual({ source: 'user', version: 1 })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('appends chapters under a volume and supports arc nodes with their own chapter children', () => {
+    const fixture = createFixture()
+    try {
+      const original = fixture.repo.saveDraft(makeDraft())
+      const volume = original.planItems.find((item) => item.level === 'volume')!
+
+      const withChapter = fixture.repo.addPlanItem({
+        parentId: volume.id,
+        level: 'chapter',
+        title: '第三章 新章'
+      })
+      const chapter = withChapter.planItems.find((item) => item.title === '第三章 新章')!
+      expect(chapter).toMatchObject({
+        parentId: volume.id,
+        level: 'chapter',
+        summary: '',
+        beats: [],
+        order: 2
+      })
+
+      const withArc = fixture.repo.addPlanItem({
+        parentId: volume.id,
+        level: 'arc',
+        title: '第一条弧线'
+      })
+      const arc = withArc.planItems.find((item) => item.title === '第一条弧线')!
+      expect(arc).toMatchObject({ parentId: volume.id, level: 'arc', order: 3 })
+
+      const withArcChapter = fixture.repo.addPlanItem({
+        parentId: arc.id,
+        level: 'chapter',
+        title: '弧线章节',
+        beats: ['弧章节拍']
+      })
+      const arcChapter = withArcChapter.planItems.find((item) => item.title === '弧线章节')!
+      expect(arcChapter).toMatchObject({
+        parentId: arc.id,
+        level: 'chapter',
+        beats: ['弧章节拍'],
+        order: 0
+      })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects invalid plan hierarchy without writing any row', () => {
+    const fixture = createFixture()
+    try {
+      const original = fixture.repo.saveDraft(makeDraft())
+      const volume = original.planItems.find((item) => item.level === 'volume')!
+      const chapter = original.planItems.find((item) => item.level === 'chapter')!
+      const before = countRows(fixture.sqlite, 'plan_items')
+
+      const cases: Array<{ parentId: string | null; level: 'volume' | 'arc' | 'chapter' }> = [
+        { parentId: null, level: 'arc' },
+        { parentId: null, level: 'chapter' },
+        { parentId: volume.id, level: 'volume' },
+        { parentId: chapter.id, level: 'chapter' },
+        { parentId: chapter.id, level: 'arc' }
+      ]
+      for (const input of cases) {
+        const error = captureAppError(() =>
+          fixture.repo.addPlanItem({ ...input, title: '无效节点' })
+        )
+        expect(error.code).toBe('INVALID_INPUT')
+        expect(error.message).toBe('规划层级无效')
+      }
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(before)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects unknown parents and blank titles when adding', () => {
+    const fixture = createFixture()
+    try {
+      fixture.repo.saveDraft(makeDraft())
+      const before = countRows(fixture.sqlite, 'plan_items')
+
+      const missingParent = captureAppError(() =>
+        fixture.repo.addPlanItem({ parentId: 'missing', level: 'chapter', title: '新章' })
+      )
+      expect(missingParent.code).toBe('NOT_FOUND')
+      expect(missingParent.message).toBe('父规划项不存在')
+
+      const blankTitle = captureAppError(() =>
+        fixture.repo.addPlanItem({ parentId: null, level: 'volume', title: '   ' })
+      )
+      expect(blankTitle.code).toBe('INVALID_INPUT')
+      expect(blankTitle.message).toBe('规划标题不能为空')
+
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(before)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('deletes a leaf node and renumbers remaining siblings densely', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapters = itemsOf(view, volume.id)
+      expect(chapters.map((item) => [item.title, item.order])).toEqual([
+        ['第一章 雨夜低语', 0],
+        ['第二章 无光之城', 1]
+      ])
+
+      const afterDelete = fixture.repo.deletePlanItem(chapters[0].id)
+      expect(afterDelete.planItems.find((item) => item.id === chapters[0].id)).toBeUndefined()
+      expect(itemsOf(afterDelete, volume.id).map((item) => [item.title, item.order])).toEqual([
+        ['第二章 无光之城', 0]
+      ])
+      expect(BlueprintViewSchema.safeParse(afterDelete).success).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('deletes a whole subtree and cascades plan revisions', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapters = itemsOf(view, volume.id)
+      const now = nowIso()
+      fixture.sqlite
+        .prepare<[string, string, number, string, string, string, string]>(
+          `INSERT INTO plan_revisions (id, plan_item_id, version, content_json, status, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run('rev-1', chapters[0].id, 1, '{}', 'proposed', 'user', now)
+      const arcView = fixture.repo.addPlanItem({
+        parentId: volume.id,
+        level: 'arc',
+        title: '待删弧线'
+      })
+      const arc = arcView.planItems.find((item) => item.title === '待删弧线')!
+      const leafView = fixture.repo.addPlanItem({
+        parentId: arc.id,
+        level: 'chapter',
+        title: '弧下章节'
+      })
+      const leaf = leafView.planItems.find((item) => item.title === '弧下章节')!
+
+      const afterDelete = fixture.repo.deletePlanItem(volume.id)
+      expect(afterDelete.planItems).toHaveLength(0)
+      expect(afterDelete.planItems.find((item) => item.id === leaf.id)).toBeUndefined()
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(0)
+      expect(countRows(fixture.sqlite, 'plan_revisions')).toBe(0)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('renumbers non-dense sibling orders densely after delete', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapters = itemsOf(view, volume.id)
+      fixture.sqlite
+        .prepare<[number, string]>('UPDATE plan_items SET "order" = ? WHERE id = ?')
+        .run(10, chapters[1].id)
+
+      const afterDelete = fixture.repo.deletePlanItem(chapters[0].id)
+      expect(itemsOf(afterDelete, volume.id).map((item) => [item.title, item.order])).toEqual([
+        ['第二章 无光之城', 0]
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects deleting an unknown plan item', () => {
+    const fixture = createFixture()
+    try {
+      fixture.repo.saveDraft(makeDraft())
+      const error = captureAppError(() => fixture.repo.deletePlanItem('missing'))
+      expect(error.code).toBe('NOT_FOUND')
+      expect(error.message).toBe('规划项不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('moves siblings up and down by swapping adjacent items', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapters = itemsOf(view, volume.id)
+
+      const movedDown = fixture.repo.movePlanItem(chapters[0].id, 'down')
+      expect(itemsOf(movedDown, volume.id).map((item) => item.title)).toEqual([
+        '第二章 无光之城',
+        '第一章 雨夜低语'
+      ])
+      expect(itemsOf(movedDown, volume.id).map((item) => item.order)).toEqual([0, 1])
+
+      const movedUp = fixture.repo.movePlanItem(chapters[0].id, 'up')
+      expect(itemsOf(movedUp, volume.id).map((item) => item.title)).toEqual([
+        '第一章 雨夜低语',
+        '第二章 无光之城'
+      ])
+      expect(itemsOf(movedUp, volume.id).map((item) => item.order)).toEqual([0, 1])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('treats moving past the first or last sibling as a no-op and reorders root volumes', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapters = itemsOf(view, volume.id)
+
+      const boundaryUp = fixture.repo.movePlanItem(chapters[0].id, 'up')
+      expect(itemsOf(boundaryUp, volume.id).map((item) => item.title)).toEqual([
+        '第一章 雨夜低语',
+        '第二章 无光之城'
+      ])
+      const boundaryDown = fixture.repo.movePlanItem(chapters[1].id, 'down')
+      expect(itemsOf(boundaryDown, volume.id).map((item) => item.title)).toEqual([
+        '第一章 雨夜低语',
+        '第二章 无光之城'
+      ])
+
+      const withSecond = fixture.repo.addPlanItem({
+        parentId: null,
+        level: 'volume',
+        title: '第二卷 新篇'
+      })
+      const second = withSecond.planItems.find((item) => item.title === '第二卷 新篇')!
+      const reordered = fixture.repo.movePlanItem(second.id, 'up')
+      expect(itemsOf(reordered, null).map((item) => [item.title, item.order])).toEqual([
+        ['第二卷 新篇', 0],
+        ['第一卷 雨夜启程', 1]
+      ])
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('rejects moving an unknown plan item', () => {
+    const fixture = createFixture()
+    try {
+      fixture.repo.saveDraft(makeDraft())
+      const error = captureAppError(() => fixture.repo.movePlanItem('missing', 'up'))
+      expect(error.code).toBe('NOT_FOUND')
+      expect(error.message).toBe('规划项不存在')
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('updates beats and status while maintaining approvedAt', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapters = itemsOf(view, volume.id)
+
+      const beatsEdited = fixture.repo.updatePlanItem(chapters[0].id, {
+        beats: ['新的节拍一', '新的节拍二']
+      })
+      expect(beatsEdited.planItems.find((item) => item.id === chapters[0].id)?.beats).toEqual([
+        '新的节拍一',
+        '新的节拍二'
+      ])
+
+      const approved = fixture.repo.updatePlanItem(chapters[0].id, { status: 'approved' })
+      expect(approved.planItems.find((item) => item.id === chapters[0].id)?.status).toBe('approved')
+      const approvedAt = fixture.sqlite
+        .prepare<[string], { approved_at: string | null }>(
+          'SELECT approved_at FROM plan_items WHERE id = ?'
+        )
+        .get(chapters[0].id)?.approved_at
+      expect(approvedAt).not.toBeNull()
+
+      const superseded = fixture.repo.updatePlanItem(chapters[0].id, { status: 'superseded' })
+      expect(superseded.planItems.find((item) => item.id === chapters[0].id)?.status).toBe(
+        'superseded'
+      )
+      const supersededAt = fixture.sqlite
+        .prepare<[string], { approved_at: string | null }>(
+          'SELECT approved_at FROM plan_items WHERE id = ?'
+        )
+        .get(chapters[0].id)?.approved_at
+      expect(supersededAt).toBeNull()
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('keeps approvedAt when a patch does not mention status, and approves when all items are approved', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      for (const anchor of view.anchors) {
+        if (anchor.hardness === 'must') {
+          fixture.repo.approveAnchor(anchor.id)
+        }
+      }
+      const approvedView = fixture.repo.approve()
+      const volume = approvedView.planItems.find((item) => item.level === 'volume')!
+      const before = fixture.sqlite
+        .prepare<[string], { approved_at: string | null }>(
+          'SELECT approved_at FROM plan_items WHERE id = ?'
+        )
+        .get(volume.id)?.approved_at
+
+      const afterBeats = fixture.repo.updatePlanItem(volume.id, { beats: ['批准后追加节拍'] })
+      expect(afterBeats.approved).toBe(true)
+      const after = fixture.sqlite
+        .prepare<[string], { approved_at: string | null }>(
+          'SELECT approved_at FROM plan_items WHERE id = ?'
+        )
+        .get(volume.id)?.approved_at
+      expect(after).toBe(before)
+
+      // Manually approving every item also satisfies the derived approved flag.
+      const view2 = fixture.repo.saveDraft(makeDraft())
+      for (const anchor of view2.anchors) {
+        if (anchor.hardness === 'must') {
+          fixture.repo.approveAnchor(anchor.id)
+        }
+      }
+      let manual = view2
+      for (const item of view2.planItems) {
+        manual = fixture.repo.updatePlanItem(item.id, { status: 'approved' })
+      }
+      expect(manual.approved).toBe(true)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('locks add, delete, move, and beats/status updates once a volume or chapter row is materialized', () => {
+    const fixture = createFixture()
+    try {
+      const view = fixture.repo.saveDraft(makeDraft())
+      const volume = view.planItems.find((item) => item.level === 'volume')!
+      const chapters = itemsOf(view, volume.id)
+      insertMaterializedVolume(fixture, volume.id, volume.title)
+      const before = countRows(fixture.sqlite, 'plan_items')
+
+      const actions: Array<() => unknown> = [
+        () => fixture.repo.addPlanItem({ parentId: volume.id, level: 'chapter', title: '锁定新章' }),
+        () => fixture.repo.deletePlanItem(chapters[0].id),
+        () => fixture.repo.movePlanItem(chapters[0].id, 'down'),
+        () => fixture.repo.updatePlanItem(chapters[0].id, { beats: ['锁定节拍'] }),
+        () => fixture.repo.updatePlanItem(chapters[0].id, { status: 'approved' })
+      ]
+      for (const action of actions) {
+        const error = captureAppError(action)
+        expect(error.code).toBe('INVALID_INPUT')
+        expect(error.message).toBe('章节已开始生成，不能直接修改规划')
+      }
+      expect(countRows(fixture.sqlite, 'plan_items')).toBe(before)
+      const row = fixture.sqlite
+        .prepare<[string], { title: string; order: number; beats_json: string }>(
+          'SELECT title, "order", beats_json FROM plan_items WHERE id = ?'
+        )
+        .get(chapters[0].id)
+      expect(row).toEqual({ title: chapters[0].title, order: 0, beats_json: '["雨夜相遇","影子开口"]' })
+    } finally {
+      dispose(fixture)
+    }
+  })
+})

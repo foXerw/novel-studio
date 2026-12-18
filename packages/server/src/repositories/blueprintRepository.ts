@@ -9,10 +9,11 @@ import {
   type BlueprintView,
   type EntityRow,
   type PlanItemRow,
+  type PlanItemStatus,
   type PlanLevel,
   type StoryContract
 } from '@novel-studio/core'
-import { asc, eq, sql } from 'drizzle-orm'
+import { asc, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
   anchors,
@@ -48,6 +49,33 @@ export interface BlueprintBibleEntryPatch {
 export interface BlueprintPlanItemPatch {
   title?: string
   summary?: string
+  beats?: string[]
+  status?: PlanItemStatus
+}
+
+/** Input for adding a user-authored node to the plan tree. */
+export interface BlueprintPlanItemAddInput {
+  parentId: string | null
+  level: PlanLevel
+  title: string
+  summary?: string
+  beats?: string[]
+}
+
+export type BlueprintPlanItemMoveDirection = 'up' | 'down'
+
+/** Top level is always a volume; a chapter is a leaf. */
+function isValidPlanChild(parentLevel: PlanLevel | null, level: PlanLevel): boolean {
+  if (parentLevel === null) {
+    return level === 'volume'
+  }
+  if (parentLevel === 'volume') {
+    return level === 'arc' || level === 'chapter'
+  }
+  if (parentLevel === 'arc') {
+    return level === 'chapter'
+  }
+  return false
 }
 
 interface FlatDraftPlanItem {
@@ -476,19 +504,163 @@ export class BlueprintRepository {
   }
 
   updatePlanItem(id: string, patch: BlueprintPlanItemPatch): BlueprintView {
-    if (this.hasMaterializedPlan()) {
-      throw new AppError('INVALID_INPUT', '章节已开始生成，不能直接修改规划')
-    }
+    this.assertPlanEditable()
 
-    const values: Partial<typeof planItems.$inferInsert> = { updatedAt: nowIso() }
+    const now = nowIso()
+    const values: Partial<typeof planItems.$inferInsert> = { updatedAt: now }
     if (patch.title !== undefined) values.title = patch.title
     if (patch.summary !== undefined) values.summary = patch.summary
+    if (patch.beats !== undefined) values.beatsJson = [...patch.beats]
+    if (patch.status !== undefined) {
+      values.status = patch.status
+      values.approvedAt = patch.status === 'approved' ? now : null
+    }
 
     const updated = this.db.update(planItems).set(values).where(eq(planItems.id, id)).run()
     if (updated.changes === 0) {
       throw new AppError('NOT_FOUND', '规划项不存在')
     }
     return this.requireView()
+  }
+
+  /**
+   * Appends a user-authored plan node under `parentId` (or at the root as a
+   * volume). New nodes start as `proposed` so an approved blueprint requires
+   * explicit re-approval after structural edits.
+   */
+  addPlanItem(input: BlueprintPlanItemAddInput): BlueprintView {
+    this.assertPlanEditable()
+
+    const title = input.title.trim()
+    if (title.length === 0) {
+      throw new AppError('INVALID_INPUT', '规划标题不能为空')
+    }
+
+    let parentLevel: PlanLevel | null = null
+    if (input.parentId !== null) {
+      const parent = this.db
+        .select({ id: planItems.id, level: planItems.level })
+        .from(planItems)
+        .where(eq(planItems.id, input.parentId))
+        .get()
+      if (parent === undefined) {
+        throw new AppError('NOT_FOUND', '父规划项不存在')
+      }
+      parentLevel = parent.level
+    }
+    if (!isValidPlanChild(parentLevel, input.level)) {
+      throw new AppError('INVALID_INPUT', '规划层级无效')
+    }
+
+    const siblings = this.planSiblings(input.parentId)
+    const nextOrder = siblings.reduce((max, sibling) => Math.max(max, sibling.order), -1) + 1
+    const now = nowIso()
+    this.db
+      .insert(planItems)
+      .values({
+        id: newId(),
+        parentId: input.parentId,
+        level: input.level,
+        order: nextOrder,
+        title,
+        summary: input.summary ?? '',
+        beatsJson: [...(input.beats ?? [])],
+        status: 'proposed',
+        version: 1,
+        source: 'user',
+        approvedAt: null,
+        createdAt: now,
+        updatedAt: now
+      })
+      .run()
+    return this.requireView()
+  }
+
+  /**
+   * Deletes a plan node; foreign-key cascades remove its descendants and plan
+   * revisions. Remaining siblings are renumbered densely from zero.
+   */
+  deletePlanItem(id: string): BlueprintView {
+    this.assertPlanEditable()
+
+    const target = this.db
+      .select({ id: planItems.id, parentId: planItems.parentId })
+      .from(planItems)
+      .where(eq(planItems.id, id))
+      .get()
+    if (target === undefined) {
+      throw new AppError('NOT_FOUND', '规划项不存在')
+    }
+
+    this.db.transaction((tx) => {
+      tx.delete(planItems).where(eq(planItems.id, id)).run()
+      const remaining = tx
+        .select({ id: planItems.id, order: planItems.order })
+        .from(planItems)
+        .where(
+          target.parentId === null
+            ? isNull(planItems.parentId)
+            : eq(planItems.parentId, target.parentId)
+        )
+        .orderBy(asc(planItems.order), asc(planItems.createdAt), sql`rowid asc`)
+        .all()
+      remaining.forEach((sibling, index) => {
+        if (sibling.order !== index) {
+          tx.update(planItems).set({ order: index }).where(eq(planItems.id, sibling.id)).run()
+        }
+      })
+    })
+    return this.requireView()
+  }
+
+  /**
+   * Swaps a plan node with its previous/next sibling, then renumbers the
+   * sibling group densely. Moving past either end leaves the tree unchanged.
+   */
+  movePlanItem(id: string, direction: BlueprintPlanItemMoveDirection): BlueprintView {
+    this.assertPlanEditable()
+
+    const row = this.db
+      .select({ parentId: planItems.parentId })
+      .from(planItems)
+      .where(eq(planItems.id, id))
+      .get()
+    if (row === undefined) {
+      throw new AppError('NOT_FOUND', '规划项不存在')
+    }
+
+    const siblings = this.planSiblings(row.parentId)
+    const index = siblings.findIndex((sibling) => sibling.id === id)
+    const targetIndex = direction === 'up' ? index - 1 : index + 1
+    if (targetIndex < 0 || targetIndex >= siblings.length) {
+      return this.requireView()
+    }
+
+    const reordered = [...siblings]
+    ;[reordered[index], reordered[targetIndex]] = [reordered[targetIndex], reordered[index]]
+    this.db.transaction((tx) => {
+      reordered.forEach((sibling, position) => {
+        if (sibling.order !== position) {
+          tx.update(planItems).set({ order: position }).where(eq(planItems.id, sibling.id)).run()
+        }
+      })
+    })
+    return this.requireView()
+  }
+
+  private assertPlanEditable(): void {
+    if (this.hasMaterializedPlan()) {
+      throw new AppError('INVALID_INPUT', '章节已开始生成，不能直接修改规划')
+    }
+  }
+
+  private planSiblings(parentId: string | null): Array<{ id: string; order: number }> {
+    return this.db
+      .select({ id: planItems.id, order: planItems.order })
+      .from(planItems)
+      .where(parentId === null ? isNull(planItems.parentId) : eq(planItems.parentId, parentId))
+      .orderBy(asc(planItems.order), asc(planItems.createdAt), sql`rowid asc`)
+      .all()
   }
 
   /**
