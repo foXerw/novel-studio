@@ -308,4 +308,67 @@ describe('buildPdfBuffer', () => {
       }
     }
   })
+
+  it('keeps output byte-identical when layout is omitted or the defaults are passed explicitly', () => {
+    const font = defaultFont()
+    const base = {
+      title: '星海',
+      chapters: [{ order: 1, title: '雨夜', content: '雨落在城墙上。\n\n少年听见低语。' }],
+      font,
+      modifiedAt: MODIFIED_AT
+    }
+    const omitted = buildPdfBuffer(base)
+    expect(
+      buildPdfBuffer({ ...base, layout: { bodyFontSize: 12, marginX: 64, marginY: 72 } }).equals(
+        omitted
+      )
+    ).toBe(true)
+  })
+
+  it('applies custom body font size and margins, scaling headings and pagination deterministically', () => {
+    const font = defaultFont()
+    const content = '雨落在无光之城的城墙上。'.repeat(60)
+    const base = {
+      title: '星海',
+      chapters: [{ order: 1, title: '第一章', content }],
+      font,
+      modifiedAt: MODIFIED_AT
+    }
+    const layout = { bodyFontSize: 16, marginX: 40, marginY: 40 }
+    const defaultPdf = buildPdfBuffer(base)
+    const customPdf = buildPdfBuffer({ ...base, layout })
+    expect(customPdf.equals(defaultPdf)).toBe(false)
+    expect(buildPdfBuffer({ ...base, layout: { ...layout } }).equals(customPdf)).toBe(true)
+    expect(normalize(decodePdfTextForTest(customPdf))).toBe(
+      normalize(decodePdfTextForTest(defaultPdf))
+    )
+    expect(pageCount(customPdf)).toBeGreaterThanOrEqual(pageCount(defaultPdf))
+
+    const sizes = new Set<number>()
+    let bodyLines = 0
+    for (const body of pdfObjectBodiesForTest(customPdf).values()) {
+      const text = body.toString('latin1')
+      if (!text.includes('/Type /Page')) continue
+      const match = /\/Contents (\d+) 0 R/.exec(text)
+      if (match === null) continue
+      const stream = readPdfStreamForTest(customPdf, Number(match[1])).toString('latin1')
+      for (const line of stream.split('\n')) {
+        const op = /^BT \/F1 ([\d.]+) Tf 1 0 0 1 ([-\d.]+) ([-\d.]+) Tm /.exec(line)
+        if (op === null) continue
+        const fontSize = Number(op[1])
+        const x = Number(op[2])
+        const y = Number(op[3])
+        sizes.add(fontSize)
+        expect(x).toBeGreaterThanOrEqual(40)
+        expect(x).toBeLessThanOrEqual(595 - 40)
+        expect(y).toBeGreaterThanOrEqual(40)
+        expect(y).toBeLessThanOrEqual(842 - 40)
+        if (fontSize === 16) bodyLines += 1
+      }
+    }
+    // Title 20×16/12 → 27, heading 16×16/12 → 21, body 16.
+    expect([...sizes].sort((a, b) => a - b)).toEqual([16, 21, 27])
+    expect(bodyLines).toBeGreaterThan(0)
+  })
+
 })

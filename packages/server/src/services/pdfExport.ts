@@ -1,5 +1,5 @@
 import { deflateSync } from 'node:zlib'
-import { AppError } from '@novel-studio/core'
+import { AppError, type PdfLayoutOptions } from '@novel-studio/core'
 import type { PublishingChapter } from './publishingExport'
 import type { TrueTypeFont } from './truetypeFont'
 
@@ -17,24 +17,76 @@ export interface PdfExportOptions {
   chapters: readonly PublishingChapter[]
   font: TrueTypeFont
   modifiedAt?: Date
+  /** Optional layout overrides; omitted fields fall back to the M10 defaults. */
+  layout?: PdfLayoutOptions
 }
 
 export const PDF_PAGE_WIDTH = 595
 export const PDF_PAGE_HEIGHT = 842
 
-const MARGIN_X = 64
-const MARGIN_Y = 72
-const CONTENT_WIDTH = PDF_PAGE_WIDTH - MARGIN_X * 2
-const TITLE_FONT_SIZE = 20
-const TITLE_LEADING = 28
-const TITLE_SPACE_AFTER = 14
-const HEADING_FONT_SIZE = 16
-const HEADING_LEADING = 24
-const HEADING_SPACE_BEFORE = 14
-const HEADING_SPACE_AFTER = 8
-const BODY_FONT_SIZE = 12
-const BODY_LEADING = 19
-const PARAGRAPH_SPACE_AFTER = 6
+/** Default PDF layout; matches the M10 constants so default output is unchanged. */
+export const DEFAULT_PDF_LAYOUT: Readonly<PdfLayoutOptions> = {
+  bodyFontSize: 12,
+  marginX: 64,
+  marginY: 72
+}
+
+interface ResolvedPdfLayout {
+  marginX: number
+  marginY: number
+  contentWidth: number
+  titleFontSize: number
+  titleLeading: number
+  titleSpaceAfter: number
+  headingFontSize: number
+  headingLeading: number
+  headingSpaceBefore: number
+  headingSpaceAfter: number
+  bodyFontSize: number
+  bodyLeading: number
+  paragraphSpaceAfter: number
+}
+
+function clampLayoutInteger(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback
+  }
+  return Math.min(max, Math.max(min, Math.round(value)))
+}
+
+function resolveLayout(layout: PdfLayoutOptions | undefined): ResolvedPdfLayout {
+  const bodyFontSize = clampLayoutInteger(
+    layout?.bodyFontSize,
+    10,
+    18,
+    DEFAULT_PDF_LAYOUT.bodyFontSize
+  )
+  const marginX = clampLayoutInteger(layout?.marginX, 40, 100, DEFAULT_PDF_LAYOUT.marginX)
+  const marginY = clampLayoutInteger(layout?.marginY, 40, 120, DEFAULT_PDF_LAYOUT.marginY)
+  const scale = bodyFontSize / 12
+  const titleFontSize = Math.round(20 * scale)
+  const headingFontSize = Math.round(16 * scale)
+  return {
+    marginX,
+    marginY,
+    contentWidth: PDF_PAGE_WIDTH - marginX * 2,
+    titleFontSize,
+    titleLeading: Math.round(titleFontSize * 1.4),
+    titleSpaceAfter: Math.round(14 * scale),
+    headingFontSize,
+    headingLeading: Math.round(headingFontSize * 1.5),
+    headingSpaceBefore: Math.round(14 * scale),
+    headingSpaceAfter: Math.round(8 * scale),
+    bodyFontSize,
+    bodyLeading: Math.round((bodyFontSize * 19) / 12),
+    paragraphSpaceAfter: Math.round(6 * scale)
+  }
+}
 const MAX_CIDS = 65535
 const TOO_MANY_CHARACTERS_MESSAGE = 'PDF 导出文本包含过多不同字符'
 const DEFAULT_CREATION_DATE = 'D:19700101000000Z'
@@ -130,20 +182,23 @@ function headingText(order: number, title: string): string {
   return trimmed === '' ? `第 ${order} 章` : `第 ${order} 章 ${trimmed}`
 }
 
-function buildLogicalLines(options: PdfExportOptions): LogicalLine[] {
+function buildLogicalLines(
+  options: PdfExportOptions,
+  layout: ResolvedPdfLayout
+): LogicalLine[] {
   const { font } = options
   const logical: LogicalLine[] = []
 
   if (options.title.length > 0) {
-    const titleLines = wrapText(options.title, TITLE_FONT_SIZE, CONTENT_WIDTH, font)
+    const titleLines = wrapText(options.title, layout.titleFontSize, layout.contentWidth, font)
     titleLines.forEach((text, index) => {
       logical.push({
         text,
-        fontSize: TITLE_FONT_SIZE,
-        leading: TITLE_LEADING,
+        fontSize: layout.titleFontSize,
+        leading: layout.titleLeading,
         centered: true,
         spaceBefore: 0,
-        spaceAfter: index === titleLines.length - 1 ? TITLE_SPACE_AFTER : 0
+        spaceAfter: index === titleLines.length - 1 ? layout.titleSpaceAfter : 0
       })
     })
   }
@@ -151,32 +206,32 @@ function buildLogicalLines(options: PdfExportOptions): LogicalLine[] {
   for (const chapter of options.chapters) {
     const headingLines = wrapText(
       headingText(chapter.order, chapter.title),
-      HEADING_FONT_SIZE,
-      CONTENT_WIDTH,
+      layout.headingFontSize,
+      layout.contentWidth,
       font
     )
     headingLines.forEach((text, index) => {
       logical.push({
         text,
-        fontSize: HEADING_FONT_SIZE,
-        leading: HEADING_LEADING,
+        fontSize: layout.headingFontSize,
+        leading: layout.headingLeading,
         centered: false,
-        spaceBefore: index === 0 ? HEADING_SPACE_BEFORE : 0,
-        spaceAfter: index === headingLines.length - 1 ? HEADING_SPACE_AFTER : 0
+        spaceBefore: index === 0 ? layout.headingSpaceBefore : 0,
+        spaceAfter: index === headingLines.length - 1 ? layout.headingSpaceAfter : 0
       })
     })
 
     for (const paragraph of chapter.content.split(/\r?\n/)) {
       if (paragraph.trim() === '') continue
-      const bodyLines = wrapText(paragraph, BODY_FONT_SIZE, CONTENT_WIDTH, font)
+      const bodyLines = wrapText(paragraph, layout.bodyFontSize, layout.contentWidth, font)
       bodyLines.forEach((text, index) => {
         logical.push({
           text,
-          fontSize: BODY_FONT_SIZE,
-          leading: BODY_LEADING,
+          fontSize: layout.bodyFontSize,
+          leading: layout.bodyLeading,
           centered: false,
           spaceBefore: 0,
-          spaceAfter: index === bodyLines.length - 1 ? PARAGRAPH_SPACE_AFTER : 0
+          spaceAfter: index === bodyLines.length - 1 ? layout.paragraphSpaceAfter : 0
         })
       })
     }
@@ -190,11 +245,12 @@ function round2(value: number): number {
 
 function paginate(
   logical: readonly LogicalLine[],
-  font: TrueTypeFont
+  font: TrueTypeFont,
+  layout: ResolvedPdfLayout
 ): DrawLine[][] {
   const pages: DrawLine[][] = []
   let current: DrawLine[] = []
-  let cursorY = PDF_PAGE_HEIGHT - MARGIN_Y
+  let cursorY = PDF_PAGE_HEIGHT - layout.marginY
   let atTop = true
 
   const startNewPage = (): void => {
@@ -202,13 +258,13 @@ function paginate(
       pages.push(current)
       current = []
     }
-    cursorY = PDF_PAGE_HEIGHT - MARGIN_Y
+    cursorY = PDF_PAGE_HEIGHT - layout.marginY
     atTop = true
   }
 
   for (const line of logical) {
     const spaceBefore = atTop ? 0 : line.spaceBefore
-    if (!atTop && cursorY - spaceBefore - line.leading < MARGIN_Y) {
+    if (!atTop && cursorY - spaceBefore - line.leading < layout.marginY) {
       startNewPage()
     }
     const effectiveSpaceBefore = atTop ? 0 : line.spaceBefore
@@ -216,7 +272,7 @@ function paginate(
     const baselineY = cursorY - line.fontSize
     const x = line.centered
       ? (PDF_PAGE_WIDTH - textWidth(line.text, line.fontSize, font)) / 2
-      : MARGIN_X
+      : layout.marginX
     current.push({
       text: line.text,
       fontSize: line.fontSize,
@@ -319,7 +375,8 @@ function streamObject(dictionary: string, data: Buffer): Buffer {
  */
 export function buildPdfBuffer(options: PdfExportOptions): Buffer {
   const { font } = options
-  const pages = paginate(buildLogicalLines(options), font)
+  const layout = resolveLayout(options.layout)
+  const pages = paginate(buildLogicalLines(options, layout), font, layout)
 
   const codePoints: number[] = []
   const cidByCodePoint = new Map<number, number>()
