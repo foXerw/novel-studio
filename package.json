@@ -17,6 +17,7 @@
     "build": "npm run build -w @novel-studio/desktop",
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -ws --if-present",
+    "eval:l0": "vitest run packages/server/src/eval/l0Benchmark.test.ts",
     "lint": "eslint . --ext .ts,.tsx",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3"
   },
