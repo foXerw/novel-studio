@@ -6,7 +6,12 @@
  * runtime channel map and the contract type from drifting apart.
  */
 
-import type { AnchorHardness, ConsistencyExceptionScope } from './enums'
+import type {
+  AnchorHardness,
+  ConsistencyExceptionScope,
+  PlanItemStatus,
+  PlanLevel
+} from './enums'
 import type {
   AiConnectionTestResult,
   AiFeatureModelView,
@@ -132,6 +137,9 @@ export const IpcChannels = {
   blueprintUpdateEntity: 'blueprint:updateEntity',
   blueprintUpdateBibleEntry: 'blueprint:updateBibleEntry',
   blueprintUpdatePlanItem: 'blueprint:updatePlanItem',
+  blueprintAddPlanItem: 'blueprint:addPlanItem',
+  blueprintDeletePlanItem: 'blueprint:deletePlanItem',
+  blueprintMovePlanItem: 'blueprint:movePlanItem',
   blueprintApprove: 'blueprint:approve',
   chaptersList: 'chapters:list',
   chaptersGet: 'chapters:get',
@@ -245,7 +253,25 @@ export type IpcContract = {
     BlueprintView
   >
   [IpcChannels.blueprintUpdatePlanItem]: IpcMethod<
-    { id: string; patch: { title?: string; summary?: string } },
+    {
+      id: string
+      patch: { title?: string; summary?: string; beats?: string[]; status?: PlanItemStatus }
+    },
+    BlueprintView
+  >
+  [IpcChannels.blueprintAddPlanItem]: IpcMethod<
+    {
+      parentId: string | null
+      level: PlanLevel
+      title: string
+      summary?: string
+      beats?: string[]
+    },
+    BlueprintView
+  >
+  [IpcChannels.blueprintDeletePlanItem]: IpcMethod<{ id: string }, BlueprintView>
+  [IpcChannels.blueprintMovePlanItem]: IpcMethod<
+    { id: string; direction: 'up' | 'down' },
     BlueprintView
   >
   [IpcChannels.blueprintApprove]: IpcMethod<void, BlueprintView>
