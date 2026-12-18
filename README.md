@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M21 L1 审阅上下文 Token 预算**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M22 恢复审计记录**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -80,13 +80,18 @@ AI 调用遇到请求超时、HTTP 429 或 HTTP 5xx 时按指数退避（500ms �
 锚点，除摘要外均从末尾丢弃），被清空的段落以 `- （已省略）` 占位，章节正文、本章计划、审阅标准
 与输出要求永不裁剪；未超预算时提示词与既有 `buildL1ReviewPrompt` 逐字节一致，`ChapterReviewService`
 始终使用带预算的提示词（可选 `l1ContextBudgetTokens` 覆盖，默认 16000）；纯服务端改动（IPC 保持
-90，无 schema 迁移/新依赖/界面变化）。
+90，无 schema 迁移/新依赖/界面变化）之上，M22 再加入恢复审计：`library.db` 迁移 v5
+（`005_restore_audit.sql`）新增 `restore_audit` 表（随项目行删除级联），每次成功恢复后记录被恢复
+备份的 id/原因/文件名/创建时间、本次自动创建的 `pre_restore` 快照 id 与恢复时间，校验失败或快照
+失败不会写入；新增 `backups:listRestoreAudit` 通道（IPC 90 → 91，需活动项目，返回最近 20 条、
+最新在前），“备份与分享”页新增“恢复记录”卡片（原因标签 `从<原因>恢复`、`已创建恢复前快照`/
+`未记录恢复前快照` 徽标、恢复时间与文件名），恢复成功后自动刷新。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、评测 harness、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M22+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M23+。
 
 ## 环境要求
 
@@ -460,7 +465,11 @@ npm run typecheck && npm test && npm run lint && npm run build
     刷新/重开应用后复选框仍为未勾选；重新勾选并保存，确认再次关闭/打开项目时自动备份恢复。
 48. M20 迁移前备份不受开关影响（可选）：在关闭自动备份的情况下打开一个旧 schema 项目，确认仍
     先生成 `迁移前备份` 再继续迁移。
-49. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+49. M22 恢复审计：在“备份与分享”页先确认“恢复记录”卡片为空（显示 `还没有恢复记录。`）；从任一
+    备份点“恢复 → 确认恢复”，确认恢复成功后“恢复记录”列表顶部出现 `从手动备份恢复`（或对应
+    原因）的新条目，包含 `恢复于 <时间>`、被恢复备份文件名与 `已创建恢复前快照` 徽标；删除被恢复
+    的备份与恢复前快照后该记录仍在；再次恢复确认新记录排在最前；重新打开页面确认记录保留。
+50. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -1828,7 +1837,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   4000；L2/L3 上下文预算沿用 M6 既有实现；无提示词缓存利用；模型路由/重试/预算守卫不受影响。
 - **M22+ 推迟**：L1 裁剪明细持久化与审阅面板展示（`droppedFor` 上下文检查器）、按项目/按功能
   配置预算、精确 tokenizer；独立于打开的后台定时备份、自动备份开关的按项目覆盖、每 K 天保留
-  策略、恢复审计；跨服务商故障切换/降级、按功能/按任务重试策略、`Retry-After`/随机抖动、重试
+  策略（恢复审计已在 M22 落地，见下节）；跨服务商故障切换/降级、按功能/按任务重试策略、
+  `Retry-After`/随机抖动、重试
   指标与告警；故事医生批量动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除
   节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名
   编辑与合并；自动模型路由（启发式/按复杂度）、按功能/按项目选择不同服务商、调用前成本预估与
@@ -1840,8 +1850,56 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **手动冒烟（M21，可选）**：无新增界面与冒烟步骤；行为由 `prompts.test.ts`、
   `chapterReviewService.test.ts` 与构建覆盖（本环境未执行 Electron 人工冒烟）。
 
+## M22 范围与限制
+
+- **已实现（M22）**：恢复审计记录（`library.db` v4 → v5，IPC 90 → 91）。
+  - **存储**：`library.db` 迁移 v5（`005_restore_audit.sql`，forward-only）新增表
+    `restore_audit`：`id`、`project_id`（NOT NULL，FK `projects(id) ON DELETE CASCADE`）、
+    `backup_id`、`backup_reason`（CHECK 为六种 `BACKUP_REASONS`）、`backup_file_name`、
+    `backup_created_at`、`pre_restore_backup_id`（可空）、`restored_at`；索引
+    `idx_restore_audit_project_id(project_id, restored_at)`；Drizzle `librarySchema.restoreAudit`
+    同步。被恢复备份与其恢复前快照之后被删除不影响审计行；项目行被删除时级联删除。
+  - **记录时机（`ProjectRegistry.restoreBackup`）**：仅在目标备份校验通过、恢复前快照创建成功、
+    数据库替换完成且项目摘要同步之后插入一行；记录被恢复备份的 id/原因/`basename(path)`/创建时间、
+    本次 `pre_restore` 快照的备份行 id（按路径查回；查不到时 `null`）与 `restoredAt = now()`。
+    备份不存在/文件缺失/损坏/版本过新/项目不匹配/恢复前快照失败均不写入。
+  - **查询**：`ProjectRegistry.listRestoreAudit(projectId)` 要求项目存在且非回收站（否则
+    `NOT_FOUND('项目不存在')`），返回最近 20 条、按 `restored_at DESC, rowid DESC` 排序；新增
+    `backups:listRestoreAudit`（void → `RestoreAuditView[]`，需活动项目，非法载荷
+    `INVALID_INPUT('输入参数无效')`）。
+  - **界面**：`BackupPage` 与备份列表/自动备份开关并行载入审计记录，在“备份记录”与“项目压缩包”
+    之间新增“恢复记录”卡片（`aria-label="恢复记录"`、标题 `恢复记录`、空态 `还没有恢复记录。`、
+    列表 `aria-label="恢复记录列表"`）；每条显示 `从<原因标签>恢复`、`已创建恢复前快照`（ok）或
+    `未记录恢复前快照`（neutral）徽标、`恢复于 <formatDateTime(restoredAt)>` 与被恢复备份文件名；
+    恢复成功后同时刷新列表与恢复记录。
+- **测试**：`packages/core/src/schemas.test.ts` +2、`ipc.test.ts` 通道计数 90 → 91；
+  `librarySchema.test.ts` 11 → 12（新增 v5 表列/索引/CHECK/FK 级联/Drizzle 镜像测试；迁移列表、
+  `schema_migrations` 行、未来版本 6 与 v2 升级断言更新）；`m4Flow`–`m8Flow` 的 library 版本断言
+  4 → 5；`registry.test.ts` +1（成功后写入、失败不写、快照 id 关联、删除备份不影响历史、最新在前、
+  项目不存在报错）；`handlers.test.ts` 102 → 103（活动项目返回、非法载荷、无活动项目、91 通道
+  计数）与 Fake 注册表方法；UI `api.test.ts` +1、`BackupPage.test.tsx` 18 → 21（+3：空态、条目
+  渲染、恢复后刷新审计）。
+- **限制与边界**：只记录成功恢复，不记录失败尝试或原因；最多返回最近 20 条且无分页/清理接口；
+  不记录恢复前后的 schema 版本、被恢复前数据库摘要或操作者；无导出；恢复记录在项目被移入回收站
+  后不再可查（`listRestoreAudit` 对回收站项目报 `项目不存在`），项目彻底删除时级联清除；无恢复
+  后撤销按钮；不提供独立于项目打开的后台定时备份或 K 天保留策略。
+- **M23+ 推迟**：恢复失败尝试/操作者/迁移版本审计、分页/清理/导出、恢复后撤销按钮；独立后台
+  定时备份、按项目覆盖自动备份开关、每 K 天保留策略；L1 裁剪明细持久化与展示（`droppedFor`）、
+  预算配置项、精确 tokenizer；跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试
+  指标与告警；故事医生批量动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除
+  节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名
+  编辑与合并；自动模型路由、按功能/按项目选择不同服务商、调用前成本预估与 Token 上限、多币种/
+  汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化与字体/版式设置、封面/插图/目录页/
+  书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/
+  `.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱
+  例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；
+  userData 路径迁移/清理。
+- **手动冒烟（M22，可选）**：见上方“手动冒烟（Electron）”步骤 49；本环境未执行 Electron 手动
+  冒烟（不启动 Electron 且无真实 provider/key），M22 行为由 `librarySchema.test.ts`、
+  `registry.test.ts`、`handlers.test.ts`、`BackupPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M21 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M22 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

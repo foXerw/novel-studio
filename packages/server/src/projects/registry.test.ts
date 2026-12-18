@@ -3207,7 +3207,7 @@ describe('ProjectRegistry backup lifecycle', () => {
       const corruptPath = join(created.folderPath, 'backups', 'manual-corrupt.db')
       writeFileSync(corruptPath, 'garbage')
       fixture.library
-        .prepare<[string, string, string]>(
+        .prepare<[string, string, string, string]>(
           `INSERT INTO backups (id, project_id, path, reason, schema_version, size_bytes, created_at)
            VALUES (?, ?, ?, 'manual', 8, 7, ?)`
         )

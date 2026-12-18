@@ -2680,7 +2680,39 @@ M21 为纯服务端提示词层改动：不新增表、不改变 schema 版本�
 - **限制**：粗略字符估算；预算仅构造注入可覆盖（无项目/全局设置与 IPC）；无裁剪结果持久化或
   UI 展示；长正文仍可能超预算；不利用 prompt caching。
 - **M22+ 推迟**：裁剪明细持久化与审阅面板展示（`droppedFor`）、预算配置项、精确 tokenizer；其余
-  同 §4.27 的 M21+ 列表中未在 M21 落地者。
+  同 §4.27 的 M21+ 列表中未在 M21 落地者（恢复审计已在 M22 落地，见 §4.29）。
+
+### 4.29 M22 恢复审计记录
+
+M22 将 `library.db` 从 v4 迁移到 v5（`005_restore_audit.sql`，forward-only），不改变 `project.db`
+（保持 v8），不新增依赖，IPC 90 → 91。
+
+- **表 `restore_audit`**：`id` TEXT PRIMARY KEY、`project_id` TEXT NOT NULL REFERENCES `projects(id)
+  ON DELETE CASCADE`、`backup_id` TEXT NOT NULL、`backup_reason` TEXT NOT NULL CHECK（六种
+  `BACKUP_REASONS`）、`backup_file_name` TEXT NOT NULL、`backup_created_at` TEXT NOT NULL、
+  `pre_restore_backup_id` TEXT（可空）、`restored_at` TEXT NOT NULL；索引
+  `idx_restore_audit_project_id(project_id, restored_at)`。Drizzle `librarySchema.restoreAudit`
+  镜像并导出。
+- **记录（`ProjectRegistry.restoreBackup`）**：目标备份校验通过并创建 `pre_restore` 快照后记录快照
+  行 id（按 `project_id + path` 查回，缺失为 `null`）；在数据库替换、`schema_version` 更新与
+  `syncProjectSummary` 成功之后插入 `restore_audit` 行：`backup_id`/`backup_reason`/
+  `backup_file_name = basename(backupRow.path)`/`backup_created_at` 取被恢复备份行，
+  `pre_restore_backup_id` 为本次快照 id，`restored_at = now()`。校验失败、快照失败或替换失败的
+  恢复不写审计；删除被恢复备份或恢复前快照不影响已有审计行；项目行删除时级联删除。
+- **查询/契约**：`RestoreAuditView { id, projectId, backupId, backupReason, backupFileName,
+  backupCreatedAt, preRestoreBackupId: string | null, restoredAt }`；`RestoreAuditViewSchema` 严格；
+  `ProjectRegistry.listRestoreAudit(projectId)` 要求项目存在且非回收站（`NOT_FOUND('项目不存在')`），
+  返回 `ORDER BY restored_at DESC, rowid DESC LIMIT 20`；通道 `backups:listRestoreAudit`
+  （void → `RestoreAuditView[]`）要求活动项目，非法载荷 `INVALID_INPUT('输入参数无效')`。
+- **界面（`BackupPage`）**：与列表/自动备份开关并行载入；“恢复记录”卡片在“备份记录”之后，
+  `aria-label="恢复记录"`、标题 `恢复记录`、提示、空态 `还没有恢复记录。`、列表
+  `aria-label="恢复记录列表"`；每行 `从${REASON_LABELS[backupReason]}恢复`、徽标
+  `已创建恢复前快照`（ok）/`未记录恢复前快照`（neutral）、`恢复于 ${formatDateTime(restoredAt)}`、
+  `backupFileName`。恢复成功后并行重新拉取 `list` 与 `listRestoreAudit`。
+- **限制**：只记录成功恢复；最多 20 条、无分页/清理/导出；不记录失败尝试、操作者、迁移版本或
+  旧库摘要；回收站项目不返回审计；无恢复后撤销按钮；无后台定时备份/K 天保留。
+- **M23+ 推迟**：失败尝试/操作者/迁移版本审计、分页/清理/导出、恢复后撤销；其余同 §4.28 的
+  M22+ 列表中未在 M22 落地者。
 
 ---
 
