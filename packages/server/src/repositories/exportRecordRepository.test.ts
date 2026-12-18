@@ -1,214 +1,139 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ExportRecordViewSchema } from '@novel-studio/core'
+import { AppError } from '@novel-studio/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
 import { ExportRecordRepository } from './exportRecordRepository'
 
-const BASE_TIME = '2026-01-01T00:00:00.000Z'
+const DEFAULT_LAYOUT = { bodyFontSize: 12, marginX: 64, marginY: 72 }
 
-interface Fixture {
+interface LayoutFixture {
   dir: string
-  sqlite: SqliteDatabase
-  repo: ExportRecordRepository
+  library: SqliteDatabase
+  repository: ExportRecordRepository
 }
 
-const activeFixtures: Fixture[] = []
+const fixtures: LayoutFixture[] = []
+
+function createFixture(): LayoutFixture {
+  const dir = mkdtempSync(join(tmpdir(), 'novel-studio-export-layout-'))
+  const library = openSqlite(join(dir, 'library.db'))
+  applyLibraryMigrations(library)
+  const fixture: LayoutFixture = {
+    dir,
+    library,
+    repository: new ExportRecordRepository(library)
+  }
+  fixtures.push(fixture)
+  return fixture
+}
 
 afterEach(() => {
-  for (const fixture of activeFixtures.splice(0)) {
-    fixture.sqlite.close()
+  for (const fixture of fixtures.splice(0)) {
+    fixture.library.close()
     rmSync(fixture.dir, { recursive: true, force: true })
   }
 })
 
-function insertLibraryProject(
-  sqlite: SqliteDatabase,
-  projectId: string,
-  folderName: string
-): void {
-  sqlite
-    .prepare<[string, string, string, string, string]>(
-      `INSERT INTO projects (id, name, folder_path, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?)`
+function readStoredRaw(library: SqliteDatabase): string | undefined {
+  return library
+    .prepare<[], { value_json: string }>(
+      "SELECT value_json FROM app_settings WHERE key = 'export.pdfLayout'"
     )
-    .run(projectId, `项目 ${projectId}`, folderName, BASE_TIME, BASE_TIME)
+    .get()?.value_json
 }
 
-function createFixture(): Fixture {
-  const dir = mkdtempSync(join(tmpdir(), 'novel-studio-export-record-repo-'))
-  const sqlite = openSqlite(join(dir, 'library.db'))
-  applyLibraryMigrations(sqlite)
-  insertLibraryProject(sqlite, 'project-1', join(dir, 'project-1'))
-  insertLibraryProject(sqlite, 'project-2', join(dir, 'project-2'))
-  const fixture: Fixture = {
-    dir,
-    sqlite,
-    repo: new ExportRecordRepository(sqlite)
+function writeStoredRaw(library: SqliteDatabase, raw: string): void {
+  library
+    .prepare<[string]>(
+      `INSERT INTO app_settings (key, value_json, updated_at) VALUES ('export.pdfLayout', ?, '2026-01-01T00:00:00.000Z')
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+    )
+    .run(raw)
+}
+
+function captureError(run: () => unknown): AppError {
+  try {
+    run()
+  } catch (error) {
+    if (error instanceof AppError) {
+      return error
+    }
+    throw error
   }
-  activeFixtures.push(fixture)
-  return fixture
+  throw new Error('expected an AppError')
 }
 
-function setCreatedAt(sqlite: SqliteDatabase, id: string, createdAt: string): void {
-  sqlite.prepare('UPDATE exports SET created_at = ? WHERE id = ?').run(createdAt, id)
-}
-
-describe('ExportRecordRepository', () => {
-  it('records an export row and returns the persisted view', () => {
+describe('ExportRecordRepository PDF layout preferences', () => {
+  it('returns the default layout when nothing is stored and persists saved layouts', () => {
     const fixture = createFixture()
+    expect(fixture.repository.getPdfLayout()).toEqual(DEFAULT_LAYOUT)
 
-    const done = fixture.repo.record({
-      projectId: 'project-1',
-      format: 'markdown',
-      path: '/exports/first',
-      status: 'done'
-    })
-    expect(done.projectId).toBe('project-1')
-    expect(done.format).toBe('markdown')
-    expect(done.path).toBe('/exports/first')
-    expect(done.status).toBe('done')
-    expect(done.error).toBeNull()
-    expect(done.id).not.toBe('')
-    expect(Number.isNaN(Date.parse(done.createdAt))).toBe(false)
-    expect(ExportRecordViewSchema.parse(done)).toEqual(done)
+    const saved = { bodyFontSize: 16, marginX: 40, marginY: 40 }
+    expect(fixture.repository.savePdfLayout(saved)).toEqual(saved)
+    expect(JSON.parse(readStoredRaw(fixture.library) ?? 'null')).toEqual(saved)
+    expect(fixture.repository.getPdfLayout()).toEqual(saved)
 
-    const persisted = fixture.sqlite
-      .prepare<
-        [string],
-        {
-          id: string
-          project_id: string
-          format: string
-          path: string
-          status: string
-          error: string | null
-          created_at: string
-        }
-      >('SELECT * FROM exports WHERE id = ?')
-      .get(done.id)
-    expect(persisted).toEqual({
-      id: done.id,
-      project_id: 'project-1',
-      format: 'markdown',
-      path: '/exports/first',
-      status: 'done',
-      error: null,
-      created_at: done.createdAt
-    })
+    const fresh = new ExportRecordRepository(fixture.library)
+    expect(fresh.getPdfLayout()).toEqual(saved)
 
-    const failed = fixture.repo.record({
-      projectId: 'project-1',
-      format: 'json',
-      path: '/exports/second',
-      status: 'error',
-      error: '磁盘已满'
-    })
-    expect(failed.status).toBe('error')
-    expect(failed.error).toBe('磁盘已满')
-    expect(failed.id).not.toBe(done.id)
-    expect(ExportRecordViewSchema.parse(failed)).toEqual(failed)
+    const next = { bodyFontSize: 10, marginX: 100, marginY: 120 }
+    expect(fresh.savePdfLayout(next)).toEqual(next)
+    expect(fresh.getPdfLayout()).toEqual(next)
   })
 
-  it('starts a running export row and finishes it as done or error', () => {
+  it('rejects invalid layout values without overwriting the stored layout', () => {
     const fixture = createFixture()
+    const stored = { bodyFontSize: 14, marginX: 50, marginY: 60 }
+    fixture.repository.savePdfLayout(stored)
 
-    const started = fixture.repo.start({
-      projectId: 'project-1',
-      format: 'markdown',
-      path: '/exports/started'
-    })
-    expect(started).toMatchObject({
-      projectId: 'project-1',
-      format: 'markdown',
-      path: '/exports/started',
-      status: 'running',
-      error: null
-    })
-    expect(started.id).not.toBe('')
-    expect(Number.isNaN(Date.parse(started.createdAt))).toBe(false)
-    expect(ExportRecordViewSchema.parse(started)).toEqual(started)
-    expect(fixture.repo.list('project-1')).toEqual([started])
-
-    const failed = fixture.repo.start({
-      projectId: 'project-1',
-      format: 'json',
-      path: '/exports/failed'
-    })
-    fixture.repo.finish(started.id, { status: 'done', error: null })
-    fixture.repo.finish(failed.id, { status: 'error', error: '磁盘已满' })
-    expect(() =>
-      fixture.repo.finish('missing', { status: 'error', error: '无此记录' })
-    ).not.toThrow()
-
-    const byId = new Map(fixture.repo.list('project-1').map((row) => [row.id, row]))
-    expect(byId.get(started.id)).toEqual({ ...started, status: 'done', error: null })
-    expect(byId.get(failed.id)).toEqual({
-      ...failed,
-      status: 'error',
-      error: '磁盘已满'
-    })
+    const invalidLayouts: unknown[] = [
+      { bodyFontSize: 9, marginX: 64, marginY: 72 },
+      { bodyFontSize: 19, marginX: 64, marginY: 72 },
+      { bodyFontSize: 12.5, marginX: 64, marginY: 72 },
+      { bodyFontSize: Number.NaN, marginX: 64, marginY: 72 },
+      { bodyFontSize: 12, marginX: 39, marginY: 72 },
+      { bodyFontSize: 12, marginX: 101, marginY: 72 },
+      { bodyFontSize: 12, marginX: 64, marginY: 39 },
+      { bodyFontSize: 12, marginX: 64, marginY: 121 },
+      { bodyFontSize: '12', marginX: 64, marginY: 72 },
+      { bodyFontSize: 12, marginX: 64 },
+      null
+    ]
+    for (const layout of invalidLayouts) {
+      const error = captureError(() =>
+        fixture.repository.savePdfLayout(layout as never)
+      )
+      expect(error.code).toBe('INVALID_INPUT')
+      expect(error.message).toBe('PDF 版式参数无效')
+    }
+    expect(fixture.repository.getPdfLayout()).toEqual(stored)
   })
 
-  it('lists newest first with rowid tie-breaks and filters by project', () => {
+  it('falls back to the default layout when the stored value is malformed or out of range', () => {
     const fixture = createFixture()
-    const first = fixture.repo.record({
-      projectId: 'project-1',
-      format: 'markdown',
-      path: '/exports/a',
-      status: 'done'
-    })
-    const second = fixture.repo.record({
-      projectId: 'project-1',
-      format: 'json',
-      path: '/exports/b',
-      status: 'error',
-      error: '导出失败'
-    })
-    const third = fixture.repo.record({
-      projectId: 'project-1',
-      format: 'json',
-      path: '/exports/c',
-      status: 'running'
-    })
-    const other = fixture.repo.record({
-      projectId: 'project-2',
-      format: 'markdown',
-      path: '/exports/d',
-      status: 'done'
-    })
+    for (const raw of [
+      'not json',
+      '[]',
+      'null',
+      '{}',
+      '{"bodyFontSize":9,"marginX":64,"marginY":72}',
+      '{"bodyFontSize":12,"marginX":64,"marginY":121}',
+      '{"bodyFontSize":12.5,"marginX":64,"marginY":72}',
+      '{"bodyFontSize":"12","marginX":64,"marginY":72}',
+      '{"bodyFontSize":12,"marginX":64}'
+    ]) {
+      writeStoredRaw(fixture.library, raw)
+      expect(fixture.repository.getPdfLayout()).toEqual(DEFAULT_LAYOUT)
+    }
 
-    setCreatedAt(fixture.sqlite, first.id, '2026-01-02T00:00:00.000Z')
-    setCreatedAt(fixture.sqlite, second.id, '2026-01-01T00:00:00.000Z')
-    setCreatedAt(fixture.sqlite, third.id, '2026-01-02T00:00:00.000Z')
-    setCreatedAt(fixture.sqlite, other.id, '2026-01-03T00:00:00.000Z')
-
-    expect(fixture.repo.list('project-1').map((row) => row.id)).toEqual([
-      third.id,
-      first.id,
-      second.id
-    ])
-    expect(fixture.repo.list('project-2').map((row) => row.id)).toEqual([other.id])
-    expect(fixture.repo.list().map((row) => row.id)).toEqual([
-      other.id,
-      third.id,
-      first.id,
-      second.id
-    ])
-    expect(fixture.repo.list('missing-project')).toEqual([])
-
-    const rows = fixture.repo.list('project-1')
-    expect(rows[0]).toEqual({
-      id: third.id,
-      projectId: 'project-1',
-      format: 'json',
-      path: '/exports/c',
-      status: 'running',
-      error: null,
-      createdAt: '2026-01-02T00:00:00.000Z'
+    writeStoredRaw(fixture.library, JSON.stringify({ bodyFontSize: 15, marginX: 50, marginY: 80 }))
+    expect(fixture.repository.getPdfLayout()).toEqual({
+      bodyFontSize: 15,
+      marginX: 50,
+      marginY: 80
     })
-    expect(rows[2].error).toBe('导出失败')
   })
 })

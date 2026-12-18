@@ -1348,7 +1348,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(93)
+    expect(channels).toHaveLength(95)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -5689,6 +5689,61 @@ describe('createIpcHandlers', () => {
     expect(
       await fixture.handlers[IpcChannels.aiSetProjectProvider]({ providerId: 'p1' })
     ).toEqual(NO_ACTIVE_PROJECT)
+  })
+
+  it('persists and reads the default PDF layout preference through the IPC envelope', async () => {
+    expect(await fixture.handlers[IpcChannels.exportsGetPdfLayout](undefined)).toEqual({
+      ok: true,
+      data: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+    })
+    const saved = { bodyFontSize: 16, marginX: 40, marginY: 40 }
+    expect(await fixture.handlers[IpcChannels.exportsSetPdfLayout](saved)).toEqual({
+      ok: true,
+      data: saved
+    })
+    expect(await fixture.handlers[IpcChannels.exportsGetPdfLayout](undefined)).toEqual({
+      ok: true,
+      data: saved
+    })
+
+    for (const payload of [
+      undefined,
+      {},
+      { bodyFontSize: 9, marginX: 64, marginY: 72 },
+      { bodyFontSize: 19, marginX: 64, marginY: 72 },
+      { bodyFontSize: 12, marginX: 39, marginY: 72 },
+      { bodyFontSize: 12, marginX: 64, marginY: 121 },
+      { bodyFontSize: 12.5, marginX: 64, marginY: 72 },
+      { bodyFontSize: '12', marginX: 64, marginY: 72 },
+      { bodyFontSize: 12, marginX: 64 },
+      { bodyFontSize: 12, marginX: 64, marginY: 72, extra: true },
+      null
+    ]) {
+      expect(await fixture.handlers[IpcChannels.exportsSetPdfLayout](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+    expect(await fixture.handlers[IpcChannels.exportsGetPdfLayout]({ extra: true })).toEqual(
+      INVALID_INPUT
+    )
+    expect(await fixture.handlers[IpcChannels.exportsGetPdfLayout](undefined)).toEqual({
+      ok: true,
+      data: saved
+    })
+
+    // The preference is library-wide and needs no active project.
+    fixture.registry.activeProject = null
+    expect(await fixture.handlers[IpcChannels.exportsGetPdfLayout](undefined)).toEqual({
+      ok: true,
+      data: saved
+    })
+    expect(
+      await fixture.handlers[IpcChannels.exportsSetPdfLayout]({
+        bodyFontSize: 12,
+        marginX: 64,
+        marginY: 72
+      })
+    ).toEqual({ ok: true, data: { bodyFontSize: 12, marginX: 64, marginY: 72 } })
   })
 
   describe('M15 project feature model override channels', () => {

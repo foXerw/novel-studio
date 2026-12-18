@@ -26,6 +26,7 @@ import {
   ExportArchiveInputSchema,
   ExportResultViewSchema,
   ExportSnapshotInputSchema,
+  PdfLayoutOptionsSchema,
   FactCorrectionRequestSchema,
   GlobalBudgetInputSchema,
   GlobalBudgetViewSchema,
@@ -1258,6 +1259,18 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       ExportSnapshotInputSchema,
       ExportResultOutput,
       (input) => getRuntime().exportsService.exportSnapshot(input)
+    ),
+
+    [IpcChannels.exportsGetPdfLayout]: handle(
+      VoidInput,
+      PdfLayoutOptionsSchema,
+      () => deps.exportRecords.getPdfLayout()
+    ),
+
+    [IpcChannels.exportsSetPdfLayout]: handle(
+      PdfLayoutOptionsSchema,
+      PdfLayoutOptionsSchema,
+      (input) => deps.exportRecords.savePdfLayout(input)
     ),
 
     [IpcChannels.jobsGet]: handle(JobIdInput, NullableJobSchema, (input) =>
