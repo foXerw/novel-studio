@@ -114,6 +114,23 @@ export const exportRecords = sqliteTable(
   ]
 )
 
+export const restoreAudit = sqliteTable(
+  'restore_audit',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    backupId: text('backup_id').notNull(),
+    backupReason: text('backup_reason', { enum: BACKUP_REASONS }).notNull(),
+    backupFileName: text('backup_file_name').notNull(),
+    backupCreatedAt: text('backup_created_at').notNull(),
+    preRestoreBackupId: text('pre_restore_backup_id'),
+    restoredAt: text('restored_at').notNull()
+  },
+  (table) => [index('idx_restore_audit_project_id').on(table.projectId, table.restoredAt)]
+)
+
 export const schemaMigrations = sqliteTable('schema_migrations', {
   version: integer('version').primaryKey(),
   description: text('description').notNull(),
@@ -127,6 +144,7 @@ export const librarySchema = {
   usageLedger,
   backups,
   exportRecords,
+  restoreAudit,
   schemaMigrations
 }
 

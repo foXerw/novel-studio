@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { AppError } from '@novel-studio/core'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { describe, expect, it } from 'vitest'
-import { exportRecords, projects, usageLedger } from './librarySchema'
+import { exportRecords, projects, restoreAudit, usageLedger } from './librarySchema'
 import { LIBRARY_MIGRATIONS, applyLibraryMigrations } from './libraryMigrations'
 import { applyMigrationList } from './migrate'
 import { openSqlite, type SqliteDatabase } from './sqlite'
@@ -46,7 +46,7 @@ describe('librarySchema', () => {
   it('bundles the library migration SQL for packaged builds', () => {
     // R9: the SQL is imported with `?raw` so it ships inside `out/main/index.js`;
     // there is no migrations directory next to the packaged entry point.
-    expect(LIBRARY_MIGRATIONS).toHaveLength(4)
+    expect(LIBRARY_MIGRATIONS).toHaveLength(5)
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE projects')
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE backups')
     expect(LIBRARY_MIGRATIONS[1]).toMatchObject({
@@ -81,6 +81,14 @@ describe('librarySchema', () => {
     )
     expect(LIBRARY_MIGRATIONS[3].sql).toContain("'pre_restore'")
     expect(LIBRARY_MIGRATIONS[3].sql).toContain('pinned')
+    expect(LIBRARY_MIGRATIONS[4]).toMatchObject({
+      version: 5,
+      description: 'restore audit',
+      name: '005_restore_audit.sql'
+    })
+    expect(LIBRARY_MIGRATIONS[4].sql).toContain('CREATE TABLE restore_audit')
+    expect(LIBRARY_MIGRATIONS[4].sql).toContain('pre_restore_backup_id')
+    expect(LIBRARY_MIGRATIONS[4].sql).toContain('idx_restore_audit_project_id')
   })
 
   it('creates the v2 exports table with documented columns, indexes, and checks', () => {
@@ -119,7 +127,8 @@ describe('librarySchema', () => {
         { version: 1, description: 'init' },
         { version: 2, description: 'exports' },
         { version: 3, description: 'story doctor usage' },
-        { version: 4, description: 'backup pin pre restore' }
+        { version: 4, description: 'backup pin pre restore' },
+        { version: 5, description: 'restore audit' }
       ])
 
       const now = new Date().toISOString()
@@ -456,7 +465,8 @@ describe('librarySchema', () => {
         { version: 1, description: 'init' },
         { version: 2, description: 'exports' },
         { version: 3, description: 'story doctor usage' },
-        { version: 4, description: 'backup pin pre restore' }
+        { version: 4, description: 'backup pin pre restore' },
+        { version: 5, description: 'restore audit' }
       ])
       expect(
         sqlite
@@ -568,7 +578,7 @@ describe('librarySchema', () => {
         .prepare<[number, string, string]>(
           'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
         )
-        .run(5, 'future', new Date().toISOString())
+        .run(6, 'future', new Date().toISOString())
       let error: unknown
       try {
         applyLibraryMigrations(fixture.sqlite)
@@ -577,7 +587,7 @@ describe('librarySchema', () => {
       }
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect((error as AppError).message).toContain('版本 5')
+      expect((error as AppError).message).toContain('版本 6')
       expect(
         fixture.sqlite
           .prepare<[], { version: number }>(
@@ -585,7 +595,7 @@ describe('librarySchema', () => {
           )
           .all()
           .map((row) => row.version)
-      ).toEqual([1, 2, 3, 4, 5])
+      ).toEqual([1, 2, 3, 4, 5, 6])
     } finally {
       dispose(fixture)
     }
@@ -684,4 +694,121 @@ describe('librarySchema', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('creates the v5 restore_audit table with documented columns, index, checks, cascade, and Drizzle mirror', () => {
+    const fixture = createLibraryFixture()
+    try {
+      const columns = fixture.sqlite
+        .prepare<[], { name: string }>('PRAGMA table_info(restore_audit)')
+        .all()
+        .map((row) => row.name)
+      expect(columns).toEqual([
+        'id',
+        'project_id',
+        'backup_id',
+        'backup_reason',
+        'backup_file_name',
+        'backup_created_at',
+        'pre_restore_backup_id',
+        'restored_at'
+      ])
+      expect(
+        fixture.sqlite
+          .prepare<[], { name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'restore_audit' AND name NOT LIKE 'sqlite_%'"
+          )
+          .all()
+          .map((row) => row.name)
+      ).toEqual(['idx_restore_audit_project_id'])
+
+      const now = new Date().toISOString()
+      const project = newProjectInput(fixture.dir)
+      fixture.db.insert(projects).values(project).run()
+
+      const insertAudit = fixture.sqlite.prepare<
+        [string, string, string, string, string, string, string | null, string]
+      >(
+        `INSERT INTO restore_audit (
+           id, project_id, backup_id, backup_reason, backup_file_name, backup_created_at,
+           pre_restore_backup_id, restored_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      expect(() =>
+        insertAudit.run(
+          'audit-1',
+          project.id,
+          'backup-1',
+          'manual',
+          'manual-2026-01-02.db',
+          '2026-01-02T12:00:00.000Z',
+          'backup-2',
+          now
+        )
+      ).not.toThrow()
+      expect(() =>
+        insertAudit.run(
+          'audit-2',
+          project.id,
+          'backup-2',
+          'pre_restore',
+          'pre_restore-2026-01-03.db',
+          now,
+          null,
+          now
+        )
+      ).not.toThrow()
+      expect(() =>
+        insertAudit.run('audit-bad-reason', project.id, 'b', 'hourly', 'x.db', now, null, now)
+      ).toThrow(/CHECK/)
+      expect(() =>
+        insertAudit.run('audit-missing-project', 'missing-project', 'b', 'manual', 'x.db', now, null, now)
+      ).toThrow(/FOREIGN KEY/)
+      expect(() =>
+        insertAudit.run('audit-null-backup', project.id, null as unknown as string, 'manual', 'x.db', now, null, now)
+      ).toThrow(/NOT NULL/)
+
+      expect(
+        fixture.db.select().from(restoreAudit).all().map((row) => ({
+          id: row.id,
+          projectId: row.projectId,
+          backupId: row.backupId,
+          backupReason: row.backupReason,
+          backupFileName: row.backupFileName,
+          backupCreatedAt: row.backupCreatedAt,
+          preRestoreBackupId: row.preRestoreBackupId,
+          restoredAt: row.restoredAt
+        }))
+      ).toEqual([
+        {
+          id: 'audit-1',
+          projectId: project.id,
+          backupId: 'backup-1',
+          backupReason: 'manual',
+          backupFileName: 'manual-2026-01-02.db',
+          backupCreatedAt: '2026-01-02T12:00:00.000Z',
+          preRestoreBackupId: 'backup-2',
+          restoredAt: now
+        },
+        {
+          id: 'audit-2',
+          projectId: project.id,
+          backupId: 'backup-2',
+          backupReason: 'pre_restore',
+          backupFileName: 'pre_restore-2026-01-03.db',
+          backupCreatedAt: now,
+          preRestoreBackupId: null,
+          restoredAt: now
+        }
+      ])
+
+      // Deleting the project cascades its restore audit rows.
+      fixture.db.delete(projects).run()
+      expect(
+        fixture.sqlite.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM restore_audit').get()
+      ).toEqual({ count: 0 })
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })

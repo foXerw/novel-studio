@@ -887,7 +887,7 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
   it('runs Story Doctor proposals through jobs, preview, apply, undo, reject, and AI failure paths without touching canon', async () => {
     const flow = createM7Flow()
     try {
-      expect(flow.librarySchemaVersion()).toBe(4)
+      expect(flow.librarySchemaVersion()).toBe(5)
       expect(flow.projectSchemaVersion()).toBe(8)
       expect(STORY_DOCTOR_PROMPT_VERSION_ID).toBe('story.doctor.v1')
       const ch1 = flow.chapterIds.c1
@@ -1724,7 +1724,7 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
   it('lists revisions, stages a rollback draft from a superseded version, and recommits it through analysis', async () => {
     const flow = createM7Flow()
     try {
-      expect(flow.librarySchemaVersion()).toBe(4)
+      expect(flow.librarySchemaVersion()).toBe(5)
       expect(flow.projectSchemaVersion()).toBe(8)
       const ch1 = flow.chapterIds.c1
       const ch2 = flow.chapterIds.c2

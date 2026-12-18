@@ -334,7 +334,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
     const sourcesDir = join(root, 'sources')
     mkdirSync(sourcesDir, { recursive: true })
     try {
-      expect(schemaVersion(library)).toBe(4)
+      expect(schemaVersion(library)).toBe(5)
 
       const markdownPath = join(sourcesDir, '星海.md')
       writeFileSync(markdownPath, MANUSCRIPT_MARKDOWN, 'utf8')
@@ -446,7 +446,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const active = registry.getActive()
       expect(active).not.toBeNull()
       const db = active!.db
-      expect(schemaVersion(library)).toBe(4)
+      expect(schemaVersion(library)).toBe(5)
       expect(schemaVersion(db)).toBe(8)
 
       const blueprintRepo = new BlueprintRepository(db)
@@ -863,7 +863,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const active = registry.getActive()
       expect(active).not.toBeNull()
       const db = active!.db
-      expect(schemaVersion(library)).toBe(4)
+      expect(schemaVersion(library)).toBe(5)
       expect(schemaVersion(db)).toBe(8)
       expect(
         queryRow<{ id: string; title: string; genre: string | null }>(
@@ -1072,7 +1072,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const projectFolder = active!.summary.folderPath
       const projectId = active!.summary.id
       expect(schemaVersion(db)).toBe(8)
-      expect(schemaVersion(library)).toBe(4)
+      expect(schemaVersion(library)).toBe(5)
 
       const chapters = new ChapterRepository(db)
       const chapterList = chapters.list()
