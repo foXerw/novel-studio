@@ -694,12 +694,69 @@ describe('ConsistencyPage', () => {
     expect(pdfButton).toBeEnabled()
     fireEvent.click(pdfButton)
 
-    await waitFor(() => expect(snapshot).toHaveBeenCalledWith({ format: 'pdf' }))
+    await waitFor(() =>
+      expect(snapshot).toHaveBeenCalledWith({
+        format: 'pdf',
+        pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+      })
+    )
     expect(
       await screen.findByText('已导出：C:/novel-studio/p1/exports/pdf-1')
     ).toBeInTheDocument()
     expect(screen.getByText('PDF')).toBeInTheDocument()
     expect(screen.getByText('已完成')).toBeInTheDocument()
+  })
+
+  it('sends custom PDF layout options and validates them locally before exporting', async () => {
+    const snapshot = vi.fn<UiApi['exports']['snapshot']>(async ({ format }) =>
+      makeExportResultView({ format, path: 'C:/novel-studio/p1/exports/pdf-1' })
+    )
+    renderPage({ snapshot })
+
+    await screen.findByRole('heading', { name: '导出' })
+    const bodySize = screen.getByLabelText('正文字号（pt）')
+    const marginX = screen.getByLabelText('左右页边距（pt）')
+    const marginY = screen.getByLabelText('上下页边距（pt）')
+    expect(bodySize).toHaveValue('12')
+    expect(marginX).toHaveValue('64')
+    expect(marginY).toHaveValue('72')
+
+    for (const [size, x, y] of [
+      ['9', '64', '72'],
+      ['19', '64', '72'],
+      ['12.5', '64', '72'],
+      ['12', '39', '72'],
+      ['12', '101', '72'],
+      ['12', '64', '39'],
+      ['12', '64', '121'],
+      ['', '64', '72'],
+      ['abc', '64', '72']
+    ]) {
+      fireEvent.change(bodySize, { target: { value: size } })
+      fireEvent.change(marginX, { target: { value: x } })
+      fireEvent.change(marginY, { target: { value: y } })
+      fireEvent.click(screen.getByRole('button', { name: '导出 PDF' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('导出失败')
+      expect(alert).toHaveTextContent(
+        'PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）'
+      )
+    }
+    expect(snapshot).not.toHaveBeenCalled()
+
+    fireEvent.change(bodySize, { target: { value: ' 15 ' } })
+    fireEvent.change(marginX, { target: { value: '50' } })
+    fireEvent.change(marginY, { target: { value: '80' } })
+    fireEvent.click(screen.getByRole('button', { name: '导出 PDF' }))
+    await waitFor(() =>
+      expect(snapshot).toHaveBeenCalledWith({
+        format: 'pdf',
+        pdfLayout: { bodyFontSize: 15, marginX: 50, marginY: 80 }
+      })
+    )
+    expect(
+      await screen.findByText('已导出：C:/novel-studio/p1/exports/pdf-1')
+    ).toBeInTheDocument()
   })
 
   it('disables all five export buttons and explains why when a pending blocker exists', async () => {
@@ -867,7 +924,11 @@ describe('ConsistencyPage', () => {
       const pdfButton = screen.getByRole('button', { name: '导出 PDF' })
 
       fireEvent.click(targetButton)
-      expect(snapshot).toHaveBeenCalledWith({ format })
+      expect(snapshot).toHaveBeenCalledWith(
+        format === 'pdf'
+          ? { format, pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 } }
+          : { format }
+      )
 
       await waitFor(() => expect(targetButton).toBeDisabled())
       expect(markdownButton).toBeDisabled()
@@ -912,7 +973,13 @@ describe('ConsistencyPage', () => {
       expect(await screen.findByText('保留的修订')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: buttonName }))
 
-      await waitFor(() => expect(snapshot).toHaveBeenCalledWith({ format }))
+      await waitFor(() =>
+        expect(snapshot).toHaveBeenCalledWith(
+          format === 'pdf'
+            ? { format, pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 } }
+            : { format }
+        )
+      )
       const alert = await screen.findByRole('alert')
       expect(alert).toHaveTextContent('导出失败')
       expect(alert).toHaveTextContent(message)

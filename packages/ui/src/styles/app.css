@@ -4116,6 +4116,36 @@
   gap: var(--space-2);
 }
 
+.consistency-pdf-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.consistency-pdf-layout-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.consistency-pdf-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.consistency-pdf-field input {
+  width: 96px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
 .consistency-export-blocked {
   margin: 0;
   color: var(--tone-warn-ink);

@@ -132,6 +132,37 @@ const EXPORT_STATUS_LABELS: Record<ExportResultView['status'], string> = {
 }
 
 const EXPORT_BLOCKED_COPY = '存在未处理的高严重度影响项，暂不能导出。'
+const PDF_LAYOUT_INVALID_COPY =
+  'PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）'
+
+interface ParsedPdfLayout {
+  bodyFontSize: number
+  marginX: number
+  marginY: number
+}
+
+function parsePdfLayoutInteger(raw: string, min: number, max: number): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return null
+  }
+  const value = Number.parseInt(trimmed, 10)
+  return value >= min && value <= max ? value : null
+}
+
+function parsePdfLayoutInput(
+  bodyFontSize: string,
+  marginX: string,
+  marginY: string
+): ParsedPdfLayout | null {
+  const size = parsePdfLayoutInteger(bodyFontSize, 10, 18)
+  const horizontal = parsePdfLayoutInteger(marginX, 40, 100)
+  const vertical = parsePdfLayoutInteger(marginY, 40, 120)
+  if (size === null || horizontal === null || vertical === null) {
+    return null
+  }
+  return { bodyFontSize: size, marginX: horizontal, marginY: vertical }
+}
 
 const REPAIR_LIVE_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
 
@@ -213,6 +244,9 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const [exporting, setExporting] = useState<ExportableFormat | null>(null)
   const [exportResult, setExportResult] = useState<ExportResultView | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
+  const [pdfBodyFontSize, setPdfBodyFontSize] = useState('12')
+  const [pdfMarginX, setPdfMarginX] = useState('64')
+  const [pdfMarginY, setPdfMarginY] = useState('72')
   const [resolveForm, setResolveForm] = useState<ResolveFormState | null>(null)
   const [resolvingItemId, setResolvingItemId] = useState<string | null>(null)
   const [resolveError, setResolveError] = useState<string | null>(null)
@@ -228,6 +262,9 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const impactsHeadingId = useId()
   const changesHeadingId = useId()
   const exportHeadingId = useId()
+  const pdfBodyFontSizeId = useId()
+  const pdfMarginXId = useId()
+  const pdfMarginYId = useId()
 
   const {
     job: repairJob,
@@ -416,11 +453,24 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
       return
     }
 
+    let pdfLayout: ParsedPdfLayout | undefined
+    if (format === 'pdf') {
+      const parsed = parsePdfLayoutInput(pdfBodyFontSize, pdfMarginX, pdfMarginY)
+      if (parsed === null) {
+        setExportResult(null)
+        setExportError(PDF_LAYOUT_INVALID_COPY)
+        return
+      }
+      pdfLayout = parsed
+    }
+
     setExporting(format)
     setExportError(null)
     setExportResult(null)
     try {
-      const result = await api.exports.snapshot({ format })
+      const result = await api.exports.snapshot(
+        pdfLayout === undefined ? { format } : { format, pdfLayout }
+      )
       if (!mountedRef.current) return
       setExportResult(result)
     } catch (error) {
@@ -849,6 +899,56 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
               <p className="consistency-hint">
                 将已定稿章节导出为项目文件夹中的快照。存在未处理硬冲突时暂不能导出。
               </p>
+              <div className="consistency-pdf-layout">
+                <p className="consistency-hint">
+                  PDF 版式（仅用于导出 PDF；默认字号 12、左右页边距 64、上下页边距 72，单位 pt）。
+                </p>
+                <div className="consistency-pdf-layout-fields">
+                  <div className="consistency-pdf-field">
+                    <label htmlFor={pdfBodyFontSizeId}>正文字号（pt）</label>
+                    <input
+                      id={pdfBodyFontSizeId}
+                      type="text"
+                      inputMode="numeric"
+                      value={pdfBodyFontSize}
+                      disabled={exporting !== null}
+                      onChange={(event) => {
+                        setPdfBodyFontSize(event.target.value)
+                        setExportError(null)
+                      }}
+                    />
+                  </div>
+                  <div className="consistency-pdf-field">
+                    <label htmlFor={pdfMarginXId}>左右页边距（pt）</label>
+                    <input
+                      id={pdfMarginXId}
+                      type="text"
+                      inputMode="numeric"
+                      value={pdfMarginX}
+                      disabled={exporting !== null}
+                      onChange={(event) => {
+                        setPdfMarginX(event.target.value)
+                        setExportError(null)
+                      }}
+                    />
+                  </div>
+                  <div className="consistency-pdf-field">
+                    <label htmlFor={pdfMarginYId}>上下页边距（pt）</label>
+                    <input
+                      id={pdfMarginYId}
+                      type="text"
+                      inputMode="numeric"
+                      value={pdfMarginY}
+                      disabled={exporting !== null}
+                      onChange={(event) => {
+                        setPdfMarginY(event.target.value)
+                        setExportError(null)
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="consistency-export-actions">
                 <Button
                   disabled={hasPendingBlocker || exporting !== null}
