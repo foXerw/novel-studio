@@ -6,7 +6,7 @@
  * runtime channel map and the contract type from drifting apart.
  */
 
-import type { AnchorHardness, ConsistencyExceptionScope, ExportFormat } from './enums'
+import type { AnchorHardness, ConsistencyExceptionScope } from './enums'
 import type {
   AiConnectionTestResult,
   AiFeatureModelView,
@@ -55,7 +55,6 @@ import type {
   SetAiRetryPolicyInput,
   BackupAutoBackupView,
   ExportSnapshotInput,
-  PdfLayoutOptions,
   RestoreAuditView,
   SetBackupAutoBackupInput,
   SetBackupPinnedInput,
