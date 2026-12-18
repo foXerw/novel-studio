@@ -1,4 +1,4 @@
-import type { BackupListView, BackupReason } from '@novel-studio/core'
+import type { BackupListView, BackupReason, RestoreAuditView } from '@novel-studio/core'
 import { useEffect, useId, useState } from 'react'
 import { AppShell } from '../components/AppShell'
 import { Badge } from '../components/Badge'
@@ -64,6 +64,8 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
   const [autoSuccess, setAutoSuccess] = useState<string | null>(null)
   const [autoError, setAutoError] = useState<string | null>(null)
 
+  const [restoreAudit, setRestoreAudit] = useState<RestoreAuditView[]>([])
+
   const [exporting, setExporting] = useState(false)
   const [exportSuccess, setExportSuccess] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
@@ -73,14 +75,15 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
     let active = true
     setState({ status: 'loading' })
 
-    Promise.all([api.backups.list(), api.backups.getAutoBackup()])
-      .then(([view, autoBackup]) => {
+    Promise.all([api.backups.list(), api.backups.getAutoBackup(), api.backups.listRestoreAudit()])
+      .then(([view, autoBackup, audit]) => {
         if (!active) return
         setState({ status: 'ready', view })
         setRetentionInput(String(view.retention))
         setAutoBackupInput(autoBackup.autoBackup)
         setAutoSuccess(null)
         setAutoError(null)
+        setRestoreAudit(audit)
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -171,8 +174,12 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
     setListActionError(null)
     try {
       await api.backups.restore({ backupId })
-      const view = await api.backups.list()
+      const [view, audit] = await Promise.all([
+        api.backups.list(),
+        api.backups.listRestoreAudit()
+      ])
       setState({ status: 'ready', view })
+      setRestoreAudit(audit)
       setListActionSuccess('已从备份恢复项目')
     } catch (error) {
       setListActionError(errorMessage(error))
@@ -555,6 +562,39 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
                       </li>
                     )
                   })}
+                </ul>
+              )}
+            </section>
+
+            <section className="import-card" aria-label="恢复记录">
+              <div className="backup-section-head">
+                <h2 className="import-section-title">恢复记录</h2>
+                <p className="import-hint-text">
+                  最近 20 次成功从备份恢复的记录；删除备份不会影响这里的历史。
+                </p>
+              </div>
+              {restoreAudit.length === 0 ? (
+                <p className="import-hint-text">还没有恢复记录。</p>
+              ) : (
+                <ul className="backup-list" aria-label="恢复记录列表">
+                  {restoreAudit.map((entry) => (
+                    <li className="backup-item" key={entry.id}>
+                      <div className="backup-item-head">
+                        <strong className="backup-item-reason">
+                          {`从${REASON_LABELS[entry.backupReason]}恢复`}
+                        </strong>
+                        <Badge tone={entry.preRestoreBackupId !== null ? 'ok' : 'neutral'}>
+                          {entry.preRestoreBackupId !== null
+                            ? '已创建恢复前快照'
+                            : '未记录恢复前快照'}
+                        </Badge>
+                      </div>
+                      <p className="backup-item-meta">
+                        <span>{`恢复于 ${formatDateTime(entry.restoredAt)}`}</span>
+                        <span className="backup-item-file">{entry.backupFileName}</span>
+                      </p>
+                    </li>
+                  ))}
                 </ul>
               )}
             </section>

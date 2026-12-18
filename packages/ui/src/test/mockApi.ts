@@ -930,6 +930,7 @@ export interface MockBackupsOverrides {
   setPinned?: UiApi['backups']['setPinned']
   getAutoBackup?: UiApi['backups']['getAutoBackup']
   setAutoBackup?: UiApi['backups']['setAutoBackup']
+  listRestoreAudit?: UiApi['backups']['listRestoreAudit']
 }
 
 export interface MockAiOverrides {
@@ -1152,7 +1153,8 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
           backups: [makeBackupView({ id: input.backupId, pinned: input.pinned })]
         })),
     getAutoBackup: backups.getAutoBackup ?? (async () => ({ autoBackup: true })),
-    setAutoBackup: backups.setAutoBackup ?? (async (input) => ({ autoBackup: input.autoBackup }))
+    setAutoBackup: backups.setAutoBackup ?? (async (input) => ({ autoBackup: input.autoBackup })),
+    listRestoreAudit: backups.listRestoreAudit ?? (async () => [])
   }
 
   const aiApi: UiApi['ai'] = {

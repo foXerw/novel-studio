@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UiError, type UiApi } from '../lib/api'
 import {
@@ -497,6 +497,100 @@ describe('BackupPage', () => {
     expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: true })
     expect(screen.getByRole('checkbox', { name: '启用自动备份' })).toBeChecked()
     expect(screen.getByRole('button', { name: '保存自动备份设置' })).toBeEnabled()
+  })
+
+
+  it('shows the empty restore audit state', async () => {
+    const listRestoreAudit = vi.fn<UiApi['backups']['listRestoreAudit']>(async () => [])
+    renderBackup({
+      backups: {
+        list: async () => makeBackupListView({ backups: [], retention: 5 }),
+        listRestoreAudit
+      }
+    })
+
+    expect(await screen.findByRole('heading', { name: '恢复记录' })).toBeInTheDocument()
+    expect(screen.getByText('还没有恢复记录。')).toBeInTheDocument()
+    expect(listRestoreAudit).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('list', { name: '恢复记录列表' })).not.toBeInTheDocument()
+  })
+
+  it('lists restore audit entries with reason labels, snapshot badges, and times', async () => {
+    const listRestoreAudit = vi.fn<UiApi['backups']['listRestoreAudit']>(async () => [
+      {
+        id: 'audit-2',
+        projectId: 'p1',
+        backupId: 'backup-pre',
+        backupReason: 'pre_restore' as const,
+        backupFileName: 'pre_restore-2026-01-03.db',
+        backupCreatedAt: createdAt,
+        preRestoreBackupId: null,
+        restoredAt: new Date(2026, 0, 3, 10, 30, 0).toISOString()
+      },
+      {
+        id: 'audit-1',
+        projectId: 'p1',
+        backupId: 'backup-1',
+        backupReason: 'manual' as const,
+        backupFileName: 'manual-2026-01-02.db',
+        backupCreatedAt: createdAt,
+        preRestoreBackupId: 'backup-2',
+        restoredAt: createdAt
+      }
+    ])
+    renderBackup({
+      backups: {
+        list: async () => makeBackupListView({ backups: [], retention: 5 }),
+        listRestoreAudit
+      }
+    })
+
+    expect(await screen.findByText('还没有备份。')).toBeInTheDocument()
+    const list = screen.getByRole('list', { name: '恢复记录列表' })
+    const rows = within(list).getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('从恢复前备份恢复')
+    expect(rows[0]).toHaveTextContent('未记录恢复前快照')
+    expect(rows[0]).toHaveTextContent('恢复于 2026-01-03 10:30')
+    expect(rows[0]).toHaveTextContent('pre_restore-2026-01-03.db')
+    expect(rows[0]).not.toHaveTextContent('已创建恢复前快照')
+    expect(rows[1]).toHaveTextContent('从手动备份恢复')
+    expect(rows[1]).toHaveTextContent('已创建恢复前快照')
+    expect(rows[1]).toHaveTextContent('恢复于 2026-01-02 09:05')
+    expect(rows[1]).toHaveTextContent('manual-2026-01-02.db')
+  })
+
+  it('refreshes the restore audit after a successful restore', async () => {
+    const list = vi.fn<UiApi['backups']['list']>(async () =>
+      makeBackupListView({ backups: [sampleBackup()], retention: 5 })
+    )
+    const listRestoreAudit = vi
+      .fn<UiApi['backups']['listRestoreAudit']>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 'audit-1',
+          projectId: 'p1',
+          backupId: 'backup-1',
+          backupReason: 'manual' as const,
+          backupFileName: 'manual-2026-01-02.db',
+          backupCreatedAt: createdAt,
+          preRestoreBackupId: 'backup-2',
+          restoredAt: createdAt
+        }
+      ])
+    const restore = vi.fn<UiApi['backups']['restore']>(async () => makeProject())
+    renderBackup({ backups: { list, listRestoreAudit, restore } })
+
+    expect(await screen.findByText('还没有恢复记录。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认恢复' }))
+
+    expect(await screen.findByText('已从备份恢复项目')).toBeInTheDocument()
+    expect(await screen.findByText('从手动备份恢复')).toBeInTheDocument()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(listRestoreAudit).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('还没有恢复记录。')).not.toBeInTheDocument()
   })
 
 })

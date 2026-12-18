@@ -205,6 +205,12 @@ const INVOCATIONS: Invocation[] = [
     payload: { autoBackup: false }
   },
   {
+    name: 'backups.listRestoreAudit',
+    run: (api) => api.backups.listRestoreAudit(),
+    channel: 'backups:listRestoreAudit',
+    payload: undefined
+  },
+  {
     name: 'ai.getSettings',
     run: (api) => api.ai.getSettings(),
     channel: 'ai:getSettings',
