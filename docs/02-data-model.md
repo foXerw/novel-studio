@@ -2911,7 +2911,34 @@ M29 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
 - **限制**：仅同级重排，不支持跨父节点移动或拖拽；批准锁定只在界面层（服务端仍允许直到物化）；
   不写入 `arc_id`/`volume_id`；无撤销、复制或批量操作。
 - **M30+ 推迟**：跨父节点移动/拖拽排序、撤销/重做、复制与批量操作、规划修订历史可视化、规划/锚点/Bible
-  变更影响与提案；其余同 §4.35 的 M29+ 列表中未在 M29 落地者。
+  变更影响与提案；其余同 §4.35 的 M29+ 列表中未在 M29 落地者（故事医生批量动作已在 M30 落地，见 §4.37）。
+
+### 4.37 M30 故事医生批量应用 / 批量拒绝
+
+M30 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 98 → 99。
+
+- **契约（core）**：`STORY_DOCTOR_BATCH_ACTIONS = ['apply', 'reject']`、`StoryDoctorBatchAction`；
+  `StoryDoctorBatchInput { runIds: string[]; action: StoryDoctorBatchAction }`；`StoryDoctorBatchInputSchema`（严格，
+  `runIds` 1–50 个非空字符串，`action` 仅 `apply`/`reject`）；通道 `storyDoctor:batch` 输入 `StoryDoctorBatchInput`、
+  输出 `StoryDoctorRunSummaryView[]`。
+- **仓储（`StoryDoctorRepository`）**：`applyRun`/`rejectRun` 行为不变，分别委托 `applyRunInTx`/`rejectRunInTx`
+  （接收事务句柄 `FactOverrideTx`，共用同一 `now`）；新增 `applyRuns(runIds)` 与 `rejectRuns(runIds)`，在单个事务内按
+  给定顺序执行，批次内共享 `resolvedAt`；任一条缺失（`NOT_FOUND('提案不存在')`）、非待处理
+  （`INVALID_INPUT('只能应用待处理的提案')`/`'只能拒绝待处理的提案'`）或修正校验失败时整批回滚，无部分写入；
+  批量拒绝仅更新 `fact_corrections`/`story_doctor_runs` 状态与 `resolved_at`，不触碰事实账本。
+- **服务（`StoryDoctorService.batch`）**：`runIds` 保序去重；空选择 → `INVALID_INPUT('请选择要处理的提案')`；
+  写库前预校验每条存在且为 `proposed`（缺失 `NOT_FOUND('提案不存在')`、非待处理 `INVALID_INPUT('只能处理待处理的提案')`）；
+  按 `action` 调用 `doctor.applyRuns`/`doctor.rejectRuns`，返回 `doctor.listRuns()` 刷新后的摘要列表（最新在前）。
+- **IPC 处理器**：`storyDoctor:batch` 经 `StoryDoctorBatchInputSchema` 校验（畸形 → `INVALID_INPUT('输入参数无效')`），
+  输出经 `StoryDoctorRunSummaryView[]` 校验；项目级通道（无活动项目 → `NO_ACTIVE_PROJECT`）。
+- **界面（`StoryDoctorPage`）**：仅待处理提案显示复选框；批量工具条（`全选待处理提案`、`已选 N 项`、`批量应用`、
+  `批量拒绝`）+ 内联确认（`确认应用选中的 N 条提案？将按顺序写入事实账本。` / `确认拒绝选中的 N 条提案？`）；
+  提交中禁用相关控件并显示 `正在批量应用修正…`/`正在批量拒绝提案…`；成功清空选择、刷新列表并在选中详情属于
+  批次时重取详情；失败显示 `批量应用失败`/`批量拒绝失败` 告警并保留选择；历史刷新后剔除失效选择。
+- **限制**：单批最多 50 条、仅 `apply`/`reject`；批量应用串行 all-or-nothing，无逐条预校验或影响预览；
+  无整批撤销/恢复；无筛选/分页。
+- **M31+ 推迟**：批量故事医生筛选/分页与整批撤销；跨父节点移动/拖拽排序、撤销/重做；其余同 §4.36 的 M30+
+  列表中未在 M30 落地者。
 
 ---
 

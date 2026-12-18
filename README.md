@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M29 规划结构编辑（增删节点、排序、beats 与状态）**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M30 故事医生批量应用 / 批量拒绝**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -125,13 +125,21 @@ PDF 导出 manifest 与版式偏好返回值始终包含生效纸张（缺省/�
 （`proposed`/`approved`/`superseded`，设为 `approved` 记录 `approvedAt`、其它状态清空），新增节点以
 `proposed` 起始；所有结构编辑在已物化章节或卷后返回 `INVALID_INPUT('章节已开始生成，不能直接修改规划')`；
 蓝图纸“卷/弧/章规划”区新增统一编辑/添加表单（标题、摘要、节拍每行一条、状态）、同级上移/下移
-（首末禁用）、内联确认删除与“添加卷/添加弧/添加章节”按钮，批准蓝图后全部锁定。
+（首末禁用）、内联确认删除与“添加卷/添加弧/添加章节”按钮，批准蓝图后全部锁定，M30 再加入故事医生
+批量动作：新增 `storyDoctor:batch` 通道（输入 `{ runIds: string[]; action: 'apply' | 'reject' }`，`runIds`
+1–50 个非空 id，IPC 98 → 99），`StoryDoctorRepository` 将单条应用/拒绝重构为事务内 `applyRunInTx` /
+`rejectRunInTx` 并新增 `applyRuns`/`rejectRuns`（同一事务内按顺序处理，任一条失败则整批回滚），
+`StoryDoctorService.batch` 去重并按顺序预校验（空选择 `请选择要处理的提案`、缺失 `NOT_FOUND('提案不存在')`、
+非待处理 `只能处理待处理的提案`）后返回刷新后的提案摘要列表；故事医生页在历史提案中为待处理项新增
+复选框、“全选待处理提案”、“已选 N 项”与“批量应用/批量拒绝”按钮及内联确认（应用确认含写入事实账本
+提示），成功后按服务端结果刷新列表并重取受影响的选中详情，失败显示 `批量应用失败`/`批量拒绝失败`
+告警并保留选择，非待处理项不显示复选框。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M30+。
+打开的后台定时备份、userData 路径迁移/清理留待 M31+。
 
 ## 环境要求
 
@@ -546,7 +554,15 @@ npm run typecheck && npm test && npm run lint && npm run build
     顺序重新紧凑；对空标题、超过 20 条节拍或单条超过 200 字确认显示本地校验且不调用 API；保存失败时
     确认表单保留并显示 `添加规划失败：…`/`保存规划失败：…`/`删除规划失败：…`/`移动规划失败：…`；批准
     蓝图后确认所有编辑/添加/移动/删除按钮禁用；已生成章节的项目确认上述结构操作被拒绝。
-56. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+56. M30 故事医生批量动作：打开有至少两条待处理提案的项目“故事医生”页，确认历史提案列表中仅“待处理”
+    条目左侧出现复选框；勾选两条确认“已选 2 项”、`批量应用`/`批量拒绝` 可用，再勾选“全选待处理提案”
+    确认全部待处理项被选中且计数一致，再次点击取消全选；勾选两条后点“批量应用”，确认出现“确认应用
+    选中的 2 条提案？将按顺序写入事实账本。”，点“取消”不发起请求，再点“批量应用”并“确认批量应用”，
+    确认期间显示 `正在批量应用修正…` 且控件禁用、完成后列表状态变为“已应用”、选择清空、当前查看的
+    提案详情同步刷新；对剩余待处理提案勾选后点“批量拒绝”并“确认批量拒绝”，确认状态变为“已拒绝”且
+    事实账本未被修改；模拟失败（如选中已被其他窗口处理的提案）确认显示 `批量应用失败`/`批量拒绝失败`
+    + 原因并保留已选。
+57. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2285,7 +2301,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM
   评测与评测报告持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、
   恢复失败尝试审计、恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；
-  故事医生批量动作；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；
+  故事医生批量动作（已在 M30 落地，见下节）；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；
   导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩
   算法；横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、字体选择/子集化、独立行距、
   封面/插图/目录页/书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/
@@ -2294,8 +2310,55 @@ npm run typecheck && npm test && npm run lint && npm run build
   （不启动 Electron 且无真实 provider/key），M29 行为由 `blueprintRepository.test.ts`、`handlers.test.ts`、
   `m29Flow.test.ts`、`BlueprintPage.test.tsx`、`api.test.ts` 与构建覆盖。
 
+## M30 范围与限制
+
+- **已实现（M30）**：故事医生批量应用 / 批量拒绝（IPC 98 → 99，无 schema 迁移/新依赖）。
+  - **契约（core）**：`STORY_DOCTOR_BATCH_ACTIONS = ['apply', 'reject']` / `StoryDoctorBatchAction`；
+    `StoryDoctorBatchInput { runIds: string[]; action: StoryDoctorBatchAction }`；`StoryDoctorBatchInputSchema`
+    为严格对象（`runIds` 1–50 个非空字符串、`action` 枚举）；通道 `storyDoctor:batch` → `StoryDoctorRunSummaryView[]`。
+  - **仓储（`StoryDoctorRepository`）**：单条 `applyRun`/`rejectRun` 行为与错误文案不变，内部改为事务内
+    `applyRunInTx`/`rejectRunInTx`；新增 `applyRuns(runIds)` 与 `rejectRuns(runIds)`，在单个事务内按给定顺序
+    逐个执行（同一批次共享 `resolvedAt`），任一条缺失（`NOT_FOUND('提案不存在')`）、非待处理
+    （`INVALID_INPUT('只能应用待处理的提案')`/`'只能拒绝待处理的提案'`）或修正规则校验失败时整批回滚，
+    不产生任何部分写入；拒绝不触碰事实账本、override、change set。
+  - **服务（`StoryDoctorService.batch`）**：`runIds` 保序去重；空选择 → `INVALID_INPUT('请选择要处理的提案')`；
+    写库前逐条预校验存在且为 `proposed`（缺失 `NOT_FOUND('提案不存在')`、非待处理 `INVALID_INPUT('只能处理待处理的提案')`）；
+    应用走 `doctor.applyRuns`、拒绝走 `doctor.rejectRuns`，返回 `doctor.listRuns()` 刷新后的摘要列表；
+    已应用批次仍可逐条撤销，批量应用不改动既有的单条生命周期。
+  - **IPC 处理器**：`storyDoctor:batch` 使用 `StoryDoctorBatchInputSchema` 校验（畸形载荷 → `INVALID_INPUT('输入参数无效')`），
+    输出经 `StoryDoctorRunSummaryViewSchema` 数组校验；项目级通道（无活动项目 → `NO_ACTIVE_PROJECT`）；通道计数 98 → 99。
+  - **界面（`StoryDoctorPage`）**：历史提案列表中仅 `proposed` 条目显示复选框（`aria-label` `选择提案：<message>`）；
+    存在待处理提案时在列表上方显示 `role="group" aria-label="批量操作"` 工具条（`全选待处理提案`、`已选 N 项`、
+    `批量应用`、`批量拒绝`）。点击批量按钮进入内联确认（`确认应用选中的 N 条提案？将按顺序写入事实账本。` /
+    `确认拒绝选中的 N 条提案？`，按钮 `确认批量应用`/`确认批量拒绝`/`取消`）；提交期间显示 `正在批量应用修正…` /
+    `正在批量拒绝提案…` 并禁用表单、列表与全部批量控件；成功后以返回列表刷新历史、清空选择，若当前选中详情
+    在批次内则重新拉取详情；失败显示 `批量应用失败`/`批量拒绝失败` 告警 + 原因、关闭确认并保留选择；历史刷新
+    后自动剔除已不再是待处理的选择（无待处理提案时隐藏工具条）。
+- **测试**：core `ipc.test.ts` 通道计数 98 → 99、`schemas.test.ts` 新增 `StoryDoctorBatchInputSchema` 合法/非法用例；
+  `storyDoctorRepository.test.ts` +5（批量应用顺序与关联写入、冲突回滚、缺失/非待处理回滚、批量拒绝、拒绝回滚）；
+  `storyDoctorService.test.ts` +2（去重+应用+逐条撤销仍可用、空/缺失/非待处理预校验不写入）；`handlers.test.ts`
+  通道计数更新并 +1（IPC 批量应用/拒绝往返、重复 id、状态与缺失错误、畸形载荷、无活动项目）；UI `api.test.ts` +1、
+  `StoryDoctorPage.test.tsx` +7（仅待处理项有复选框与全选、无待处理隐藏工具条、批量应用确认/刷新/详情重取、
+  批量拒绝、应用失败告警保留选择、进行中禁用与失败恢复、单项操作后剔除失效选择）。
+- **限制与边界**：任意一批最多 50 条、只支持 `apply`/`reject`，不支持混合状态选中或整批撤销/恢复；
+  批量应用为串行 all-or-nothing，冲突失败时错误文案来自底层修正规则、界面不做逐条预校验或影响预览；
+  无“全选所有页面/筛选”以外的筛选器（历史列表本身无筛选/分页）；并发窗口以最后一次写入为准。
+- **M31+ 推迟**：跨父节点移动/拖拽排序、结构编辑撤销/重做、规划/锚点/Bible 变更影响与提案、分块重新生成、
+  实体类型/别名编辑与合并；按功能选择不同服务商、自动模型路由、跨服务商故障切换/降级、按功能重试策略、
+  `Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/导出/历史对比；独立后台定时备份、
+  按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；L1 裁剪明细持久化与展示
+  （`droppedFor`）、预算配置项、精确 tokenizer；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/
+  自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；
+  ZIP 加密/分卷/其它压缩算法；横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、
+  字体选择/子集化、独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归
+  依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体
+  进展线；userData 路径迁移/清理。
+- **手动冒烟（M30，可选）**：见上方“手动冒烟（Electron）”步骤 56；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M30 行为由 `storyDoctorRepository.test.ts`、
+  `storyDoctorService.test.ts`、`handlers.test.ts`、`StoryDoctorPage.test.tsx`、`api.test.ts` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M29 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M30 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
