@@ -1,5 +1,5 @@
 import { deflateSync } from 'node:zlib'
-import { AppError, type PdfLayoutOptions } from '@novel-studio/core'
+import { AppError, type PdfLayoutOptions, type PdfPaper } from '@novel-studio/core'
 import type { PublishingChapter } from './publishingExport'
 import type { TrueTypeFont } from './truetypeFont'
 
@@ -23,15 +23,21 @@ export interface PdfExportOptions {
 
 export const PDF_PAGE_WIDTH = 595
 export const PDF_PAGE_HEIGHT = 842
+export const PDF_A5_WIDTH = 420
+export const PDF_A5_HEIGHT = 595
 
 /** Default PDF layout; matches the M10 constants so default output is unchanged. */
-export const DEFAULT_PDF_LAYOUT: Readonly<PdfLayoutOptions> = {
+export const DEFAULT_PDF_LAYOUT: Readonly<Required<PdfLayoutOptions>> = {
+  paper: 'A4',
   bodyFontSize: 12,
   marginX: 64,
   marginY: 72
 }
 
 interface ResolvedPdfLayout {
+  paper: PdfPaper
+  pageWidth: number
+  pageHeight: number
   marginX: number
   marginY: number
   contentWidth: number
@@ -60,6 +66,9 @@ function clampLayoutInteger(
 }
 
 function resolveLayout(layout: PdfLayoutOptions | undefined): ResolvedPdfLayout {
+  const paper: PdfPaper = layout?.paper === 'A5' ? 'A5' : 'A4'
+  const pageWidth = paper === 'A5' ? PDF_A5_WIDTH : PDF_PAGE_WIDTH
+  const pageHeight = paper === 'A5' ? PDF_A5_HEIGHT : PDF_PAGE_HEIGHT
   const bodyFontSize = clampLayoutInteger(
     layout?.bodyFontSize,
     10,
@@ -72,9 +81,12 @@ function resolveLayout(layout: PdfLayoutOptions | undefined): ResolvedPdfLayout 
   const titleFontSize = Math.round(20 * scale)
   const headingFontSize = Math.round(16 * scale)
   return {
+    paper,
+    pageWidth,
+    pageHeight,
     marginX,
     marginY,
-    contentWidth: PDF_PAGE_WIDTH - marginX * 2,
+    contentWidth: pageWidth - marginX * 2,
     titleFontSize,
     titleLeading: Math.round(titleFontSize * 1.4),
     titleSpaceAfter: Math.round(14 * scale),
@@ -250,7 +262,7 @@ function paginate(
 ): DrawLine[][] {
   const pages: DrawLine[][] = []
   let current: DrawLine[] = []
-  let cursorY = PDF_PAGE_HEIGHT - layout.marginY
+  let cursorY = layout.pageHeight - layout.marginY
   let atTop = true
 
   const startNewPage = (): void => {
@@ -258,7 +270,7 @@ function paginate(
       pages.push(current)
       current = []
     }
-    cursorY = PDF_PAGE_HEIGHT - layout.marginY
+    cursorY = layout.pageHeight - layout.marginY
     atTop = true
   }
 
@@ -271,7 +283,7 @@ function paginate(
     cursorY -= effectiveSpaceBefore
     const baselineY = cursorY - line.fontSize
     const x = line.centered
-      ? (PDF_PAGE_WIDTH - textWidth(line.text, line.fontSize, font)) / 2
+      ? (layout.pageWidth - textWidth(line.text, line.fontSize, font)) / 2
       : layout.marginX
     current.push({
       text: line.text,
@@ -479,7 +491,7 @@ export function buildPdfBuffer(options: PdfExportOptions): Buffer {
     const contentData = deflateSync(Buffer.from(contentText, 'latin1'))
     setObject(
       pageNumber,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PDF_PAGE_WIDTH} ${PDF_PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentNumber} 0 R >>`
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${layout.pageWidth} ${layout.pageHeight}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentNumber} 0 R >>`
     )
     setObject(contentNumber, streamObject('/Filter /FlateDecode', contentData))
   })

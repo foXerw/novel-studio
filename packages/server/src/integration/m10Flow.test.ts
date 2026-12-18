@@ -233,7 +233,7 @@ describe('M10 PDF export flow', () => {
         format: 'pdf',
         exportedAt: manifest.exportedAt,
         files: ['manifest.json', '星海.pdf'],
-        pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+        pdfLayout: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
       }
       expect(manifest).toEqual(expectedManifest)
       expect(manifestRaw).toBe(`${JSON.stringify(expectedManifest, null, 2)}\n`)

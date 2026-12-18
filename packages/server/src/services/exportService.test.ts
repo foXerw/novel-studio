@@ -1420,7 +1420,7 @@ describe('ExportService', () => {
       format: 'pdf',
       exportedAt: manifest.exportedAt,
       files: ['manifest.json', '星海拾遗.pdf'],
-      pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+      pdfLayout: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
     }
     expect(manifest).toEqual(expectedManifest)
     expect(manifestRaw).toBe(`${JSON.stringify(expectedManifest, null, 2)}\n`)
@@ -1463,7 +1463,7 @@ describe('ExportService', () => {
   it('applies custom PDF layout options and records the effective layout in the manifest', async () => {
     const fixture = createFixture()
     {
-      const customLayout = { bodyFontSize: 16, marginX: 40, marginY: 40 }
+      const customLayout = { paper: 'A5' as const, bodyFontSize: 16, marginX: 40, marginY: 40 }
       const defaultResult = await fixture.service.exportSnapshot({ format: 'pdf' })
       const customResult = await fixture.service.exportSnapshot({
         format: 'pdf',
@@ -1476,7 +1476,12 @@ describe('ExportService', () => {
       const customManifest = JSON.parse(
         await readFile(join(customResult.path, 'manifest.json'), 'utf8')
       ) as { format: string; pdfLayout: unknown }
-      expect(defaultManifest.pdfLayout).toEqual({ bodyFontSize: 12, marginX: 64, marginY: 72 })
+      expect(defaultManifest.pdfLayout).toEqual({
+        paper: 'A4',
+        bodyFontSize: 12,
+        marginX: 64,
+        marginY: 72
+      })
       expect(customManifest.format).toBe('pdf')
       expect(customManifest.pdfLayout).toEqual(customLayout)
 
@@ -1501,7 +1506,9 @@ describe('ExportService', () => {
         { bodyFontSize: 12, marginX: 101, marginY: 72 },
         { bodyFontSize: 12, marginX: 64, marginY: 39 },
         { bodyFontSize: 12, marginX: 64, marginY: 121 },
-        { bodyFontSize: Number.NaN, marginX: 64, marginY: 72 }
+        { bodyFontSize: Number.NaN, marginX: 64, marginY: 72 },
+        { paper: 'A3' as 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 },
+        { paper: 'a4' as 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
       ]
       for (const pdfLayout of invalidLayouts) {
         const error = await captureExportError(

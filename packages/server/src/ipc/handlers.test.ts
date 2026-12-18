@@ -3825,7 +3825,10 @@ describe('createIpcHandlers', () => {
       { format: 'pdf', pdfLayout: { bodyFontSize: 12, marginX: 64 } },
       { format: 'pdf', pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72, extra: true } },
       { format: 'markdown', pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 } },
-      { format: 'pdf', pdfLayout: { bodyFontSize: '12', marginX: 64, marginY: 72 } }
+      { format: 'pdf', pdfLayout: { bodyFontSize: '12', marginX: 64, marginY: 72 } },
+      { format: 'pdf', pdfLayout: { paper: 'A3', bodyFontSize: 12, marginX: 64, marginY: 72 } },
+      { format: 'pdf', pdfLayout: { paper: 'a4', bodyFontSize: 12, marginX: 64, marginY: 72 } },
+      { format: 'pdf', pdfLayout: { paper: null, bodyFontSize: 12, marginX: 64, marginY: 72 } }
     ]) {
       expect(await fixture.handlers[IpcChannels.exportsSnapshot](payload)).toEqual(INVALID_INPUT)
     }
@@ -3844,7 +3847,7 @@ describe('createIpcHandlers', () => {
     const manifest = JSON.parse(readFileSync(join(view.path, 'manifest.json'), 'utf8')) as {
       pdfLayout: unknown
     }
-    expect(manifest.pdfLayout).toEqual(customLayout)
+    expect(manifest.pdfLayout).toEqual({ paper: 'A4', ...customLayout })
     const book = readFileSync(join(view.path, '测试项目.pdf'))
     expect(book.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4')
   })
@@ -5694,9 +5697,9 @@ describe('createIpcHandlers', () => {
   it('persists and reads the default PDF layout preference through the IPC envelope', async () => {
     expect(await fixture.handlers[IpcChannels.exportsGetPdfLayout](undefined)).toEqual({
       ok: true,
-      data: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+      data: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
     })
-    const saved = { bodyFontSize: 16, marginX: 40, marginY: 40 }
+    const saved = { paper: 'A5', bodyFontSize: 16, marginX: 40, marginY: 40 }
     expect(await fixture.handlers[IpcChannels.exportsSetPdfLayout](saved)).toEqual({
       ok: true,
       data: saved
@@ -5717,6 +5720,9 @@ describe('createIpcHandlers', () => {
       { bodyFontSize: '12', marginX: 64, marginY: 72 },
       { bodyFontSize: 12, marginX: 64 },
       { bodyFontSize: 12, marginX: 64, marginY: 72, extra: true },
+      { paper: 'A3', bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { paper: 'a4', bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { paper: null, bodyFontSize: 12, marginX: 64, marginY: 72 },
       null
     ]) {
       expect(await fixture.handlers[IpcChannels.exportsSetPdfLayout](payload)).toEqual(
@@ -5743,7 +5749,7 @@ describe('createIpcHandlers', () => {
         marginX: 64,
         marginY: 72
       })
-    ).toEqual({ ok: true, data: { bodyFontSize: 12, marginX: 64, marginY: 72 } })
+    ).toEqual({ ok: true, data: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 } })
   })
 
   describe('M15 project feature model override channels', () => {

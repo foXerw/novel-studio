@@ -70,6 +70,7 @@ function validatePdfLayout(format: ExportFormat, pdfLayout: PdfLayoutOptions | u
     throw new AppError('INVALID_INPUT', PDF_LAYOUT_FORMAT_MESSAGE)
   }
   if (
+    (pdfLayout.paper !== undefined && pdfLayout.paper !== 'A4' && pdfLayout.paper !== 'A5') ||
     !isLayoutInteger(pdfLayout.bodyFontSize, 10, 18) ||
     !isLayoutInteger(pdfLayout.marginX, 40, 100) ||
     !isLayoutInteger(pdfLayout.marginY, 40, 120)
@@ -293,7 +294,12 @@ function buildPdfFiles(
   pdfLayout: PdfLayoutOptions | undefined
 ): ExportFile[] {
   const bookFile = safeBookFileName(snapshot.project.title, 'pdf')
-  const layout: PdfLayoutOptions = pdfLayout ?? { ...DEFAULT_PDF_LAYOUT }
+  const layout: Required<PdfLayoutOptions> = {
+    paper: pdfLayout?.paper ?? DEFAULT_PDF_LAYOUT.paper,
+    bodyFontSize: pdfLayout?.bodyFontSize ?? DEFAULT_PDF_LAYOUT.bodyFontSize,
+    marginX: pdfLayout?.marginX ?? DEFAULT_PDF_LAYOUT.marginX,
+    marginY: pdfLayout?.marginY ?? DEFAULT_PDF_LAYOUT.marginY
+  }
   const font = loadPdfFont()
   const book = buildPdfBuffer({
     title: snapshot.project.title,
@@ -315,6 +321,7 @@ function buildPdfFiles(
     exportedAt,
     files,
     pdfLayout: {
+      paper: layout.paper,
       bodyFontSize: layout.bodyFontSize,
       marginX: layout.marginX,
       marginY: layout.marginY

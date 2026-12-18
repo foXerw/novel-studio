@@ -1754,7 +1754,7 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
         format: 'pdf',
         exportedAt: pdfManifest.exportedAt,
         files: [pdfBookFile, 'manifest.json'].sort(),
-        pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+        pdfLayout: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
       }
       expect(pdfManifest).toEqual(expectedPdfManifest)
       expect(pdfManifestRaw).toBe(`${JSON.stringify(expectedPdfManifest, null, 2)}\n`)

@@ -371,4 +371,46 @@ describe('buildPdfBuffer', () => {
     expect(bodyLines).toBeGreaterThan(0)
   })
 
+
+  it('lays out A5 pages with a 420×595 MediaBox and coordinates inside the paper', () => {
+    const font = defaultFont()
+    const content = '雨落在无光之城的城墙上。'.repeat(40)
+    const base = {
+      title: '星海',
+      chapters: [{ order: 1, title: '第一章', content }],
+      font,
+      modifiedAt: MODIFIED_AT
+    }
+    const a4 = buildPdfBuffer(base)
+    const layout = { paper: 'A5' as const, bodyFontSize: 12, marginX: 64, marginY: 72 }
+    const a5 = buildPdfBuffer({ ...base, layout })
+    const a5Again = buildPdfBuffer({ ...base, layout: { ...layout } })
+    expect(a5.equals(a4)).toBe(false)
+    expect(a5.equals(a5Again)).toBe(true)
+    expect(normalize(decodePdfTextForTest(a5))).toBe(normalize(decodePdfTextForTest(a4)))
+    expect(pageCount(a5)).toBeGreaterThanOrEqual(pageCount(a4))
+
+    let pageObjects = 0
+    for (const body of pdfObjectBodiesForTest(a5).values()) {
+      const text = body.toString('latin1')
+      if (!/\/Type \/Page\b/.test(text)) continue
+      pageObjects += 1
+      expect(text).toContain('/MediaBox [0 0 420 595]')
+      const match = /\/Contents (\d+) 0 R/.exec(text)
+      if (match === null) continue
+      const stream = readPdfStreamForTest(a5, Number(match[1])).toString('latin1')
+      for (const line of stream.split('\n')) {
+        const op = /^BT \/F1 ([\d.]+) Tf 1 0 0 1 ([-\d.]+) ([-\d.]+) Tm /.exec(line)
+        if (op === null) continue
+        const x = Number(op[2])
+        const y = Number(op[3])
+        expect(x).toBeGreaterThanOrEqual(64)
+        expect(x).toBeLessThanOrEqual(420 - 64)
+        expect(y).toBeGreaterThanOrEqual(72)
+        expect(y).toBeLessThanOrEqual(595 - 72)
+      }
+    }
+    expect(pageObjects).toBeGreaterThan(1)
+  })
+
 })
