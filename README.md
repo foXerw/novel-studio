@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M28 PDF 纸张尺寸（A4 / A5）**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M29 规划结构编辑（增删节点、排序、beats 与状态）**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -117,13 +117,21 @@ M26 再加入项目级 AI 服务商选择：`project.ai_settings_json.providerId
 `PdfLayoutOptions` 新增可选 `paper` 字段，`pdfExport` 按纸张尺寸计算 MediaBox、换行宽度与分页；
 PDF 导出 manifest 与版式偏好返回值始终包含生效纸张（缺省/旧存储值/损坏值回退 `A4`），非法纸张在
 服务端返回 `PDF 版式参数无效`、IPC 返回 `INVALID_INPUT('输入参数无效')`；一致性页“导出”区新增
-`纸张` 下拉（`A4`/`A5`，默认 A4），可随“保存默认版式”一并持久化并在载入时回填。
+`纸张` 下拉（`A4`/`A5`，默认 A4），可随“保存默认版式”一并持久化并在载入时回填，M29 再加入规划结构
+编辑：新增 `blueprint:addPlanItem`（按层级新增节点，根只能为卷、卷可含弧或章节、弧可含章节，非法层级
+返回 `INVALID_INPUT('规划层级无效')`）、`blueprint:deletePlanItem`（级联删除子树与规划修订并重排同级
+顺序）、`blueprint:movePlanItem`（同级上移/下移交换并重排顺序）三个通道（IPC 95 → 98），
+`blueprint:updatePlanItem` 的补丁扩展 `beats`（最多 20 条、每条 1–200 字，提交前去空白）与 `status`
+（`proposed`/`approved`/`superseded`，设为 `approved` 记录 `approvedAt`、其它状态清空），新增节点以
+`proposed` 起始；所有结构编辑在已物化章节或卷后返回 `INVALID_INPUT('章节已开始生成，不能直接修改规划')`；
+蓝图纸“卷/弧/章规划”区新增统一编辑/添加表单（标题、摘要、节拍每行一条、状态）、同级上移/下移
+（首末禁用）、内联确认删除与“添加卷/添加弧/添加章节”按钮，批准蓝图后全部锁定。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
-合并/实体进展线、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M29+。
+合并/实体进展线、系列/多窗口、备份锁定/独立于
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M30+。
 
 ## 环境要求
 
@@ -528,7 +536,17 @@ npm run typecheck && npm test && npm run lint && npm run build
     确认 manifest 的 `pdfLayout.paper` 为 `A5`，打开 PDF 可见页面为 A5 竖版（MediaBox 420×595 pt）、
     正文按较窄内容宽度换行且分页合理；点“保存默认版式”后刷新/重开页面确认 `纸张` 回填为 A5、其它
     三项保持已存值；改回 A4 并保存，确认导出 manifest 恢复 `paper: 'A4'` 且页面为 A4（595×842 pt）。
-55. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+55. M29 规划结构编辑：打开一个尚未批准且未生成章节的项目蓝图纸，在“卷/弧/章规划”区确认出现“添加卷”
+    按钮；在某卷节点点“添加章节”，填写标题/摘要/节拍（每行一条，空行忽略、首尾空白去除）并保存，确认
+    新章节出现在该卷末尾且状态为“待批准”；点“添加卷”在最外层新增一卷、点“添加弧”为卷新增一条弧，
+    再在该弧下“添加章节”保存到弧下；点“编辑”修改某规划项的标题/摘要/节拍与状态（待批准/已批准/
+    已替换）并保存，确认节拍列表与状态徽标更新、已批准项在数据库中记录 `approved_at`；用“上移/下移”
+    调整同级顺序，确认第一项“上移”与最后一项“下移”按钮禁用；点“删除”出现“确认删除该规划及其子节点？”
+    后点“取消”不删除，再点“删除”并“确认删除”删除一个有子节点的规划，确认子树一并移除且同级剩余项
+    顺序重新紧凑；对空标题、超过 20 条节拍或单条超过 200 字确认显示本地校验且不调用 API；保存失败时
+    确认表单保留并显示 `添加规划失败：…`/`保存规划失败：…`/`删除规划失败：…`/`移动规划失败：…`；批准
+    蓝图后确认所有编辑/添加/移动/删除按钮禁用；已生成章节的项目确认上述结构操作被拒绝。
+56. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2002,7 +2020,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   撤销按钮；独立后台定时备份、按项目覆盖自动备份开关（每日备份间隔已在 M24 落地，见下节）；L1
   裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；跨服务商故障切换/降级、按功能重试策略、
   `Retry-After`/抖动、重试指标与告警；故事医生批量动作（批量应用/拒绝/取消）、评测 harness、
-  规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块
+  规划结构编辑（新增/删除节点、排序/重排、beats 与状态；已在 M29 落地，见“M29 范围与限制”）、规划/锚点/Bible 变更影响与提案、分块
   重新生成、实体类型/别名编辑与合并；自动模型路由、按功能/按项目选择不同服务商、调用前成本预估
   与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、
   DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
@@ -2177,7 +2195,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/
   导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、
   恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；故事医生批量
-  动作、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、
+  动作、规划结构编辑（新增/删除节点、排序/重排、beats 与状态；已在 M29 落地，见“M29 范围与限制”）、规划/锚点/Bible 变更影响与提案、
   分块重新生成、实体类型/别名编辑与合并；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/
   自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/
   `.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱
@@ -2218,7 +2236,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/
   导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、
   恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；故事医生批量
-  动作、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、
+  动作、规划结构编辑（新增/删除节点、排序/重排、beats 与状态；已在 M29 落地，见“M29 范围与限制”）、规划/锚点/Bible 变更影响与提案、
   分块重新生成、实体类型/别名编辑与合并；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/
   自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/
   `.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱
@@ -2228,8 +2246,56 @@ npm run typecheck && npm test && npm run lint && npm run build
   冒烟（不启动 Electron 且无真实 provider/key），M28 行为由 `pdfExport.test.ts`、`exportService.test.ts`、
   `exportRecordRepository.test.ts`、`handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
 
+## M29 范围与限制
+
+- **已实现（M29）**：规划结构编辑（新增/删除节点、同级排序、beats 与状态；IPC 95 → 98，无 schema 迁移/新依赖）。
+  - **契约（core）**：新增通道 `blueprint:addPlanItem`（输入 `{ parentId: string | null; level: 'volume' | 'arc' | 'chapter'; title: string; summary?: string; beats?: string[] }`）、
+    `blueprint:deletePlanItem`（`{ id: string }`）与 `blueprint:movePlanItem`（`{ id: string; direction: 'up' | 'down' }`），
+    均返回 `BlueprintView`；`blueprint:updatePlanItem` 补丁扩展为 `{ title?: string; summary?: string; beats?: string[]; status?: PlanItemStatus }`。
+  - **仓储（`BlueprintRepository`）**：所有结构编辑与补丁先经 `hasMaterializedPlan()` 守卫（已存在卷/章节行时
+    返回 `INVALID_INPUT('章节已开始生成，不能直接修改规划')` 且不写库）；新增层级规则为“根→卷、卷→弧或章节、
+    弧→章节、章节无子节点”，违反返回 `INVALID_INPUT('规划层级无效')`，未知父节点返回 `NOT_FOUND('父规划项不存在')`，
+    空白标题返回 `INVALID_INPUT('规划标题不能为空')`；新节点 `order = 同级最大 order + 1`（无同级为 0）、
+    `status = 'proposed'`、`source = 'user'`、`version = 1`、`approvedAt = null`；删除经外键级联移除子节点与
+    `plan_revisions` 并将剩余同级重排为 `0..n-1`（未知 id 返回 `NOT_FOUND('规划项不存在')`）；移动与相邻同级
+    交换后重排为 `0..n-1`，在首/末位置移动为无操作；`updatePlanItem` 写入 `beats`，`status` 为 `approved` 时
+    记录 `approvedAt = now`、其它状态清空 `approvedAt`，未提供 `status` 时保持 `approvedAt` 不变。
+  - **IPC 处理器**：严格 Zod 校验（`beats` 逐项 trim、1–200 字、最多 20 条；新增 `title` trim 后 1–200 字、
+    `summary` ≤ 2000 字；更新 `status` 仅限 `PLAN_ITEM_STATUSES`；移动 `direction` 仅限 `up`/`down`），畸形载荷
+    返回 `INVALID_INPUT('输入参数无效')`；项目级通道，无活动项目返回 `NO_ACTIVE_PROJECT`；通道计数 95 → 98。
+  - **界面（`PlanTree` / `BlueprintPage`）**：统一 `PlanItemForm`（标题、摘要、节拍（每行一条）textarea、编辑时
+    显示状态 select，添加时不显示状态；本地校验 `规划标题不能为空` / `规划节拍不能超过 20 条` /
+    `单条节拍不能超过 200 字`，Esc 取消，失败保留表单）；节点操作含 `编辑`、`上移`、`下移`（首/末同级禁用）、
+    `删除`（内联确认 `确认删除该规划及其子节点？`，`确认删除`/`取消`）以及按层级的添加按钮（根部 `添加卷`，
+    卷节点 `添加弧`/`添加章节`，弧节点 `添加章节`）；添加与编辑成功后以服务端 `BlueprintView` 刷新，失败
+    显示 `添加规划失败：…` / `保存规划失败：…` / `删除规划失败：…` / `移动规划失败：…`；蓝图批准后全部操作禁用。
+- **测试**：`ipc.test.ts` 通道计数 95 → 98；`blueprintRepository.test.ts` +14（新增根卷/子章节/弧及弧下章节、
+  非法层级/未知父/空标题、删除叶子与子树级联+重排、非紧凑 order 重排、移动上下与边界无操作+根卷重排、
+  beats/status 与 `approvedAt` 维护、物化锁定）；`handlers.test.ts` 通道计数更新并 +2（新增/更新/移动/删除
+  往返与 `approved` 变化、多组畸形载荷 + 仓储错误映射 + 无活动项目）；新增 `integration/m29Flow.test.ts`
+  （经 IPC 完整走通新增卷/章节、重排、beats/status、删除、重新批准并物化后锁定）；UI `api.test.ts` +3、
+  `BlueprintPage.test.tsx` +8（节拍/状态编辑、节拍校验、添加章节、添加卷与弧、添加表单校验/失败/Esc、
+  移动与边界禁用、内联确认删除、移动/删除失败告警；既有测试同步更新载荷与批准后禁用断言）。
+- **限制与边界**：仅支持同级上移/下移，不支持拖拽或跨父节点移动；只有原始手稿/蓝图级节点可编辑，
+  物化章节或卷后服务端一律锁定；服务端未校验“已批准蓝图”本身（批准锁定仅在界面层，与 M16 一致；
+  服务端直接新增节点会使 `approved` 变为 false 需重新批准）；`arc` 节点不写入 `arc_id`/`volume_id` 列；
+  不提供撤销/重做、节点复制或批量操作；目录并发编辑以最后一次写入为准。
+- **M30+ 推迟**：跨父节点移动/拖拽排序、节点复制与批量操作、结构编辑撤销/重做、规划修订历史可视化、
+  规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、
+  自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM
+  评测与评测报告持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、
+  恢复失败尝试审计、恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；
+  故事医生批量动作；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；
+  导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩
+  算法；横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、字体选择/子集化、独立行距、
+  封面/插图/目录页/书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/
+  修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M29，可选）**：见上方“手动冒烟（Electron）”步骤 55；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M29 行为由 `blueprintRepository.test.ts`、`handlers.test.ts`、
+  `m29Flow.test.ts`、`BlueprintPage.test.tsx`、`api.test.ts` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M28 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M29 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

@@ -2879,7 +2879,39 @@ M28 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
   默认版式随请求提交并回填服务端值、导出 PDF 携带 `paper`；不改变其它格式导出载荷。
 - **限制**：仅 `A4`/`A5` 竖版；库级全局偏好；无横向/自定义纸张、无恢复默认按钮。
 - **M29+ 推迟**：横向/自定义纸张、按项目版式偏好、恢复默认按钮、竖排/PDF-A、字体选择/子集化与其余
-  版式；其余同 §4.34 的 M28+ 列表中未在 M28 落地者。
+  版式；其余同 §4.34 的 M28+ 列表中未在 M28 落地者（规划结构编辑已在 M29 落地，见 §4.36）。
+
+### 4.36 M29 规划结构编辑（增删节点、排序、beats 与状态）
+
+M29 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 95 → 98。
+
+- **契约（core）**：新增通道 `blueprint:addPlanItem`（`{ parentId: string | null; level: PlanLevel; title: string; summary?: string; beats?: string[] }` → `BlueprintView`）、
+  `blueprint:deletePlanItem`（`{ id: string }` → `BlueprintView`）、`blueprint:movePlanItem`
+  （`{ id: string; direction: 'up' | 'down' }` → `BlueprintView`）；`blueprint:updatePlanItem` 补丁扩展为
+  `{ title?: string; summary?: string; beats?: string[]; status?: PlanItemStatus }`。
+- **数据规则（`BlueprintRepository`）**：结构编辑与 `updatePlanItem` 共用 `hasMaterializedPlan()` 守卫——
+  已存在 `volumes` 或 `chapters` 行时抛 `INVALID_INPUT('章节已开始生成，不能直接修改规划')` 且不写库。
+  新增：标题 trim 后不得为空（`INVALID_INPUT('规划标题不能为空')`）；`parentId` 非空时父节点须存在
+  （`NOT_FOUND('父规划项不存在')`）；层级规则为根→`volume`、`volume`→`arc`/`chapter`、`arc`→`chapter`、
+  `chapter` 无子节点，否则 `INVALID_INPUT('规划层级无效')`；写入 `plan_items`（`id = newId()`，`order = 同级
+  最大 order + 1`，无同级为 0；`status = 'proposed'`、`version = 1`、`source = 'user'`、`approved_at = NULL`）。
+  删除：未知 id 抛 `NOT_FOUND('规划项不存在')`；依赖 `parent_id`/`plan_revisions.plan_item_id` 的
+  `ON DELETE CASCADE` 移除子树与规划修订；剩余同级按 `(order, created_at, rowid)` 重排为 `0..n-1`。
+  移动：未知 id 抛 `NOT_FOUND('规划项不存在')`；与同父相邻兄弟（按 `order, created_at, rowid` 排序）交换后
+  将整组重排为 `0..n-1`；位于首/末时无操作。
+  更新：`beats` 写入 `beats_json`；提供 `status` 时写入 `status`，其中 `approved` 令 `approved_at = now`、其余
+  状态清空 `approved_at`；未提供 `status` 时保持 `approved_at`。`BlueprintView.approved` 仍由“全部规划项
+  `status = 'approved'` 且必选锚点全部批准”派生，因此新增/重新设定状态可能使蓝图回到未批准。
+- **IPC 处理器**：严格 Zod；`beats` 逐项 trim 后 1–200 字、最多 20 条；新增 `title` trim 后 1–200 字、
+  `summary` ≤ 2000 字；`status` ∈ `PLAN_ITEM_STATUSES`；`direction` ∈ `up`/`down`；畸形载荷返回
+  `INVALID_INPUT('输入参数无效')`；项目级通道（无活动项目 → `NO_ACTIVE_PROJECT`）。
+- **界面（`PlanTree` / `BlueprintPage`）**：统一表单编辑/添加（标题、摘要、节拍（每行一条）、编辑时状态
+  select）；按层级的添加按钮（根 `添加卷`、卷 `添加弧`/`添加章节`、弧 `添加章节`）；同级 `上移`/`下移`
+  （首/末禁用）；`删除` 经内联确认（`确认删除该规划及其子节点？`）；蓝图批准后全部操作禁用。
+- **限制**：仅同级重排，不支持跨父节点移动或拖拽；批准锁定只在界面层（服务端仍允许直到物化）；
+  不写入 `arc_id`/`volume_id`；无撤销、复制或批量操作。
+- **M30+ 推迟**：跨父节点移动/拖拽排序、撤销/重做、复制与批量操作、规划修订历史可视化、规划/锚点/Bible
+  变更影响与提案；其余同 §4.35 的 M29+ 列表中未在 M29 落地者。
 
 ---
 
