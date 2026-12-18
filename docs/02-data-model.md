@@ -2712,7 +2712,43 @@ M22 将 `library.db` 从 v4 迁移到 v5（`005_restore_audit.sql`，forward-onl
 - **限制**：只记录成功恢复；最多 20 条、无分页/清理/导出；不记录失败尝试、操作者、迁移版本或
   旧库摘要；回收站项目不返回审计；无恢复后撤销按钮；无后台定时备份/K 天保留。
 - **M23+ 推迟**：失败尝试/操作者/迁移版本审计、分页/清理/导出、恢复后撤销；其余同 §4.28 的
-  M22+ 列表中未在 M22 落地者。
+  M22+ 列表中未在 M22 落地者（PDF 正文字号与页边距版式选项已在 M23 落地，见 §4.30）。
+
+### 4.30 M23 PDF 导出版式选项（正文字号与页边距）
+
+M23 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 保持 91。
+
+- **契约（core）**：`PdfLayoutOptions { bodyFontSize, marginX, marginY }`、`ExportSnapshotInput {
+  format: ExportFormat; pdfLayout?: PdfLayoutOptions }`；`PdfLayoutOptionsSchema`（严格对象，三个
+  整数范围：`bodyFontSize` 10–18、`marginX` 40–100、`marginY` 40–120）；`ExportSnapshotInputSchema`
+  （严格对象 + `superRefine`：`pdfLayout` 仅在 `format === 'pdf'` 时允许，否则报错）；通道
+  `exports:snapshot` 输入类型改为 `ExportSnapshotInput`（通道数不变）。
+- **PDF 生成（`pdfExport.ts`）**：`DEFAULT_PDF_LAYOUT = { bodyFontSize: 12, marginX: 64, marginY:
+  72 }`；`PdfExportOptions.layout?: PdfLayoutOptions`。`resolveLayout` 防御性取整夹取（非有限/缺失
+  回退默认），`scale = bodyFontSize / 12`：`titleFontSize = round(20×scale)`、`titleLeading =
+  round(titleFontSize×1.4)`、`titleSpaceAfter = round(14×scale)`；`headingFontSize =
+  round(16×scale)`、`headingLeading = round(headingFontSize×1.5)`、`headingSpaceBefore =
+  round(14×scale)`、`headingSpaceAfter = round(8×scale)`；`bodyLeading = round(bodyFontSize×19/12)`、
+  `paragraphSpaceAfter = round(6×scale)`；`contentWidth = 595 − 2×marginX`；分页上下边界为
+  `marginY`。默认值下各项与 M10 常量完全一致（输出逐字节相同）；页面尺寸仍为 A4（595×842）。
+- **导出服务**：`ExportService.exportSnapshot(input: ExportSnapshotInput)` 在格式校验后、创建
+  `exports` 账本行与目录之前校验：非 `pdf` 带 `pdfLayout` → `INVALID_INPUT('PDF 版式仅适用于 PDF
+  导出')`；字段越界/非整数 → `INVALID_INPUT('PDF 版式参数无效')`。PDF 文件用生效版式
+  （`pdfLayout ?? DEFAULT_PDF_LAYOUT`）生成；PDF `manifest.json` 新增 `pdfLayout: { bodyFontSize,
+  marginX, marginY }`（始终写出生效值）。失败账本行/清理行为不变。
+- **IPC 处理器**：`exports:snapshot` 改用 core `ExportSnapshotInputSchema`；畸形载荷（含非 PDF
+  携带 `pdfLayout`、版式越界/缺字段/额外字段）返回 `INVALID_INPUT('输入参数无效')` 且不创建账本
+  行；合法载荷透传 `pdfLayout`。
+- **界面（`ConsistencyPage`）**：“导出”区新增 `正文字号（pt）`、`左右页边距（pt）`、
+  `上下页边距（pt）` 三个文本输入（默认 `12`/`64`/`72`，导出进行中禁用，修改时清除导出错误）；
+  “导出 PDF”先本地校验（`^\d+$` 且分别 10–18/40–100/40–120，允许首尾空白），失败时显示
+  `导出失败` + `PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）`
+  且不调用 API；成功时请求 `{ format: 'pdf', pdfLayout: { bodyFontSize, marginX, marginY } }`；
+  其它格式仍发送 `{ format }`。
+- **限制**：仅字号与页边距；无字体选择/子集化、纸张、竖排、PDF/A、独立行距、封面/目录/页码；
+  版式不持久化为偏好；标题/章标题字号随正文字号推导。
+- **M24+ 推迟**：字体选择/子集化、纸张/竖排/PDF-A、行距、封面/插图/目录/书签/页眉页脚/加密、
+  版式偏好持久化；其余同 §4.29 的 M23+ 列表中未在 M23 落地者。
 
 ---
 

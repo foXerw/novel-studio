@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M22 恢复审计记录**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M23 PDF 导出版式选项**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -85,13 +85,20 @@ AI 调用遇到请求超时、HTTP 429 或 HTTP 5xx 时按指数退避（500ms �
 备份的 id/原因/文件名/创建时间、本次自动创建的 `pre_restore` 快照 id 与恢复时间，校验失败或快照
 失败不会写入；新增 `backups:listRestoreAudit` 通道（IPC 90 → 91，需活动项目，返回最近 20 条、
 最新在前），“备份与分享”页新增“恢复记录”卡片（原因标签 `从<原因>恢复`、`已创建恢复前快照`/
-`未记录恢复前快照` 徽标、恢复时间与文件名），恢复成功后自动刷新。
+`未记录恢复前快照` 徽标、恢复时间与文件名），恢复成功后自动刷新之上，M23 再加入 PDF 导出版式
+选项：`exports:snapshot` 输入新增可选 `pdfLayout { bodyFontSize（10–18 整数，默认 12）、marginX
+（40–100，默认 64）、marginY（40–120，默认 72） }`（仅 `format: 'pdf'` 允许，否则校验失败）；
+PDF 生成按正文字号等比缩放标题/章标题并同步调整行距与段间距、按页边距换行与分页，默认值输出与
+M10 逐字节一致；PDF `manifest.json` 总是记录生效的 `pdfLayout`；一致性页“导出”区新增
+`正文字号（pt）`/`左右页边距（pt）`/`上下页边距（pt）` 三个输入并本地校验（`PDF 版式无效：请检查
+正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）`）。IPC 保持 91，无 schema 迁移/
+新依赖。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、评测 harness、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M23+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M24+。
 
 ## 环境要求
 
@@ -469,7 +476,13 @@ npm run typecheck && npm test && npm run lint && npm run build
     备份点“恢复 → 确认恢复”，确认恢复成功后“恢复记录”列表顶部出现 `从手动备份恢复`（或对应
     原因）的新条目，包含 `恢复于 <时间>`、被恢复备份文件名与 `已创建恢复前快照` 徽标；删除被恢复
     的备份与恢复前快照后该记录仍在；再次恢复确认新记录排在最前；重新打开页面确认记录保留。
-50. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+50. M23 PDF 版式：在项目“一致性”页“导出”区确认三个输入默认值为 12 / 64 / 72；把 `正文字号（pt）`
+    改为 9 或 `上下页边距（pt）` 改为 121 后点“导出 PDF”，确认显示 `导出失败` 与
+    `PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）` 且不产生
+    导出；改为 16 / 40 / 40 后导出，确认成功并在 `exports/<id>/manifest.json` 看到 `pdfLayout`
+    记录该值，生成的 PDF 正文字号明显更大、页边距更窄（页数可能增加）；用默认值导出时 manifest
+    记录 12 / 64 / 72 且版面与之前一致。
+51. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -1889,17 +1902,72 @@ npm run typecheck && npm test && npm run lint && npm run build
   指标与告警；故事医生批量动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除
   节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名
   编辑与合并；自动模型路由、按功能/按项目选择不同服务商、调用前成本预估与 Token 上限、多币种/
-  汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化与字体/版式设置、封面/插图/目录页/
-  书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/
-  `.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱
-  例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；
-  userData 路径迁移/清理。
+  汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化与其余版式设置（字体选择/纸张/竖排/
+  PDF-A 等；M23 已支持正文字号与页边距）、封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时
+  AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它
+  压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、
+  导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
 - **手动冒烟（M22，可选）**：见上方“手动冒烟（Electron）”步骤 49；本环境未执行 Electron 手动
   冒烟（不启动 Electron 且无真实 provider/key），M22 行为由 `librarySchema.test.ts`、
   `registry.test.ts`、`handlers.test.ts`、`BackupPage.test.tsx` 与构建覆盖。
 
+## M23 范围与限制
+
+- **已实现（M23）**：PDF 导出版式选项（正文字号与页边距），IPC 保持 91，无 schema 迁移/新依赖。
+  - **契约（core）**：`PdfLayoutOptions { bodyFontSize, marginX, marginY }`、`ExportSnapshotInput
+    { format, pdfLayout? }`；严格 schema `PdfLayoutOptionsSchema`（`bodyFontSize` 整数 10–18、
+    `marginX` 整数 40–100、`marginY` 整数 40–120）与 `ExportSnapshotInputSchema`（`pdfLayout`
+    仅允许配合 `format: 'pdf'`，否则校验失败）；`exports:snapshot` 输入类型更新为
+    `ExportSnapshotInput`（仍为 91 个通道）。
+  - **PDF 生成（`pdfExport.ts`）**：`DEFAULT_PDF_LAYOUT = { bodyFontSize: 12, marginX: 64,
+    marginY: 72 }`；`PdfExportOptions.layout?`；标题/章标题/正文与行距、段后距、前后间距按
+    `scale = bodyFontSize / 12` 等比缩放（标题 `round(20×scale)`、标题行距 `round(标题字号×1.4)`、章标题
+    `round(16×scale)`、章标题行距 `round(章标题字号×1.5)`、正文行距 `round(bodyFontSize×19/12)`）；
+    内容宽度 `595 − 2×marginX`，分页上下边界使用 `marginY`；省略 `layout` 或传默认值时输出与 M10
+    逐字节一致；越界/非有限值防御性夹取或回退默认。
+  - **导出服务（`ExportService.exportSnapshot`）**：在创建账本行与目录之前校验版式——非 PDF
+    格式携带 `pdfLayout` → `INVALID_INPUT('PDF 版式仅适用于 PDF 导出')`；字段越界/非整数 →
+    `INVALID_INPUT('PDF 版式参数无效')`；PDF 走 `buildPdfBuffer({ layout })`，且 `manifest.json`
+    总是包含生效的 `pdfLayout { bodyFontSize, marginX, marginY }`（默认值也记录）。字体缺失等
+    既有失败路径不变。
+  - **IPC 处理器**：改用 core `ExportSnapshotInputSchema`（畸形载荷 →
+    `INVALID_INPUT('输入参数无效')`）；合法 `pdfLayout` 透传给服务。
+  - **界面（`ConsistencyPage`）**：“导出”区新增三个带标签的文本输入（`正文字号（pt）` 默认 12、
+    `左右页边距（pt）` 默认 64、`上下页边距（pt）` 默认 72，导出进行中禁用，修改时清除导出错误）；
+    点击“导出 PDF”时本地解析并校验（`^\d+$` 且范围内），无效则清空结果并显示 `导出失败` +
+    `PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）` 且不调用
+    API；有效则发送 `{ format: 'pdf', pdfLayout: { bodyFontSize, marginX, marginY } }`；其它四种
+    格式仍只发送 `{ format }`。
+- **测试**：`packages/core/src/schemas.test.ts` +3（core 测试与契约同步实现）；`pdfExport.test.ts`
+  8→9（新增自定义字号/页边距：字号 16 缩放为 16/21/27、坐标落在自定义页边距内、文本不变、确定性；
+  默认与显式默认字节一致）；`exportService.test.ts` +2（自定义版式生效且写入 manifest、默认
+  manifest 记录默认版式；非法/错配版式在账本与目录创建前拒绝并返回类型化消息）；`handlers.test.ts`
+  103→104（自定义版式导出 + 多种畸形载荷 `INVALID_INPUT` 且不写账本）；`m10Flow`/`m6Flow`/
+  `m8Flow` 的 PDF manifest 断言加入默认 `pdfLayout`；UI `ConsistencyPage.test.tsx` +1（自定义值
+  导出、9 组非法值本地校验不调用 API）并更新既有 PDF 载荷断言为带默认 `pdfLayout`。
+- **限制与边界**：仅支持正文字号与左右/上下页边距三项；不支持字体选择（仍用系统发现或
+  `NOVEL_STUDIO_PDF_FONT`）、纸张尺寸（固定 A4）、竖排、PDF/A、行距单独设置、封面/目录/页码；
+  标题与章标题字号按比例推导不可单独设置；页边距不改变可打印区域外的内容，极端组合（超大字号 +
+  极小页边距）仍可能让单行可容纳字数减少并增加页数；版式仅随 `exports:snapshot` 请求传递、不持久
+  为用户偏好（刷新页面恢复默认值）；PDF 仍完整嵌入 TrueType 字体（未子集化）；非法版式经 IPC
+  schema 返回通用 `输入参数无效`，仅直接调用服务时可见细分消息。
+- **M24+ 推迟**：PDF 字体选择/子集化、纸张尺寸/竖排/PDF-A、独立行距、封面/插图/目录页/书签/
+  页眉页脚/PDF 加密、版式偏好持久化；恢复失败尝试/操作者/迁移版本审计、分页/清理/导出、恢复后
+  撤销按钮；独立后台定时备份、按项目覆盖自动备份开关、每 K 天保留策略；L1 裁剪明细持久化与展示
+  （`droppedFor`）、预算配置项、精确 tokenizer；跨服务商故障切换/降级、按功能重试策略、
+  `Retry-After`/抖动、重试指标与告警；故事医生批量动作（批量应用/拒绝/取消）、评测 harness、
+  规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块
+  重新生成、实体类型/别名编辑与合并；自动模型路由、按功能/按项目选择不同服务商、调用前成本预估
+  与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、
+  DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
+  LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；
+  新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M23，可选）**：见上方“手动冒烟（Electron）”步骤 50；本环境未执行 Electron 手动
+  冒烟（不启动 Electron 且无真实 provider/key），M23 行为由 `pdfExport.test.ts`、
+  `exportService.test.ts`、`handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M22 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M23 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
