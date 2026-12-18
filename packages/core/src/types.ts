@@ -52,6 +52,7 @@ import type {
   ReviewPreset,
   ReviewRunStatus,
   ReviewScope,
+  StoryDoctorBatchAction,
   StoryDoctorCorrectionStatus,
   StoryDoctorRunStatus,
   StyleProfileScope,
@@ -984,6 +985,12 @@ export interface StoryDoctorRunSummaryView {
 export interface StoryDoctorRunDetailView extends StoryDoctorRunSummaryView {
   proposals: StoryDoctorProposalView[]
   impacts: ImpactPreviewItem[]
+}
+
+/** Input for batch-applying or batch-rejecting pending Story Doctor runs. */
+export interface StoryDoctorBatchInput {
+  runIds: string[]
+  action: StoryDoctorBatchAction
 }
 
 // ---------------------------------------------------------------------------

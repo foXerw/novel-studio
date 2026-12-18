@@ -57,6 +57,7 @@ import {
   REVIEW_PRESETS,
   REVIEW_RUN_STATUSES,
   REVIEW_SCOPES,
+  STORY_DOCTOR_BATCH_ACTIONS,
   STORY_DOCTOR_CORRECTION_STATUSES,
   STORY_DOCTOR_RUN_STATUSES,
   STYLE_PROFILE_SCOPES,
@@ -169,6 +170,7 @@ import type {
   StoryDoctorAiCorrection,
   StoryDoctorAiResult,
   StoryDoctorProposalView,
+  StoryDoctorBatchInput,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView,
   StyleProfileInput,
@@ -1363,6 +1365,13 @@ export const StoryDoctorRunDetailViewSchema: z.ZodType<StoryDoctorRunDetailView>
     ...StoryDoctorRunSummaryShape,
     proposals: z.array(StoryDoctorProposalViewSchema),
     impacts: z.array(ImpactPreviewItemSchema)
+  })
+  .strict()
+
+export const StoryDoctorBatchInputSchema: z.ZodType<StoryDoctorBatchInput> = z
+  .object({
+    runIds: z.array(z.string().min(1)).min(1).max(50),
+    action: z.enum(STORY_DOCTOR_BATCH_ACTIONS)
   })
   .strict()
 

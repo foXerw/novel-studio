@@ -105,7 +105,8 @@ const EXPECTED_CHANNELS = [
   'storyDoctor:get',
   'storyDoctor:apply',
   'storyDoctor:reject',
-  'storyDoctor:undo'
+  'storyDoctor:undo',
+  'storyDoctor:batch'
 ] as const
 
 describe('IpcChannels', () => {
@@ -125,9 +126,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 98-channel contract', () => {
-    expect(values).toHaveLength(98)
-    expect(EXPECTED_CHANNELS).toHaveLength(98)
+  it('exposes exactly the 99-channel contract', () => {
+    expect(values).toHaveLength(99)
+    expect(EXPECTED_CHANNELS).toHaveLength(99)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

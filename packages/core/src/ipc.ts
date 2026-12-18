@@ -67,6 +67,7 @@ import type {
   SetBackupAutoBackupInput,
   SetBackupPinnedInput,
   SetBackupRetentionInput,
+  StoryDoctorBatchInput,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView,
   StyleProfileInput,
@@ -180,7 +181,8 @@ export const IpcChannels = {
   storyDoctorGet: 'storyDoctor:get',
   storyDoctorApply: 'storyDoctor:apply',
   storyDoctorReject: 'storyDoctor:reject',
-  storyDoctorUndo: 'storyDoctor:undo'
+  storyDoctorUndo: 'storyDoctor:undo',
+  storyDoctorBatch: 'storyDoctor:batch'
 } as const
 
 export type IpcContract = {
@@ -342,6 +344,10 @@ export type IpcContract = {
   [IpcChannels.storyDoctorApply]: IpcMethod<{ runId: string }, StoryDoctorRunDetailView>
   [IpcChannels.storyDoctorReject]: IpcMethod<{ runId: string }, StoryDoctorRunDetailView>
   [IpcChannels.storyDoctorUndo]: IpcMethod<{ runId: string }, StoryDoctorRunDetailView>
+  [IpcChannels.storyDoctorBatch]: IpcMethod<
+    StoryDoctorBatchInput,
+    StoryDoctorRunSummaryView[]
+  >
 }
 
 export type IpcChannel = keyof IpcContract

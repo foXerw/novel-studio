@@ -77,6 +77,7 @@ import type {
   StaleChapterView,
   StoryDoctorAiCorrection,
   StoryDoctorAiResult,
+  StoryDoctorBatchInput,
   StoryDoctorProposalView,
   StoryDoctorRunDetailView,
   StoryDoctorRunSummaryView,
@@ -163,6 +164,7 @@ import {
   StaleChapterViewSchema,
   StoryDoctorAiCorrectionSchema,
   StoryDoctorAiResultSchema,
+  StoryDoctorBatchInputSchema,
   StoryDoctorProposalViewSchema,
   StoryDoctorRunDetailViewSchema,
   StoryDoctorRunSummaryViewSchema,
@@ -180,6 +182,7 @@ import {
   EXPORT_RECORD_STATUSES,
   REVIEW_ISSUE_LAYERS,
   REVIEW_SCOPES,
+  STORY_DOCTOR_BATCH_ACTIONS,
   STORY_DOCTOR_CORRECTION_STATUSES,
   STORY_DOCTOR_RUN_STATUSES,
   STYLE_PROFILE_SCOPES,
@@ -3552,6 +3555,39 @@ describe('ProjectFeatureModelViewSchema', () => {
     ]
     for (const shape of invalidShapes) {
       expect(ProjectFeatureModelViewSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('StoryDoctorBatchInputSchema (M30)', () => {
+  it('accepts apply/reject with one or more run ids and exposes the action enum', () => {
+    expect([...STORY_DOCTOR_BATCH_ACTIONS]).toEqual(['apply', 'reject'])
+    const applyInput: StoryDoctorBatchInput = { runIds: ['run-1', 'run-2'], action: 'apply' }
+    expect(StoryDoctorBatchInputSchema.parse(applyInput)).toEqual(applyInput)
+    const rejectInput: StoryDoctorBatchInput = { runIds: ['run-1'], action: 'reject' }
+    expect(StoryDoctorBatchInputSchema.parse(rejectInput)).toEqual(rejectInput)
+    const fiftyIds = Array.from({ length: 50 }, (_, index) => `run-${index}`)
+    expect(
+      StoryDoctorBatchInputSchema.safeParse({ runIds: fiftyIds, action: 'apply' }).success
+    ).toBe(true)
+  })
+
+  it('rejects empty or oversized run lists, blank ids, unknown actions, and extra fields', () => {
+    const fiftyOneIds = Array.from({ length: 51 }, (_, index) => `run-${index}`)
+    const invalid: unknown[] = [
+      { runIds: [], action: 'apply' },
+      { runIds: [''], action: 'apply' },
+      { runIds: ['run-1'], action: 'undo' },
+      { runIds: ['run-1'] },
+      { action: 'apply' },
+      { runIds: fiftyOneIds, action: 'reject' },
+      { runIds: ['run-1'], action: 'apply', extra: true },
+      { runIds: 'run-1', action: 'apply' },
+      null,
+      []
+    ]
+    for (const shape of invalid) {
+      expect(StoryDoctorBatchInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })

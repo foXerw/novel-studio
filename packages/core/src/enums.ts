@@ -355,6 +355,9 @@ export type ExportRecordStatus = (typeof EXPORT_RECORD_STATUSES)[number]
 export const STORY_DOCTOR_RUN_STATUSES = ['proposed', 'applied', 'rejected', 'undone'] as const
 export type StoryDoctorRunStatus = (typeof STORY_DOCTOR_RUN_STATUSES)[number]
 
+export const STORY_DOCTOR_BATCH_ACTIONS = ['apply', 'reject'] as const
+export type StoryDoctorBatchAction = (typeof STORY_DOCTOR_BATCH_ACTIONS)[number]
+
 export const STORY_DOCTOR_CORRECTION_STATUSES = [
   'proposed',
   'applied',
