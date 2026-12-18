@@ -218,7 +218,7 @@ export function makeModelPriceView(overrides: Partial<ModelPriceView> = {}): Mod
 
 /** Global monthly budget view; unlimited with warn enforcement by default. */
 export function makeGlobalBudgetView(overrides: Partial<GlobalBudgetView> = {}): GlobalBudgetView {
-  return { monthlyLimit: null, enforcement: 'warn', ...overrides }
+  return { monthlyLimit: null, monthlyTokenLimit: null, enforcement: 'warn', ...overrides }
 }
 
 /** One feature row inside a monthly budget overview. */
@@ -247,8 +247,13 @@ export function makeBudgetOverviewView(
     projectLimitOverride: null,
     globalMonthlyLimit: null,
     effectiveLimit: null,
+    tokensUsed: 0,
+    projectTokenLimitOverride: null,
+    globalMonthlyTokenLimit: null,
+    effectiveTokenLimit: null,
     enforcement: 'warn',
     overBudget: false,
+    overTokenLimit: false,
     unpricedCalls: 0,
     byFeature: [],
     ...overrides
@@ -1229,6 +1234,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       (async (input) =>
         makeGlobalBudgetView({
           monthlyLimit: input.monthlyLimit,
+          monthlyTokenLimit: input.monthlyTokenLimit,
           enforcement: input.enforcement
         })),
     getOverview: budgetOverrides.getOverview ?? (async () => makeBudgetOverviewView()),
@@ -1237,7 +1243,9 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       (async (input) =>
         makeBudgetOverviewView({
           projectLimitOverride: input.monthlyLimit,
-          effectiveLimit: input.monthlyLimit
+          effectiveLimit: input.monthlyLimit,
+          projectTokenLimitOverride: input.monthlyTokenLimit,
+          effectiveTokenLimit: input.monthlyTokenLimit
         }))
   }
 

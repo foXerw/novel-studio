@@ -50,7 +50,9 @@ function inputsFromProjectModels(rows: ProjectFeatureModelView[]): ProjectModelI
 }
 
 const MAX_BUDGET_AMOUNT = 1_000_000_000
+const MAX_TOKEN_LIMIT = 1_000_000_000
 const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的数字'
+const TOKEN_LIMIT_INVALID_MESSAGE = 'Token 上限必须是 0 到 1000000000 之间的整数'
 
 function parseBudgetInput(raw: string): { ok: true; value: number | null } | { ok: false } {
   const trimmed = raw.trim()
@@ -64,9 +66,28 @@ function parseBudgetInput(raw: string): { ok: true; value: number | null } | { o
   return { ok: true, value }
 }
 
+function parseTokenLimitInput(raw: string): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    return { ok: true, value: null }
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false }
+  }
+  const value = Number(trimmed)
+  if (!Number.isSafeInteger(value) || value > MAX_TOKEN_LIMIT) {
+    return { ok: false }
+  }
+  return { ok: true, value }
+}
+
 function statusText(overview: BudgetOverviewView): string {
-  if (!overview.overBudget) return '预算内'
-  return overview.enforcement === 'block' ? '已超出预算，新的 AI 调用将被阻止' : '已超出预算'
+  if (!overview.overBudget && !overview.overTokenLimit) return '预算内'
+  const parts: string[] = []
+  if (overview.overBudget) parts.push('已超出预算')
+  if (overview.overTokenLimit) parts.push('已超出 Token 上限')
+  const base = parts.join('，')
+  return overview.enforcement === 'block' ? `${base}，新的 AI 调用将被阻止` : base
 }
 
 /**
@@ -77,10 +98,12 @@ function statusText(overview: BudgetOverviewView): string {
 export function BudgetPage({ api, onBack }: BudgetPageProps) {
   const baseId = useId()
   const overrideInputId = `${baseId}-override`
+  const tokenOverrideInputId = `${baseId}-token-override`
 
   const [state, setState] = useState<BudgetState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [overrideInput, setOverrideInput] = useState('')
+  const [tokenOverrideInput, setTokenOverrideInput] = useState('')
   const [overrideSaving, setOverrideSaving] = useState(false)
   const [overrideSuccess, setOverrideSuccess] = useState<string | null>(null)
   const [overrideError, setOverrideError] = useState<string | null>(null)
@@ -112,6 +135,11 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
         setState({ status: 'ready', overview, featureModels, settings, prices, projectProvider })
         setOverrideInput(
           overview.projectLimitOverride === null ? '' : String(overview.projectLimitOverride)
+        )
+        setTokenOverrideInput(
+          overview.projectTokenLimitOverride === null
+            ? ''
+            : String(overview.projectTokenLimitOverride)
         )
         setModelInputs(inputsFromProjectModels(featureModels))
         setModelErrors({})
@@ -180,14 +208,27 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
       setOverrideError(BUDGET_INVALID_MESSAGE)
       return
     }
+    const parsedToken = parseTokenLimitInput(tokenOverrideInput)
+    if (!parsedToken.ok) {
+      setOverrideError(TOKEN_LIMIT_INVALID_MESSAGE)
+      return
+    }
     setOverrideSaving(true)
     try {
-      const next = await api.budget.saveProject({ monthlyLimit: parsed.value })
+      const next = await api.budget.saveProject({
+        monthlyLimit: parsed.value,
+        monthlyTokenLimit: parsedToken.value
+      })
       setState((current) =>
         current.status === 'ready' ? { ...current, overview: next } : current
       )
       setOverrideInput(
         next.projectLimitOverride === null ? '' : String(next.projectLimitOverride)
+      )
+      setTokenOverrideInput(
+        next.projectTokenLimitOverride === null
+          ? ''
+          : String(next.projectTokenLimitOverride)
       )
       setOverrideSuccess('项目预算已保存')
     } catch (error) {
@@ -345,6 +386,13 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                 <p className="budget-stat">
                   全局本月花费 {formatCurrency(overview.globalSpent)}
                 </p>
+                <p className="budget-stat">{`本月 Token 使用 ${formatTokens(overview.tokensUsed)}`}</p>
+                <p className="budget-stat">
+                  有效 Token 上限{' '}
+                  {overview.effectiveTokenLimit === null
+                    ? '未设置 Token 上限'
+                    : formatTokens(overview.effectiveTokenLimit)}
+                </p>
                 <p className="budget-stat">
                   超预算处理：{overview.enforcement === 'block' ? '阻断模式' : '提醒模式'}
                 </p>
@@ -352,7 +400,9 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
 
               <p
                 className={`budget-status${
-                  overview.overBudget ? ' budget-status-over' : ' budget-status-ok'
+                  overview.overBudget || overview.overTokenLimit
+                    ? ' budget-status-over'
+                    : ' budget-status-ok'
                 }`}
                 role="status"
               >
@@ -402,6 +452,13 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                         overview.globalMonthlyLimit
                       )}。 项目预算留空时跟随全局预算。`}
                 </p>
+                <p className="import-hint-text">
+                  {overview.globalMonthlyTokenLimit === null
+                    ? '当前全局 Token 上限未设置，项目 Token 上限留空时跟随全局。'
+                    : `当前全局 Token 上限为每月 ${formatTokens(
+                        overview.globalMonthlyTokenLimit
+                      )} tokens，项目 Token 上限留空时跟随全局。`}
+                </p>
               </div>
 
               {overrideSuccess !== null ? (
@@ -433,6 +490,27 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                     disabled={overrideSaving}
                     onChange={(event) => {
                       setOverrideInput(event.target.value)
+                      setOverrideSuccess(null)
+                      setOverrideError(null)
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="import-field">
+                <label className="import-label" htmlFor={tokenOverrideInputId}>
+                  项目月度 Token 上限（tokens）
+                </label>
+                <div className="import-path-row">
+                  <input
+                    id={tokenOverrideInputId}
+                    className="import-input budget-override-input"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder="留空跟随全局上限"
+                    value={tokenOverrideInput}
+                    disabled={overrideSaving}
+                    onChange={(event) => {
+                      setTokenOverrideInput(event.target.value)
                       setOverrideSuccess(null)
                       setOverrideError(null)
                     }}

@@ -404,7 +404,7 @@ describe('SettingsPage M11 sections', () => {
       })
     ])
     const getGlobal = vi.fn<UiApi['budget']['getGlobal']>(async () =>
-      makeGlobalBudgetView({ monthlyLimit: 50, enforcement: 'block' })
+      makeGlobalBudgetView({ monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' })
     )
 
     renderSettings({
@@ -440,6 +440,7 @@ describe('SettingsPage M11 sections', () => {
     ).toBeInTheDocument()
 
     expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('50')
+    expect(screen.getByLabelText('全局月度 Token 上限（tokens）')).toHaveValue('250000')
     expect(screen.getByLabelText('超预算处理')).toHaveValue('block')
   })
 
@@ -760,18 +761,27 @@ describe('SettingsPage M11 sections', () => {
     )
   })
 
-  it('validates and saves the global budget', async () => {
+  it('validates and saves the global budget and token limit', async () => {
     const setGlobal = vi.fn<UiApi['budget']['setGlobal']>(async (input) =>
-      makeGlobalBudgetView({ monthlyLimit: input.monthlyLimit, enforcement: input.enforcement })
+      makeGlobalBudgetView({
+        monthlyLimit: input.monthlyLimit,
+        monthlyTokenLimit: input.monthlyTokenLimit,
+        enforcement: input.enforcement
+      })
     )
     renderSettings({ setGlobal })
     await screen.findByRole('heading', { name: '全局预算' })
     expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('')
+    expect(screen.getByLabelText('全局月度 Token 上限（tokens）')).toHaveValue('')
     expect(screen.getByLabelText('超预算处理')).toHaveValue('warn')
 
     fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
     await waitFor(() =>
-      expect(setGlobal).toHaveBeenCalledWith({ monthlyLimit: null, enforcement: 'warn' })
+      expect(setGlobal).toHaveBeenCalledWith({
+        monthlyLimit: null,
+        monthlyTokenLimit: null,
+        enforcement: 'warn'
+      })
     )
     expect(await screen.findByText('全局预算已保存')).toBeInTheDocument()
 
@@ -782,13 +792,34 @@ describe('SettingsPage M11 sections', () => {
     expect(setGlobal).toHaveBeenCalledTimes(1)
 
     fireEvent.change(screen.getByLabelText('全局月度预算（元）'), { target: { value: '50' } })
+    for (const invalidToken of ['1.5', '-1', '1000000001', 'abc']) {
+      fireEvent.change(screen.getByLabelText('全局月度 Token 上限（tokens）'), {
+        target: { value: invalidToken }
+      })
+      fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          'Token 上限必须是 0 到 1000000000 之间的整数'
+        )
+      )
+      expect(setGlobal).toHaveBeenCalledTimes(1)
+    }
+
+    fireEvent.change(screen.getByLabelText('全局月度 Token 上限（tokens）'), {
+      target: { value: ' 250000 ' }
+    })
     fireEvent.change(screen.getByLabelText('超预算处理'), { target: { value: 'block' } })
     fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
     await waitFor(() =>
-      expect(setGlobal).toHaveBeenLastCalledWith({ monthlyLimit: 50, enforcement: 'block' })
+      expect(setGlobal).toHaveBeenLastCalledWith({
+        monthlyLimit: 50,
+        monthlyTokenLimit: 250000,
+        enforcement: 'block'
+      })
     )
     expect(await screen.findByText('全局预算已保存')).toBeInTheDocument()
     expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('50')
+    expect(screen.getByLabelText('全局月度 Token 上限（tokens）')).toHaveValue('250000')
     expect(screen.getByLabelText('超预算处理')).toHaveValue('block')
   })
 

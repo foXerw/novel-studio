@@ -53,8 +53,13 @@ const OVERVIEW: BudgetOverviewView = makeBudgetOverviewView({
   projectLimitOverride: null,
   globalMonthlyLimit: 50,
   effectiveLimit: 50,
+  tokensUsed: 40_000,
+  projectTokenLimitOverride: null,
+  globalMonthlyTokenLimit: 1_000_000,
+  effectiveTokenLimit: 1_000_000,
   enforcement: 'warn',
   overBudget: false,
+  overTokenLimit: false,
   unpricedCalls: 0,
   byFeature: [
     makeBudgetFeatureCost({
@@ -118,6 +123,8 @@ describe('BudgetPage', () => {
     expect(screen.getByText('项目本月花费 ¥12.50')).toBeInTheDocument()
     expect(screen.getByText('有效预算 ¥50.00')).toBeInTheDocument()
     expect(screen.getByText('全局本月花费 ¥30.00')).toBeInTheDocument()
+    expect(screen.getByText('本月 Token 使用 40,000')).toBeInTheDocument()
+    expect(screen.getByText('有效 Token 上限 1,000,000')).toBeInTheDocument()
     expect(screen.getByText('超预算处理：提醒模式')).toBeInTheDocument()
     expect(screen.getByText('预算内')).toBeInTheDocument()
     expect(
@@ -170,7 +177,50 @@ describe('BudgetPage', () => {
     })
 
     expect(await screen.findByText('有效预算 未设置预算')).toBeInTheDocument()
+    expect(screen.getByText('有效 Token 上限 未设置 Token 上限')).toBeInTheDocument()
     expect(screen.getByText('预算内')).toBeInTheDocument()
+  })
+
+  it('shows over-token-limit status in warn and block modes and when both limits are exceeded', async () => {
+    renderBudget({
+      getOverview: async () =>
+        makeBudgetOverviewView({
+          tokensUsed: 1500,
+          effectiveTokenLimit: 1000,
+          overTokenLimit: true,
+          enforcement: 'warn'
+        })
+    })
+    expect(await screen.findByText('已超出 Token 上限')).toBeInTheDocument()
+    expect(screen.getByText('本月 Token 使用 1,500')).toBeInTheDocument()
+    expect(screen.getByText('有效 Token 上限 1,000')).toBeInTheDocument()
+    cleanup()
+
+    renderBudget({
+      getOverview: async () =>
+        makeBudgetOverviewView({
+          tokensUsed: 1500,
+          effectiveTokenLimit: 1000,
+          overTokenLimit: true,
+          enforcement: 'block'
+        })
+    })
+    expect(await screen.findByText('已超出 Token 上限，新的 AI 调用将被阻止')).toBeInTheDocument()
+    cleanup()
+
+    renderBudget({
+      getOverview: async () =>
+        makeBudgetOverviewView({
+          projectSpent: 12.5,
+          effectiveLimit: 10,
+          overBudget: true,
+          tokensUsed: 1500,
+          effectiveTokenLimit: 1000,
+          overTokenLimit: true,
+          enforcement: 'warn'
+        })
+    })
+    expect(await screen.findByText('已超出预算，已超出 Token 上限')).toBeInTheDocument()
   })
 
   it('renders per-feature token and cost rows', async () => {
@@ -205,11 +255,15 @@ describe('BudgetPage', () => {
     await screen.findByText('本月（2026-12）')
 
     expect(screen.getByLabelText('项目月度预算（元）')).toHaveValue('')
+    expect(screen.getByLabelText('项目月度 Token 上限（tokens）')).toHaveValue('')
     expect(screen.getByText('当前全局预算未设置限制。 项目预算留空时跟随全局预算。')).toBeInTheDocument()
+    expect(screen.getByText('当前全局 Token 上限未设置，项目 Token 上限留空时跟随全局。')).toBeInTheDocument()
     expect(screen.getByText('模型价格与全局预算可在书库“设置”中修改。')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '保存项目预算' }))
-    await waitFor(() => expect(saveProject).toHaveBeenCalledWith({ monthlyLimit: null }))
+    await waitFor(() =>
+      expect(saveProject).toHaveBeenCalledWith({ monthlyLimit: null, monthlyTokenLimit: null })
+    )
     expect(await screen.findByText('项目预算已保存')).toBeInTheDocument()
   })
 
@@ -232,30 +286,62 @@ describe('BudgetPage', () => {
       '预算金额必须是 0 到 1000000000 之间的数字'
     )
     expect(saveProject).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: '' } })
+    const tokenInput = screen.getByLabelText('项目月度 Token 上限（tokens）')
+    for (const invalidToken of ['1.5', '-1', '1000000001', 'abc']) {
+      fireEvent.change(tokenInput, { target: { value: invalidToken } })
+      fireEvent.click(screen.getByRole('button', { name: '保存项目预算' }))
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          'Token 上限必须是 0 到 1000000000 之间的整数'
+        )
+      )
+      expect(saveProject).not.toHaveBeenCalled()
+    }
   })
 
-  it('saves a numeric project budget and adopts the returned overview', async () => {
-    const saveProject = vi.fn<UiApi['budget']['saveProject']>(async ({ monthlyLimit }) =>
+  it('saves a numeric project budget and token limit and adopts the returned overview', async () => {
+    const saveProject = vi.fn<UiApi['budget']['saveProject']>(async ({ monthlyLimit, monthlyTokenLimit }) =>
       makeBudgetOverviewView({
         globalMonthlyLimit: 100,
+        globalMonthlyTokenLimit: 500_000,
         globalSpent: 30,
         projectLimitOverride: monthlyLimit,
         effectiveLimit: monthlyLimit,
+        projectTokenLimitOverride: monthlyTokenLimit,
+        effectiveTokenLimit: monthlyTokenLimit,
+        tokensUsed: 12_000,
         projectSpent: 12.5,
         enforcement: 'block'
       })
     )
-    renderBudget({ getOverview: async () => makeBudgetOverviewView({ globalMonthlyLimit: 100 }), saveProject })
+    renderBudget({
+      getOverview: async () =>
+        makeBudgetOverviewView({ globalMonthlyLimit: 100, globalMonthlyTokenLimit: 500_000 }),
+      saveProject
+    })
     await screen.findByText('本月（2026-12）')
     expect(screen.getByText('当前全局预算为每月 ¥100.00。 项目预算留空时跟随全局预算。')).toBeInTheDocument()
+    expect(
+      screen.getByText('当前全局 Token 上限为每月 500,000 tokens，项目 Token 上限留空时跟随全局。')
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('项目月度 Token 上限（tokens）')).toHaveValue('')
 
     fireEvent.change(screen.getByLabelText('项目月度预算（元）'), { target: { value: ' 25.5 ' } })
+    fireEvent.change(screen.getByLabelText('项目月度 Token 上限（tokens）'), {
+      target: { value: ' 30000 ' }
+    })
     fireEvent.click(screen.getByRole('button', { name: '保存项目预算' }))
 
-    await waitFor(() => expect(saveProject).toHaveBeenCalledWith({ monthlyLimit: 25.5 }))
+    await waitFor(() =>
+      expect(saveProject).toHaveBeenCalledWith({ monthlyLimit: 25.5, monthlyTokenLimit: 30000 })
+    )
     expect(await screen.findByText('项目预算已保存')).toBeInTheDocument()
     expect(screen.getByLabelText('项目月度预算（元）')).toHaveValue('25.5')
+    expect(screen.getByLabelText('项目月度 Token 上限（tokens）')).toHaveValue('30000')
     expect(screen.getByText('有效预算 ¥25.50')).toBeInTheDocument()
+    expect(screen.getByText('有效 Token 上限 30,000')).toBeInTheDocument()
     expect(screen.getByText('超预算处理：阻断模式')).toBeInTheDocument()
   })
 

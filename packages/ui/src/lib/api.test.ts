@@ -676,9 +676,10 @@ const INVOCATIONS: Invocation[] = [
   },
   {
     name: 'budget.setGlobal',
-    run: (api) => api.budget.setGlobal({ monthlyLimit: 50, enforcement: 'block' }),
+    run: (api) =>
+      api.budget.setGlobal({ monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' }),
     channel: 'budget:setGlobal',
-    payload: { monthlyLimit: 50, enforcement: 'block' }
+    payload: { monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' }
   },
   {
     name: 'budget.getOverview',
@@ -688,9 +689,9 @@ const INVOCATIONS: Invocation[] = [
   },
   {
     name: 'budget.saveProject',
-    run: (api) => api.budget.saveProject({ monthlyLimit: 20 }),
+    run: (api) => api.budget.saveProject({ monthlyLimit: 20, monthlyTokenLimit: 100_000 }),
     channel: 'budget:saveProject',
-    payload: { monthlyLimit: 20 }
+    payload: { monthlyLimit: 20, monthlyTokenLimit: 100_000 }
   }
 ]
 

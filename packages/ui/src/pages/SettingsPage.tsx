@@ -71,6 +71,8 @@ const MAX_MODEL_PRICE = 1_000_000
 const MAX_BUDGET_AMOUNT = 1_000_000_000
 const PRICE_INVALID_MESSAGE = '价格无效：请输入 0 到 1000000 之间的数字'
 const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的数字'
+const MAX_TOKEN_LIMIT = 1_000_000_000
+const TOKEN_LIMIT_INVALID_MESSAGE = 'Token 上限必须是 0 到 1000000000 之间的整数'
 const RETRY_INPUT_INVALID_MESSAGE = '请输入 0 到 5 之间的整数'
 const PROTOCOL_LABELS: Record<AiProtocol, string> = {
   openai_compatible: 'OpenAI 兼容',
@@ -169,6 +171,22 @@ function parseBoundedNumber(raw: string, max: number): number | null {
   return value
 }
 
+/** Parses an optional integer token limit in [0, MAX_TOKEN_LIMIT]. */
+function parseTokenLimitInput(raw: string): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    return { ok: true, value: null }
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false }
+  }
+  const value = Number(trimmed)
+  if (!Number.isSafeInteger(value) || value > MAX_TOKEN_LIMIT) {
+    return { ok: false }
+  }
+  return { ok: true, value }
+}
+
 /**
  * Global AI settings: provider list + editor, model price tiers (CNY per
  * million tokens), and the global monthly budget. Reads only masked provider
@@ -208,6 +226,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const [confirmDeletePriceModel, setConfirmDeletePriceModel] = useState<string | null>(null)
 
   const [globalLimitInput, setGlobalLimitInput] = useState('')
+  const [globalTokenLimitInput, setGlobalTokenLimitInput] = useState('')
   const [globalEnforcement, setGlobalEnforcement] = useState<BudgetEnforcement>('warn')
   const [globalSaving, setGlobalSaving] = useState(false)
 
@@ -243,6 +262,9 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
         setConfirmDeletePriceModel(null)
         setGlobalLimitInput(
           globalBudget.monthlyLimit === null ? '' : String(globalBudget.monthlyLimit)
+        )
+        setGlobalTokenLimitInput(
+          globalBudget.monthlyTokenLimit === null ? '' : String(globalBudget.monthlyTokenLimit)
         )
         setGlobalEnforcement(globalBudget.enforcement)
         setRetryInput(String(retryPolicy.maxRetries))
@@ -697,14 +719,28 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       monthlyLimit = parsed
     }
 
+    const parsedToken = parseTokenLimitInput(globalTokenLimitInput)
+    if (!parsedToken.ok) {
+      setSuccess(null)
+      setActionError({ title: '保存失败', message: TOKEN_LIMIT_INVALID_MESSAGE })
+      return
+    }
+
     setSuccess(null)
     setActionError(null)
     setGlobalSaving(true)
     api.budget
-      .setGlobal({ monthlyLimit, enforcement: globalEnforcement })
+      .setGlobal({
+        monthlyLimit,
+        monthlyTokenLimit: parsedToken.value,
+        enforcement: globalEnforcement
+      })
       .then((nextBudget) => {
         updateReady((current) => ({ ...current, globalBudget: nextBudget }))
         setGlobalLimitInput(nextBudget.monthlyLimit === null ? '' : String(nextBudget.monthlyLimit))
+        setGlobalTokenLimitInput(
+          nextBudget.monthlyTokenLimit === null ? '' : String(nextBudget.monthlyTokenLimit)
+        )
         setGlobalEnforcement(nextBudget.enforcement)
         setSuccess('全局预算已保存')
       })
@@ -765,6 +801,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const priceOutputId = `${baseId}-price-output`
   const priceCachedId = `${baseId}-price-cached`
   const globalLimitId = `${baseId}-global-limit`
+  const globalTokenLimitId = `${baseId}-global-token-limit`
   const globalEnforcementId = `${baseId}-global-enforcement`
   const retryTitleId = `${baseId}-retry`
   const retryInputId = `${baseId}-retry-input`
@@ -1233,7 +1270,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
                 全局预算
               </h2>
               <p className="settings-hint">
-                按月（UTC）统计估算花费。每个项目默认跟随全局月度预算，可在工作室的“成本”页单独设置项目预算。
+                按月（UTC）统计估算花费与 Token 用量。每个项目默认跟随全局月度预算与 Token 上限，可在工作室的“成本”页单独设置；阻断模式下超出任一上限都会阻止新的 AI 调用。
               </p>
               <div className="settings-fields">
                 <div className="settings-field">
@@ -1249,6 +1286,24 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
                     value={globalLimitInput}
                     onChange={(event) => {
                       setGlobalLimitInput(event.target.value)
+                      setSuccess(null)
+                      setActionError(null)
+                    }}
+                  />
+                </div>
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor={globalTokenLimitId}>
+                    全局月度 Token 上限（tokens）
+                  </label>
+                  <input
+                    id={globalTokenLimitId}
+                    className="settings-input"
+                    inputMode="numeric"
+                    placeholder="留空表示不限制"
+                    autoComplete="off"
+                    value={globalTokenLimitInput}
+                    onChange={(event) => {
+                      setGlobalTokenLimitInput(event.target.value)
                       setSuccess(null)
                       setActionError(null)
                     }}
