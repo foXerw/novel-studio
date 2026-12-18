@@ -89,6 +89,10 @@ export interface UiApi {
     setRetryPolicy(
       input: IpcInput<'ai:setRetryPolicy'>
     ): Promise<IpcOutput<'ai:setRetryPolicy'>>
+    getProjectProvider(): Promise<IpcOutput<'ai:getProjectProvider'>>
+    setProjectProvider(
+      input: IpcInput<'ai:setProjectProvider'>
+    ): Promise<IpcOutput<'ai:setProjectProvider'>>
   }
   cost: {
     getPricing(): Promise<IpcOutput<'cost:getPricing'>>
@@ -258,7 +262,9 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       getProjectFeatureModels: () => call('ai:getProjectFeatureModels', undefined),
       setProjectFeatureModel: (input) => call('ai:setProjectFeatureModel', input),
       getRetryPolicy: () => call('ai:getRetryPolicy', undefined),
-      setRetryPolicy: (input) => call('ai:setRetryPolicy', input)
+      setRetryPolicy: (input) => call('ai:setRetryPolicy', input),
+      getProjectProvider: () => call('ai:getProjectProvider', undefined),
+      setProjectProvider: (input) => call('ai:setProjectProvider', input)
     },
     cost: {
       getPricing: () => call('cost:getPricing', undefined),

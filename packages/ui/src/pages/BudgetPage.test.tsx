@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { BudgetOverviewView } from '@novel-studio/core'
 import { describe, expect, it, vi } from 'vitest'
-import type { UiApi } from '../lib/api'
+import { UiError, type UiApi } from '../lib/api'
 import {
   makeBudgetFeatureCost,
   makeBudgetOverviewView,
@@ -20,6 +20,8 @@ interface RenderBudgetOptions {
   setProjectFeatureModel?: UiApi['ai']['setProjectFeatureModel']
   getSettings?: UiApi['ai']['getSettings']
   getPricing?: UiApi['cost']['getPricing']
+  getProjectProvider?: UiApi['ai']['getProjectProvider']
+  setProjectProvider?: UiApi['ai']['setProjectProvider']
 }
 
 function renderBudget(options: RenderBudgetOptions = {}) {
@@ -31,7 +33,9 @@ function renderBudget(options: RenderBudgetOptions = {}) {
     ai: {
       getSettings: options.getSettings,
       getProjectFeatureModels: options.getProjectFeatureModels,
-      setProjectFeatureModel: options.setProjectFeatureModel
+      setProjectFeatureModel: options.setProjectFeatureModel,
+      getProjectProvider: options.getProjectProvider,
+      setProjectProvider: options.setProjectProvider
     },
     cost: {
       getPricing: options.getPricing
@@ -570,5 +574,110 @@ describe('BudgetPage project model overrides', () => {
     expect(within(row).getByText('全局模型：未设置')).toBeInTheDocument()
     expect(within(row).getByText('生效模型：未配置')).toBeInTheDocument()
     expect(within(row).queryByText('未配置价格档位')).not.toBeInTheDocument()
+  })
+})
+
+describe('BudgetPage M26 project provider', () => {
+  const settings = makeSettingsView({
+    providers: [
+      makeProviderView({
+        id: 'p1',
+        name: '服务一',
+        defaultModel: 'model-p1',
+        hasKey: true,
+        keyMask: 'sk-…1111'
+      }),
+      makeProviderView({
+        id: 'p2',
+        name: '服务二',
+        defaultModel: 'model-p2',
+        hasKey: true,
+        keyMask: 'sk-…2222'
+      }),
+      makeProviderView({
+        id: 'p3',
+        name: '已停服务',
+        defaultModel: 'model-p3',
+        enabled: false,
+        hasKey: true,
+        keyMask: 'sk-…3333'
+      })
+    ],
+    defaultProviderId: 'p1'
+  })
+
+  it('loads and saves the project provider selection and clears back to the global default', async () => {
+    let resolveSave!: (value: { projectProviderId: string | null; effectiveProviderId: string | null }) => void
+    const pending = new Promise<{ projectProviderId: string | null; effectiveProviderId: string | null }>(
+      (resolve) => {
+        resolveSave = resolve
+      }
+    )
+    const getProjectProvider = vi.fn<UiApi['ai']['getProjectProvider']>(async () => ({
+      projectProviderId: null,
+      effectiveProviderId: 'p1'
+    }))
+    const setProjectProvider = vi
+      .fn<UiApi['ai']['setProjectProvider']>()
+      .mockReturnValueOnce(pending)
+      .mockImplementationOnce(async (input) => ({
+        projectProviderId: input.providerId,
+        effectiveProviderId: input.providerId ?? 'p1'
+      }))
+    renderBudget({ getSettings: async () => settings, getProjectProvider, setProjectProvider })
+
+    expect(await screen.findByRole('heading', { name: '项目服务商' })).toBeInTheDocument()
+    expect(getProjectProvider).toHaveBeenCalledTimes(1)
+    const select = screen.getByLabelText('项目 AI 服务商')
+    expect(select).toHaveValue('')
+    expect(within(select).getByRole('option', { name: '跟随全局默认（服务一）' })).toBeInTheDocument()
+    expect(within(select).getByRole('option', { name: '服务二' })).toBeInTheDocument()
+    expect(within(select).getByRole('option', { name: '已停服务（已停用）' })).toBeInTheDocument()
+    expect(screen.getByText('当前生效服务商：服务一')).toBeInTheDocument()
+
+    fireEvent.change(select, { target: { value: 'p2' } })
+    const saveButton = screen.getByRole('button', { name: '保存项目服务商' })
+    fireEvent.click(saveButton)
+
+    expect(setProjectProvider).toHaveBeenCalledWith({ providerId: 'p2' })
+    expect(saveButton).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
+    expect(screen.getByLabelText('项目 AI 服务商')).toBeDisabled()
+
+    resolveSave({ projectProviderId: 'p2', effectiveProviderId: 'p2' })
+    expect(await screen.findByText('项目服务商已保存')).toBeInTheDocument()
+    expect(screen.getByLabelText('项目 AI 服务商')).toHaveValue('p2')
+    expect(screen.getByLabelText('项目 AI 服务商')).toBeEnabled()
+    expect(screen.getByText('当前生效服务商：服务二')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('项目 AI 服务商'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存项目服务商' }))
+    await waitFor(() => expect(setProjectProvider).toHaveBeenLastCalledWith({ providerId: null }))
+    expect(await screen.findByText('项目服务商已保存')).toBeInTheDocument()
+    expect(screen.getByLabelText('项目 AI 服务商')).toHaveValue('')
+    expect(screen.getByText('当前生效服务商：服务一')).toBeInTheDocument()
+  })
+
+  it('shows a project provider save error and keeps the page usable', async () => {
+    const setProjectProvider = vi.fn<UiApi['ai']['setProjectProvider']>(async () => {
+      throw new UiError('NOT_FOUND', 'AI 服务商不存在')
+    })
+    renderBudget({
+      getSettings: async () => settings,
+      getProjectProvider: async () => ({ projectProviderId: 'p2', effectiveProviderId: 'p2' }),
+      setProjectProvider
+    })
+
+    await screen.findByRole('heading', { name: '项目服务商' })
+    const select = screen.getByLabelText('项目 AI 服务商')
+    expect(select).toHaveValue('p2')
+    expect(screen.getByText('当前生效服务商：服务二')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存项目服务商' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存失败')
+    expect(alert).toHaveTextContent('AI 服务商不存在')
+    expect(screen.getByRole('button', { name: '保存项目服务商' })).toBeEnabled()
+    expect(screen.getByLabelText('项目 AI 服务商')).toHaveValue('p2')
   })
 })

@@ -3,7 +3,8 @@ import type {
   AiSettingsView,
   BudgetOverviewView,
   ModelPriceView,
-  ProjectFeatureModelView
+  ProjectFeatureModelView,
+  ProjectProviderView
 } from '@novel-studio/core'
 import { useEffect, useId, useState } from 'react'
 import { AppShell } from '../components/AppShell'
@@ -29,6 +30,7 @@ type BudgetState =
       featureModels: ProjectFeatureModelView[]
       settings: AiSettingsView
       prices: ModelPriceView[]
+      projectProvider: ProjectProviderView
     }
 
 type ProjectModelInputs = Partial<Record<AiRoutingFeature, string>>
@@ -89,6 +91,11 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
   const [modelSuccess, setModelSuccess] = useState<string | null>(null)
   const [modelActionError, setModelActionError] = useState<ModelActionError | null>(null)
 
+  const [providerInput, setProviderInput] = useState('')
+  const [providerSaving, setProviderSaving] = useState(false)
+  const [providerSuccess, setProviderSuccess] = useState<string | null>(null)
+  const [providerError, setProviderError] = useState<string | null>(null)
+
   useEffect(() => {
     let active = true
     setState({ status: 'loading' })
@@ -97,17 +104,22 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
       api.budget.getOverview(),
       api.ai.getProjectFeatureModels(),
       api.ai.getSettings(),
-      api.cost.getPricing()
+      api.cost.getPricing(),
+      api.ai.getProjectProvider()
     ])
-      .then(([overview, featureModels, settings, prices]) => {
+      .then(([overview, featureModels, settings, prices, projectProvider]) => {
         if (!active) return
-        setState({ status: 'ready', overview, featureModels, settings, prices })
+        setState({ status: 'ready', overview, featureModels, settings, prices, projectProvider })
         setOverrideInput(
           overview.projectLimitOverride === null ? '' : String(overview.projectLimitOverride)
         )
         setModelInputs(inputsFromProjectModels(featureModels))
         setModelErrors({})
         setPendingModelFeature(null)
+        setProviderInput(projectProvider.projectProviderId ?? '')
+        setProviderSuccess(null)
+        setProviderError(null)
+        setProviderSaving(false)
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -123,6 +135,7 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
   const featureModels = state.status === 'ready' ? state.featureModels : []
   const settings = state.status === 'ready' ? state.settings : null
   const prices = state.status === 'ready' ? state.prices : []
+  const projectProvider = state.status === 'ready' ? state.projectProvider : null
   const defaultProvider =
     settings === null
       ? null
@@ -130,6 +143,33 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
         settings.providers[0] ??
         null)
   const defaultModel = defaultProvider?.defaultModel ?? null
+  const providerNameById = (id: string | null): string => {
+    if (id === null) return '未配置'
+    return settings?.providers.find((item) => item.id === id)?.name ?? id
+  }
+  const effectiveProviderName = providerNameById(projectProvider?.effectiveProviderId ?? null)
+  const globalDefaultName = providerNameById(settings?.defaultProviderId ?? defaultProvider?.id ?? null)
+
+  async function handleSaveProjectProvider() {
+    if (providerSaving || state.status !== 'ready') return
+    setProviderSuccess(null)
+    setProviderError(null)
+    setProviderSaving(true)
+    try {
+      const next = await api.ai.setProjectProvider({
+        providerId: providerInput === '' ? null : providerInput
+      })
+      setState((current) =>
+        current.status === 'ready' ? { ...current, projectProvider: next } : current
+      )
+      setProviderInput(next.projectProviderId ?? '')
+      setProviderSuccess('项目服务商已保存')
+    } catch (error) {
+      setProviderError(errorMessage(error))
+    } finally {
+      setProviderSaving(false)
+    }
+  }
 
   async function handleSaveOverride() {
     if (overrideSaving || state.status !== 'ready') return
@@ -407,6 +447,64 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                   </Button>
                 </div>
                 <p className="import-hint-text">模型价格与全局预算可在书库“设置”中修改。</p>
+              </div>
+            </section>
+
+            <section className="import-card" aria-labelledby={`${baseId}-project-provider-title`}>
+              <div className="backup-section-head">
+                <h2 id={`${baseId}-project-provider-title`} className="import-section-title">
+                  项目服务商
+                </h2>
+                <p className="import-hint-text">
+                  为当前项目指定 AI 服务商；留空跟随全局默认服务商。模型覆盖（全局与项目模型覆盖）仍优先生效。
+                </p>
+              </div>
+              <div className="import-field">
+                <label className="import-label" htmlFor={`${baseId}-project-provider`}>
+                  项目 AI 服务商
+                </label>
+                <div className="import-path-row">
+                  <select
+                    id={`${baseId}-project-provider`}
+                    className="settings-select"
+                    value={providerInput}
+                    disabled={providerSaving}
+                    onChange={(event) => {
+                      setProviderInput(event.target.value)
+                      setProviderSuccess(null)
+                      setProviderError(null)
+                    }}
+                  >
+                    <option value="">{`跟随全局默认（${globalDefaultName}）`}</option>
+                    {(settings?.providers ?? []).map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {`${item.name}${item.enabled ? '' : '（已停用）'}${item.hasKey ? '' : '（未配置 Key）'}`}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    onClick={() => {
+                      void handleSaveProjectProvider()
+                    }}
+                    disabled={providerSaving}
+                  >
+                    {providerSaving ? '保存中…' : '保存项目服务商'}
+                  </Button>
+                </div>
+                <p className="import-hint-text">{`当前生效服务商：${effectiveProviderName}`}</p>
+                {providerSuccess !== null ? (
+                  <p className="backup-success" role="status">
+                    {providerSuccess}
+                  </p>
+                ) : null}
+                {providerError !== null ? (
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-body">
+                      <strong>保存失败</strong>
+                      <p>{providerError}</p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </section>
 

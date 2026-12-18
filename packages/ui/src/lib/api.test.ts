@@ -577,6 +577,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { maxRetries: 3 }
   },
   {
+    name: 'ai.getProjectProvider',
+    run: (api) => api.ai.getProjectProvider(),
+    channel: 'ai:getProjectProvider',
+    payload: undefined
+  },
+  {
+    name: 'ai.setProjectProvider',
+    run: (api) => api.ai.setProjectProvider({ providerId: 'p2' }),
+    channel: 'ai:setProjectProvider',
+    payload: { providerId: 'p2' }
+  },
+  {
     name: 'ai.getProjectFeatureModels',
     run: (api) => api.ai.getProjectFeatureModels(),
     channel: 'ai:getProjectFeatureModels',

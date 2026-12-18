@@ -947,6 +947,8 @@ export interface MockAiOverrides {
   setProjectFeatureModel?: UiApi['ai']['setProjectFeatureModel']
   getRetryPolicy?: UiApi['ai']['getRetryPolicy']
   setRetryPolicy?: UiApi['ai']['setRetryPolicy']
+  getProjectProvider?: UiApi['ai']['getProjectProvider']
+  setProjectProvider?: UiApi['ai']['setProjectProvider']
 }
 
 export interface MockCostOverrides {
@@ -1180,6 +1182,14 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
         })),
     getRetryPolicy: ai.getRetryPolicy ?? (async () => ({ maxRetries: 0 })),
     setRetryPolicy: ai.setRetryPolicy ?? (async (input) => ({ maxRetries: input.maxRetries })),
+    getProjectProvider:
+      ai.getProjectProvider ?? (async () => ({ projectProviderId: null, effectiveProviderId: null })),
+    setProjectProvider:
+      ai.setProjectProvider ??
+      (async (input) => {
+        const providerId = input.providerId === null ? null : input.providerId.trim()
+        return { projectProviderId: providerId, effectiveProviderId: providerId }
+      }),
     getProjectFeatureModels: ai.getProjectFeatureModels ?? (async () => makeProjectFeatureModelList()),
     setProjectFeatureModel:
       ai.setProjectFeatureModel ??
