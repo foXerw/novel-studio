@@ -47,6 +47,7 @@ import {
   SaveProjectBudgetInputSchema,
   AiRetryPolicyViewSchema,
   SetAiRetryPolicyInputSchema,
+  RestoreAuditViewSchema,
   BackupAutoBackupViewSchema,
   SetBackupAutoBackupInputSchema,
   SetBackupPinnedInputSchema,
@@ -63,6 +64,7 @@ import {
   type AiSettingsView,
   type AppInfo,
   type BackupListView,
+  type RestoreAuditView,
   type BackupReason,
   type BlueprintView,
   type BudgetOverviewView,
@@ -154,6 +156,7 @@ export interface ProjectRegistryLike {
   setBackupPinned(backupId: string, pinned: boolean): void
   getBackupAutoBackup(): boolean
   setBackupAutoBackup(enabled: boolean): boolean
+  listRestoreAudit(projectId: string): RestoreAuditView[]
 }
 
 export interface AiSettingsLike {
@@ -851,6 +854,15 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => {
         requireActiveProject()
         return { autoBackup: deps.registry.setBackupAutoBackup(input.autoBackup) }
+      }
+    ),
+
+    [IpcChannels.backupsListRestoreAudit]: handle(
+      VoidInput,
+      z.array(RestoreAuditViewSchema),
+      () => {
+        const active = requireActiveProject()
+        return deps.registry.listRestoreAudit(active.summary.id)
       }
     ),
 

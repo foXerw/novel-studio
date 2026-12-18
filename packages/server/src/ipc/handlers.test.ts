@@ -179,6 +179,7 @@ class FakeProjectRegistry implements ProjectRegistryLike {
     setBackupPinned: 0,
     getBackupAutoBackup: 0,
     setBackupAutoBackup: 0,
+    listRestoreAudit: 0,
     getBackupListView: 0
   }
   readonly importedFolders: string[] = []
@@ -192,6 +193,7 @@ class FakeProjectRegistry implements ProjectRegistryLike {
   readonly pinnedRequests: Array<{ backupId: string; pinned: boolean }> = []
   autoBackup = true
   retention = 5
+  readonly restoreAudits = new Map<string, import('@novel-studio/core').RestoreAuditView[]>()
   readonly backupViews = new Map<string, BackupListView>()
 
   list(): ProjectSummary[] {
@@ -330,6 +332,11 @@ class FakeProjectRegistry implements ProjectRegistryLike {
         })
       }
     }
+  }
+
+  listRestoreAudit(projectId: string): import('@novel-studio/core').RestoreAuditView[] {
+    this.calls.listRestoreAudit += 1
+    return this.restoreAudits.get(projectId) ?? []
   }
 
   getBackupAutoBackup(): boolean {
@@ -1308,7 +1315,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(90)
+    expect(channels).toHaveLength(91)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -4855,6 +4862,38 @@ describe('createIpcHandlers', () => {
       NO_ACTIVE_PROJECT
     )
     expect(fixture.registry.autoBackup).toBe(true)
+  })
+
+  it('lists restore audit rows for the active project through the IPC envelope', async () => {
+    const audit = {
+      id: 'audit-1',
+      projectId: fixture.project.id,
+      backupId: 'backup-1',
+      backupReason: 'manual' as const,
+      backupFileName: 'manual-2026-01-02.db',
+      backupCreatedAt: '2026-01-02T12:00:00.000Z',
+      preRestoreBackupId: 'backup-2',
+      restoredAt: '2026-01-03T12:00:00.000Z'
+    }
+    fixture.registry.restoreAudits.set(fixture.project.id, [audit])
+    fixture.registry.restoreAudits.set(fixture.secondProject.id, [
+      { ...audit, id: 'audit-other', projectId: fixture.secondProject.id }
+    ])
+
+    expect(await fixture.handlers[IpcChannels.backupsListRestoreAudit](undefined)).toEqual({
+      ok: true,
+      data: [audit]
+    })
+    expect(fixture.registry.calls.listRestoreAudit).toBe(1)
+    expect(await fixture.handlers[IpcChannels.backupsListRestoreAudit]({ extra: true })).toEqual(
+      INVALID_INPUT
+    )
+    expect(fixture.registry.calls.listRestoreAudit).toBe(1)
+
+    fixture.registry.activeProject = null
+    expect(await fixture.handlers[IpcChannels.backupsListRestoreAudit](undefined)).toEqual(
+      NO_ACTIVE_PROJECT
+    )
   })
 
   it('requires an active project for backup list, create, restore, delete, and retention', async () => {
