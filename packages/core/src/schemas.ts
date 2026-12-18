@@ -1627,6 +1627,7 @@ const MAX_BUDGET_AMOUNT_SCHEMA = 1_000_000_000
 const ModelNameSchema = z.string().trim().min(1).max(100)
 const ModelPriceNumberSchema = z.number().finite().min(0).max(MAX_MODEL_PRICE_SCHEMA)
 const BudgetAmountSchema = z.number().finite().min(0).max(MAX_BUDGET_AMOUNT_SCHEMA)
+const BudgetTokenLimitSchema = z.number().int().min(0).max(MAX_BUDGET_AMOUNT_SCHEMA)
 
 export const BudgetEnforcementSchema = z.enum(BUDGET_ENFORCEMENTS)
 
@@ -1721,6 +1722,7 @@ export const AiSetProviderEnabledInputSchema: z.ZodType<AiSetProviderEnabledInpu
 export const GlobalBudgetViewSchema: z.ZodType<GlobalBudgetView> = z
   .object({
     monthlyLimit: BudgetAmountSchema.nullable(),
+    monthlyTokenLimit: BudgetTokenLimitSchema.nullable(),
     enforcement: BudgetEnforcementSchema
   })
   .strict()
@@ -1728,13 +1730,15 @@ export const GlobalBudgetViewSchema: z.ZodType<GlobalBudgetView> = z
 export const GlobalBudgetInputSchema: z.ZodType<GlobalBudgetInput> = z
   .object({
     monthlyLimit: BudgetAmountSchema.nullable(),
+    monthlyTokenLimit: BudgetTokenLimitSchema.nullable(),
     enforcement: BudgetEnforcementSchema
   })
   .strict()
 
 export const SaveProjectBudgetInputSchema: z.ZodType<SaveProjectBudgetInput> = z
   .object({
-    monthlyLimit: BudgetAmountSchema.nullable()
+    monthlyLimit: BudgetAmountSchema.nullable(),
+    monthlyTokenLimit: BudgetTokenLimitSchema.nullable()
   })
   .strict()
 
@@ -1757,8 +1761,13 @@ export const BudgetOverviewViewSchema: z.ZodType<BudgetOverviewView> = z
     projectLimitOverride: BudgetAmountSchema.nullable(),
     globalMonthlyLimit: BudgetAmountSchema.nullable(),
     effectiveLimit: BudgetAmountSchema.nullable(),
+    tokensUsed: z.number().int().nonnegative(),
+    projectTokenLimitOverride: BudgetTokenLimitSchema.nullable(),
+    globalMonthlyTokenLimit: BudgetTokenLimitSchema.nullable(),
+    effectiveTokenLimit: BudgetTokenLimitSchema.nullable(),
     enforcement: BudgetEnforcementSchema,
     overBudget: z.boolean(),
+    overTokenLimit: z.boolean(),
     unpricedCalls: z.number().int().nonnegative(),
     byFeature: z.array(BudgetFeatureCostSchema)
   })

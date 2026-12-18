@@ -2904,6 +2904,7 @@ const validModelPrice: ModelPriceView = {
 
 const validGlobalBudget: GlobalBudgetView = {
   monthlyLimit: 50,
+  monthlyTokenLimit: 500_000,
   enforcement: 'block'
 }
 
@@ -2923,8 +2924,13 @@ const validBudgetOverview: BudgetOverviewView = {
   projectLimitOverride: 20,
   globalMonthlyLimit: 50,
   effectiveLimit: 20,
+  tokensUsed: 30_000,
+  projectTokenLimitOverride: 100_000,
+  globalMonthlyTokenLimit: 500_000,
+  effectiveTokenLimit: 100_000,
   enforcement: 'warn',
   overBudget: false,
+  overTokenLimit: false,
   unpricedCalls: 1,
   byFeature: [validBudgetFeatureCost]
 }
@@ -3041,10 +3047,21 @@ describe('provider lifecycle input schemas', () => {
 describe('GlobalBudgetViewSchema / GlobalBudgetInputSchema', () => {
   it('accepts limits and enforcement modes', () => {
     expect(GlobalBudgetViewSchema.parse(validGlobalBudget)).toEqual(validGlobalBudget)
-    const unlimited: GlobalBudgetInput = { monthlyLimit: null, enforcement: 'warn' }
+    const unlimited: GlobalBudgetInput = {
+      monthlyLimit: null,
+      monthlyTokenLimit: null,
+      enforcement: 'warn'
+    }
     expect(GlobalBudgetInputSchema.parse(unlimited)).toEqual(unlimited)
-    expect(GlobalBudgetInputSchema.parse({ monthlyLimit: 0, enforcement: 'block' })).toEqual({
+    expect(
+      GlobalBudgetInputSchema.parse({
+        monthlyLimit: 0,
+        monthlyTokenLimit: 1_000_000_000,
+        enforcement: 'block'
+      })
+    ).toEqual({
       monthlyLimit: 0,
+      monthlyTokenLimit: 1_000_000_000,
       enforcement: 'block'
     })
     expect(BUDGET_ENFORCEMENTS).toEqual(['warn', 'block'])
@@ -3052,12 +3069,18 @@ describe('GlobalBudgetViewSchema / GlobalBudgetInputSchema', () => {
 
   it('rejects bad limits, enforcement modes, and unknown fields', () => {
     const invalidShapes: unknown[] = [
-      { monthlyLimit: -1, enforcement: 'warn' },
-      { monthlyLimit: 1_000_000_000.01, enforcement: 'warn' },
-      { monthlyLimit: Number.POSITIVE_INFINITY, enforcement: 'warn' },
-      { monthlyLimit: '10', enforcement: 'warn' },
-      { monthlyLimit: 10, enforcement: 'ignore' },
-      { monthlyLimit: 10, enforcement: 'warn', extra: true },
+      { monthlyLimit: -1, monthlyTokenLimit: null, enforcement: 'warn' },
+      { monthlyLimit: 1_000_000_000.01, monthlyTokenLimit: null, enforcement: 'warn' },
+      { monthlyLimit: Number.POSITIVE_INFINITY, monthlyTokenLimit: null, enforcement: 'warn' },
+      { monthlyLimit: '10', monthlyTokenLimit: null, enforcement: 'warn' },
+      { monthlyLimit: 10, monthlyTokenLimit: null, enforcement: 'ignore' },
+      { monthlyLimit: 10, monthlyTokenLimit: null, enforcement: 'warn', extra: true },
+      { monthlyLimit: 10, monthlyTokenLimit: -1, enforcement: 'warn' },
+      { monthlyLimit: 10, monthlyTokenLimit: 1_000_000_001, enforcement: 'warn' },
+      { monthlyLimit: 10, monthlyTokenLimit: 1.5, enforcement: 'warn' },
+      { monthlyLimit: 10, monthlyTokenLimit: Number.NaN, enforcement: 'warn' },
+      { monthlyLimit: 10, monthlyTokenLimit: '500', enforcement: 'warn' },
+      { monthlyLimit: 10, enforcement: 'warn' },
       { enforcement: 'warn' },
       null
     ]
@@ -3065,9 +3088,13 @@ describe('GlobalBudgetViewSchema / GlobalBudgetInputSchema', () => {
       expect(GlobalBudgetInputSchema.safeParse(shape).success).toBe(false)
     }
     for (const shape of [
-      { monthlyLimit: null, enforcement: 'ignore' },
-      { monthlyLimit: 'x', enforcement: 'warn' },
-      { monthlyLimit: 1, enforcement: 'warn', extra: true },
+      { monthlyLimit: null, monthlyTokenLimit: null, enforcement: 'ignore' },
+      { monthlyLimit: 'x', monthlyTokenLimit: null, enforcement: 'warn' },
+      { monthlyLimit: 1, monthlyTokenLimit: null, enforcement: 'warn', extra: true },
+      { monthlyLimit: 1, monthlyTokenLimit: -1, enforcement: 'warn' },
+      { monthlyLimit: 1, monthlyTokenLimit: 2.5, enforcement: 'warn' },
+      { monthlyLimit: 1, monthlyTokenLimit: null, enforcement: 'warn', extra: 'x' },
+      { monthlyLimit: 1, enforcement: 'warn' },
       null
     ]) {
       expect(GlobalBudgetViewSchema.safeParse(shape).success).toBe(false)
@@ -3077,19 +3104,30 @@ describe('GlobalBudgetViewSchema / GlobalBudgetInputSchema', () => {
 
 describe('SaveProjectBudgetInputSchema', () => {
   it('accepts null and bounded numbers, and rejects invalid values', () => {
-    const inherit: SaveProjectBudgetInput = { monthlyLimit: null }
+    const inherit: SaveProjectBudgetInput = { monthlyLimit: null, monthlyTokenLimit: null }
     expect(SaveProjectBudgetInputSchema.parse(inherit)).toEqual(inherit)
-    expect(SaveProjectBudgetInputSchema.parse({ monthlyLimit: 0 })).toEqual({ monthlyLimit: 0 })
-    expect(SaveProjectBudgetInputSchema.parse({ monthlyLimit: 1_000_000_000 })).toEqual({
-      monthlyLimit: 1_000_000_000
+    expect(SaveProjectBudgetInputSchema.parse({ monthlyLimit: 0, monthlyTokenLimit: 0 })).toEqual({
+      monthlyLimit: 0,
+      monthlyTokenLimit: 0
     })
+    expect(
+      SaveProjectBudgetInputSchema.parse({
+        monthlyLimit: 1_000_000_000,
+        monthlyTokenLimit: 1_000_000_000
+      })
+    ).toEqual({ monthlyLimit: 1_000_000_000, monthlyTokenLimit: 1_000_000_000 })
     for (const shape of [
-      { monthlyLimit: -1 },
-      { monthlyLimit: 1_000_000_001 },
-      { monthlyLimit: Number.NaN },
-      { monthlyLimit: '10' },
-      {},
+      { monthlyLimit: -1, monthlyTokenLimit: null },
+      { monthlyLimit: 1_000_000_001, monthlyTokenLimit: null },
+      { monthlyLimit: Number.NaN, monthlyTokenLimit: null },
+      { monthlyLimit: '10', monthlyTokenLimit: null },
+      { monthlyLimit: null },
       { monthlyLimit: 10, extra: true },
+      { monthlyLimit: null, monthlyTokenLimit: -1 },
+      { monthlyLimit: null, monthlyTokenLimit: 1_000_000_001 },
+      { monthlyLimit: null, monthlyTokenLimit: 1.5 },
+      { monthlyLimit: null, monthlyTokenLimit: '10' },
+      {},
       null
     ]) {
       expect(SaveProjectBudgetInputSchema.safeParse(shape).success).toBe(false)
@@ -3130,6 +3168,12 @@ describe('BudgetFeatureCostSchema / BudgetOverviewViewSchema', () => {
       { ...validBudgetOverview, effectiveLimit: -1 },
       { ...validBudgetOverview, enforcement: 'ignore' },
       { ...validBudgetOverview, overBudget: 'yes' },
+      { ...validBudgetOverview, tokensUsed: -1 },
+      { ...validBudgetOverview, tokensUsed: 1.5 },
+      { ...validBudgetOverview, projectTokenLimitOverride: -1 },
+      { ...validBudgetOverview, globalMonthlyTokenLimit: 1.5 },
+      { ...validBudgetOverview, effectiveTokenLimit: 1_000_000_001 },
+      { ...validBudgetOverview, overTokenLimit: 'no' },
       { ...validBudgetOverview, unpricedCalls: -1 },
       { ...validBudgetOverview, unpricedCalls: 1.5 },
       { ...validBudgetOverview, byFeature: [{ ...validBudgetFeatureCost, costEstimate: -1 }] },

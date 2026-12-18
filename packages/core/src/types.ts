@@ -1147,17 +1147,21 @@ export interface AiSetProviderEnabledInput {
 /** Global monthly budget (CNY) and how over-budget projects are handled. */
 export interface GlobalBudgetView {
   monthlyLimit: number | null
+  /** Monthly token cap covering input + output tokens; null means unlimited. */
+  monthlyTokenLimit: number | null
   enforcement: BudgetEnforcement
 }
 
 export interface GlobalBudgetInput {
   monthlyLimit: number | null
+  monthlyTokenLimit: number | null
   enforcement: BudgetEnforcement
 }
 
 /** Project override; null means the project follows the global monthly limit. */
 export interface SaveProjectBudgetInput {
   monthlyLimit: number | null
+  monthlyTokenLimit: number | null
 }
 
 /** One feature's token and cost totals inside the current month. */
@@ -1225,8 +1229,14 @@ export interface BudgetOverviewView {
   projectLimitOverride: number | null
   globalMonthlyLimit: number | null
   effectiveLimit: number | null
+  /** Month input + output tokens recorded for this project. */
+  tokensUsed: number
+  projectTokenLimitOverride: number | null
+  globalMonthlyTokenLimit: number | null
+  effectiveTokenLimit: number | null
   enforcement: BudgetEnforcement
   overBudget: boolean
+  overTokenLimit: boolean
   /** Month calls for this project with tokens but no model price. */
   unpricedCalls: number
   byFeature: BudgetFeatureCost[]
