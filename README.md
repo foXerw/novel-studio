@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M23 PDF 导出版式选项**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M24 每日备份间隔**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -92,13 +92,18 @@ PDF 生成按正文字号等比缩放标题/章标题并同步调整行距与段
 M10 逐字节一致；PDF `manifest.json` 总是记录生效的 `pdfLayout`；一致性页“导出”区新增
 `正文字号（pt）`/`左右页边距（pt）`/`上下页边距（pt）` 三个输入并本地校验（`PDF 版式无效：请检查
 正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）`）。IPC 保持 91，无 schema 迁移/
-新依赖。
+新依赖之上，M24 再为自动备份增加每日备份间隔：`library.db.app_settings.backup.dailyIntervalDays`
+保存 1–30 的整数天（默认 1，缺失/损坏回退 1），仅当最近 K 个 UTC 自然日内没有 `daily` 备份时才在
+打开项目时创建 `daily`（否则创建 `auto_open`），K = 1 与既有“每个 UTC 日首份”行为完全一致；
+`BackupAutoBackupView`/`SetBackupAutoBackupInput` 与 `backups:getAutoBackup`/`backups:setAutoBackup`
+扩展 `dailyIntervalDays` 字段（IPC 保持 91，无 schema 迁移/新依赖），“备份与分享”页“启用自动备份”
+区域新增 `每日备份间隔（天）` 输入与本地校验（`请输入 1 到 30 之间的整数`），与开关一起保存。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、评测 harness、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M24+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M25+。
 
 ## 环境要求
 
@@ -482,7 +487,12 @@ npm run typecheck && npm test && npm run lint && npm run build
     导出；改为 16 / 40 / 40 后导出，确认成功并在 `exports/<id>/manifest.json` 看到 `pdfLayout`
     记录该值，生成的 PDF 正文字号明显更大、页边距更窄（页数可能增加）；用默认值导出时 manifest
     记录 12 / 64 / 72 且版面与之前一致。
-51. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+51. M24 每日备份间隔：在“备份与分享”页“启用自动备份”区域确认 `每日备份间隔（天）` 默认显示 1；
+    依次输入 `0`、`31`、`1.5`、`abc`、留空后点“保存自动备份设置”，确认显示 `保存失败` 与
+    `请输入 1 到 30 之间的整数` 且不保存；输入 3 并保存，确认提示 `自动备份设置已保存`、刷新后仍为
+    3；保持自动备份开启，连续几天（UTC 日期）首次打开同一项目，确认第 1 天生成 `每日备份`，第 2、
+    3 天只生成 `打开前自动备份`，第 4 天再生成一份新的 `每日备份`；手动“立即备份”始终可用。
+52. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -1953,8 +1963,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   schema 返回通用 `输入参数无效`，仅直接调用服务时可见细分消息。
 - **M24+ 推迟**：PDF 字体选择/子集化、纸张尺寸/竖排/PDF-A、独立行距、封面/插图/目录页/书签/
   页眉页脚/PDF 加密、版式偏好持久化；恢复失败尝试/操作者/迁移版本审计、分页/清理/导出、恢复后
-  撤销按钮；独立后台定时备份、按项目覆盖自动备份开关、每 K 天保留策略；L1 裁剪明细持久化与展示
-  （`droppedFor`）、预算配置项、精确 tokenizer；跨服务商故障切换/降级、按功能重试策略、
+  撤销按钮；独立后台定时备份、按项目覆盖自动备份开关（每日备份间隔已在 M24 落地，见下节）；L1
+  裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；跨服务商故障切换/降级、按功能重试策略、
   `Retry-After`/抖动、重试指标与告警；故事医生批量动作（批量应用/拒绝/取消）、评测 harness、
   规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块
   重新生成、实体类型/别名编辑与合并；自动模型路由、按功能/按项目选择不同服务商、调用前成本预估
@@ -1966,8 +1976,53 @@ npm run typecheck && npm test && npm run lint && npm run build
   冒烟（不启动 Electron 且无真实 provider/key），M23 行为由 `pdfExport.test.ts`、
   `exportService.test.ts`、`handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
 
+## M24 范围与限制
+
+- **已实现（M24）**：每日备份间隔（每 K 个 UTC 自然日一份 `daily` 备份），IPC 保持 91，无 schema
+  迁移/新依赖。
+  - **存储与校验**：`library.db.app_settings` 键 `backup.dailyIntervalDays` 存 JSON 整数 1–30，
+    缺失/非整数/越界/损坏回退 1（即每天）；`ProjectRegistry.getBackupDailyIntervalDays()` 与
+    `setBackupDailyIntervalDays(days)`（非整数或越界抛 `INVALID_INPUT('每日备份间隔必须是 1 到 30
+    之间的整数')`，标准 upsert 并更新 `updated_at`）。
+  - **打开门禁**：自动备份开启且数据库版本最新时，若最近 K 个 UTC 自然日（今天及之前 K−1 天，
+    即 `created_at >= 今天 00:00:00.000Z − (K−1) 天`）内已有 `daily` 备份则创建 `auto_open`，否则
+    创建 `daily`；K = 1 与既有按当日 `substr(created_at, 1, 10)` 判断等价；自动备份关闭时仍完全
+    跳过 `daily`/`auto_open`；`auto_close`、手动备份、`pre_migration`、`pre_restore` 不受间隔影响。
+    时钟无法解析时回退按当日字符串比较。
+  - **契约与 IPC**：`BackupAutoBackupView` 与 `SetBackupAutoBackupInput` 新增
+    `dailyIntervalDays: number`（严格 schema 整数 1–30）；`backups:getAutoBackup` 返回
+    `{ autoBackup, dailyIntervalDays }`；`backups:setAutoBackup` 同时保存两项并返回组合视图；
+    仍要求活动项目，畸形载荷（缺少/越界/小数/字符串/额外字段）返回 `INVALID_INPUT('输入参数无效')`。
+  - **界面**：`BackupPage` 自动备份区域新增 `每日备份间隔（天）` 输入（初始值取服务端设置，任一
+    操作进行中禁用，修改时清除该区块提示）；更新说明文案（每隔 K 天首次打开创建每日备份，K = 1
+    表示每天一份）；保存时本地校验（`^\d+$` 且 1–30，允许首尾空白），失败显示共享 `保存失败`
+    告警与 `请输入 1 到 30 之间的整数` 且不调用 API；成功与开关一起发送
+    `{ autoBackup, dailyIntervalDays }`，采纳返回视图并回填输入，提示 `自动备份设置已保存`。
+- **测试**：core `schemas.test.ts` 自动备份 schema 用例更新覆盖 `dailyIntervalDays`；
+  `registry.test.ts` +1（默认/校验/持久化/损坏回退、K = 3 时第 1/4 天生成 daily 而第 2/3 天只生成
+  auto_open、手动备份不受影响）；`handlers.test.ts` 自动备份用例更新覆盖组合视图与多种畸形载荷；
+  UI `api.test.ts` 载荷更新、`BackupPage.test.tsx` 19→20（+1：间隔本地校验与合法保存，既有开关
+  用例更新为同时校验/保存间隔）。其余既有测试保持通过。
+- **限制与边界**：间隔为库级全局设置（不按项目覆盖）；按 UTC 自然日计算，不做本地时区换算；
+  只控制 `daily` 的创建频率，不改变保留数量、不删除已有 `daily`；`auto_open`/`auto_close` 仍随
+  每次打开/关闭产生；不提供独立于项目打开的后台定时备份或对旧备份的“保留 K 天”清理。
+- **M25+ 推迟**：独立于打开的后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份（而非
+  控制 daily 创建频率）、恢复失败尝试/操作者/迁移版本审计、分页/清理/导出、恢复后撤销按钮；
+  PDF 字体选择/子集化、纸张尺寸/竖排/PDF-A、独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密、
+  版式偏好持久化；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；跨服务商
+  故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；故事医生批量动作（批量应用/
+  拒绝/取消）、评测 harness、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/
+  Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；自动模型路由、按功能/按项目选择
+  不同服务商、调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；
+  导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/
+  其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、
+  导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M24，可选）**：见上方“手动冒烟（Electron）”步骤 51；本环境未执行 Electron 手动
+  冒烟（不启动 Electron 且无真实 provider/key），M24 行为由 `registry.test.ts`、
+  `handlers.test.ts`、`BackupPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M23 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M24 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

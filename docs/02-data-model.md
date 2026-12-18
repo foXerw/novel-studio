@@ -2748,7 +2748,34 @@ M23 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
 - **限制**：仅字号与页边距；无字体选择/子集化、纸张、竖排、PDF/A、独立行距、封面/目录/页码；
   版式不持久化为偏好；标题/章标题字号随正文字号推导。
 - **M24+ 推迟**：字体选择/子集化、纸张/竖排/PDF-A、行距、封面/插图/目录/书签/页眉页脚/加密、
-  版式偏好持久化；其余同 §4.29 的 M23+ 列表中未在 M23 落地者。
+  版式偏好持久化；其余同 §4.29 的 M23+ 列表中未在 M23 落地者（每日备份间隔已在 M24 落地，
+  见 §4.31）。
+
+### 4.31 M24 每日备份间隔
+
+M24 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 保持 91。
+
+- **存储（`library.db.app_settings`）**：键 `backup.dailyIntervalDays`，值为 JSON 整数 1–30（默认
+  1）。`ProjectRegistry.getBackupDailyIntervalDays()` 在缺失/非整数/越界/损坏时回退 1；
+  `setBackupDailyIntervalDays(days)` 非整数或越界抛 `INVALID_INPUT('每日备份间隔必须是 1 到 30
+  之间的整数')`，否则 upsert 并更新 `updated_at`，返回 `days`。
+- **打开门禁**：`openProject` 在自动备份开启且 schema 已最新时调用 `hasRecentDailyBackup(
+  projectId, now, K)`：`cutoff = UTC 日期(now) 的 00:00:00.000Z 往前 (K−1) 天`，存在
+  `reason='daily' AND created_at >= cutoff` 的备份则创建 `auto_open`，否则创建 `daily`；K = 1 时
+  与既有的当日比较等价；`now` 无法解析时回退按 `substr(created_at, 1, 10)` 当日比较。自动备份
+  关闭时跳过全部自动备份；`auto_close`、手动备份、`pre_migration`、`pre_restore` 不受影响。
+- **契约/IPC**：`BackupAutoBackupView` 与 `SetBackupAutoBackupInput` 新增 `dailyIntervalDays`
+  （严格 schema 整数 1–30）；`backups:getAutoBackup` 返回 `{ autoBackup, dailyIntervalDays }`；
+  `backups:setAutoBackup` 同时调用 `setBackupAutoBackup` 与 `setBackupDailyIntervalDays` 并返回
+  组合视图；活动项目门禁与非法载荷 `INVALID_INPUT('输入参数无效')` 不变。
+- **界面（`BackupPage`）**：自动备份区域新增 `每日备份间隔（天）` 输入（载入时取服务端值，`anyBusy`
+  时禁用，修改清除提示）；保存前本地校验（`^\d+$` 且 1–30，允许首尾空白），失败以共享 `保存失败`
+  告警显示 `请输入 1 到 30 之间的整数` 且不调用 API；成功发送 `{ autoBackup, dailyIntervalDays }`、
+  回填返回视图、提示 `自动备份设置已保存`。
+- **限制**：库级全局；UTC 自然日；只控制 `daily` 创建频率，不删除已有备份、不改变保留数量；
+  `auto_open`/`auto_close` 仍随打开/关闭产生；不提供后台定时备份。
+- **M25+ 推迟**：独立后台定时备份、按项目覆盖、按 K 天保留旧备份、失败恢复审计等；其余同
+  §4.30 的 M24+ 列表中未在 M24 落地者。
 
 ---
 
