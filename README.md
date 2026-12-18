@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M26 项目级 AI 服务商选择**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M27 PDF 默认版式偏好持久化**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -108,13 +108,18 @@ M26 再加入项目级 AI 服务商选择：`project.ai_settings_json.providerId
 设置时回退全局默认服务商），模型覆盖优先级（项目模型覆盖 → 全局按功能模型覆盖 → 所选服务商默认
 模型）保持不变；新增 `ai:getProjectProvider`/`ai:setProjectProvider` 通道（IPC 91 → 93，需活动
 项目），“成本与预算”页新增“项目服务商”卡片（`项目 AI 服务商` 下拉、`当前生效服务商` 提示、
-`保存项目服务商` 与本地/服务端校验）。
+`保存项目服务商` 与本地/服务端校验）之上，M27 再加入 PDF 默认版式偏好持久化：库级偏好存于
+`library.db.app_settings` 键 `export.pdfLayout`（JSON `{ bodyFontSize, marginX, marginY }`，默认
+12/64/72，损坏或越界回退默认），新增 `exports:getPdfLayout`/`exports:setPdfLayout` 通道（IPC 93 → 95，
+复用严格 `PdfLayoutOptionsSchema`，无需活动项目）；一致性页“导出”区载入时自动回填已保存的三个版式输入，
+新增“保存默认版式”按钮（本地校验、`保存中…`、成功 `默认版式已保存`、失败 `保存失败` + 原因），导出请求
+本身不变。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M27+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M28+。
 
 ## 环境要求
 
@@ -510,7 +515,12 @@ npm run typecheck && npm test && npm run lint && npm run build
     调用与用量记录使用服务二（其默认模型或模型覆盖）；关闭并重新打开项目确认选择保留；选择回
     “跟随全局默认”并保存，确认生效服务商恢复为全局默认且 `project.ai_settings_json` 不再包含
     `providerId`（其它键如预算/模型覆盖仍保留）。
-53. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+53. M27 PDF 默认版式偏好：在“一致性”页“导出”区把 `正文字号（pt）` 改为 15、`左右页边距（pt）` 改为
+    50、`上下页边距（pt）` 改为 80，点“保存默认版式”，确认提示 `默认版式已保存`；刷新/重新打开该
+    页面确认三个输入自动回填 15 / 50 / 80；把字号改为 9 后点“保存默认版式”确认显示 `保存失败` 与
+    `PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）` 且不保存；
+    再用回填的默认版式“导出 PDF”，确认 manifest 的 `pdfLayout` 为 15 / 50 / 80。
+54. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2115,7 +2125,8 @@ npm run typecheck && npm test && npm run lint && npm run build
   按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与真实模型回归、人工盲评基线、
   评测报告持久化/导出与历史对比、更多真实手稿样本；独立后台定时备份、按项目覆盖自动备份设置、
   按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；PDF 字体选择/子集化、纸张尺寸/竖排/PDF-A、
-  独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密、版式偏好持久化；L1 裁剪明细持久化与展示
+  独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密（版式偏好持久化已在 M27 落地，见下节）；
+  L1 裁剪明细持久化与展示
   （`droppedFor`）、预算配置项、精确 tokenizer；故事医生批量动作、规划结构编辑（新增/删除节点、
   排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与
   合并；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；导入时
@@ -2126,8 +2137,50 @@ npm run typecheck && npm test && npm run lint && npm run build
   冒烟（不启动 Electron 且无真实 provider/key），M26 行为由 `settings.test.ts`、
   `handlers.test.ts`、`BudgetPage.test.tsx` 与构建覆盖。
 
+## M27 范围与限制
+
+- **已实现（M27）**：PDF 默认版式偏好持久化（IPC 93 → 95，无 schema 迁移/新依赖）。
+  - **契约（core）**：新增通道 `exports:getPdfLayout`（void → `PdfLayoutOptions`）与
+    `exports:setPdfLayout`（`PdfLayoutOptions` → `PdfLayoutOptions`），复用严格
+    `PdfLayoutOptionsSchema`（`bodyFontSize` 10–18、`marginX` 40–100、`marginY` 40–120 整数）。
+  - **存储（`ExportRecordRepository`）**：`library.db.app_settings` 键 `export.pdfLayout` 保存
+    `{ bodyFontSize, marginX, marginY }`；`getPdfLayout()` 缺失/损坏/越界/缺字段回退默认
+    12/64/72；`savePdfLayout(layout)` 校验失败抛 `INVALID_INPUT('PDF 版式参数无效')`，成功 upsert
+    JSON 并更新 `updated_at`、返回规范化结果；新仓储实例可读回（跨会话保留）。
+  - **IPC 处理器**：`exports:getPdfLayout` 与 `exports:setPdfLayout` 使用 core schema 校验输入/
+    输出，畸形载荷返回 `INVALID_INPUT('输入参数无效')` 且不覆盖已存值；为库级全局偏好，不需要活动
+    项目；`exports:snapshot` 导出请求与 manifest 行为不变。
+  - **界面（`ConsistencyPage`）**：挂载时调用 `getPdfLayout` 回填 `正文字号（pt）`、`左右页边距
+    （pt）`、`上下页边距（pt）`（加载失败静默保留默认值）；版式输入下方新增 `保存默认版式` 按钮
+    （保存中 `保存中…` 且与导出按钮一样禁用），本地校验失败显示 `保存失败` +
+    `PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）` 且不调用
+    API；成功以服务端返回值回填输入并显示 `默认版式已保存`（role=status）；API 失败显示 `保存失败`
+    + 原因；修改任一输入清除版式保存的成功/失败提示。
+- **测试**：`packages/core/src/ipc.test.ts` 通道计数 93 → 95；`exportRecordRepository.test.ts`
+  3 → 6（新增默认读取/保存持久化与跨实例读取、非法值不改写已存值、损坏值回退默认）；
+  `handlers.test.ts` 105 → 106（默认值、保存/读取往返、多组畸形载荷 `INVALID_INPUT`、无活动项目
+  仍可用、95 通道计数）；UI `api.test.ts` +2、`ConsistencyPage.test.tsx` 32 → 34（+2：载入回填已存
+  版式；本地校验/保存/忙碌/成功/API 错误）。其余既有测试保持通过。
+- **限制与边界**：偏好为库级全局，不按项目或按导出分别保存；沿用 M23 仅字号与页边距三项；保存默认
+  版式只更新偏好，不会自动重新导出已有 PDF；加载偏好失败时无提示（静默使用默认值）；不提供恢复默认
+  版式的一键按钮（把输入改回 12/64/72 再保存即可）；并发保存以最后一次写入为准。
+- **M28+ 推迟**：按项目保存版式偏好、恢复默认版式按钮、纸张尺寸/竖排/PDF-A、字体选择/子集化、
+  独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；按功能选择不同服务商、自动模型路由、跨服务商
+  故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/
+  导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、
+  恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；故事医生批量
+  动作、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、
+  分块重新生成、实体类型/别名编辑与合并；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/
+  自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/
+  `.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱
+  例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData
+  路径迁移/清理。
+- **手动冒烟（M27，可选）**：见上方“手动冒烟（Electron）”步骤 53；本环境未执行 Electron 手动
+  冒烟（不启动 Electron 且无真实 provider/key），M27 行为由 `exportRecordRepository.test.ts`、
+  `handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M26 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M27 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

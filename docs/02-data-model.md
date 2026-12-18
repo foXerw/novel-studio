@@ -2834,7 +2834,28 @@ M26 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
 - **限制**：仅项目级，不支持按功能/自动路由/故障切换；不校验模型存在性；服务商删除后残留
   `providerId` 在解析时暴露；不校验所选服务商可用性。
 - **M27+ 推迟**：按功能选择服务商、自动模型路由、故障切换等；其余同 §4.32 的 M26+ 列表中未在
-  M26 落地者。
+  M26 落地者（PDF 默认版式偏好持久化已在 M27 落地，见 §4.34）。
+
+### 4.34 M27 PDF 默认版式偏好持久化
+
+M27 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 93 → 95。
+
+- **存储（`library.db.app_settings`，`ExportRecordRepository`）**：键 `export.pdfLayout`，值为
+  JSON `{ bodyFontSize, marginX, marginY }`。`getPdfLayout()`：缺失、非对象、损坏 JSON、字段非
+  整数或越界（10–18 / 40–100 / 40–120）均回退默认 `{ bodyFontSize: 12, marginX: 64, marginY: 72 }`；
+  `savePdfLayout(layout)`：校验失败抛 `INVALID_INPUT('PDF 版式参数无效')` 且不改写已存值，否则
+  upsert 规范化后的三个字段并更新 `updated_at`，返回保存值。
+- **契约/IPC**：新增通道 `exports:getPdfLayout`（void → `PdfLayoutOptions`）与
+  `exports:setPdfLayout`（`PdfLayoutOptions` → `PdfLayoutOptions`），输入输出均经严格
+  `PdfLayoutOptionsSchema`；畸形载荷返回 `INVALID_INPUT('输入参数无效')`；为库级全局偏好，不需要
+  活动项目；`exports:snapshot` 与 manifest 不变。
+- **界面（`ConsistencyPage`）**：挂载时调用 `getPdfLayout` 回填三个版式输入（失败静默保留默认）；
+  `保存默认版式` 按钮调用 `setPdfLayout`（本地校验失败 → `保存失败` + `PDF 版式无效：…`；成功 →
+  `默认版式已保存` role=status 并回填；API 失败 → `保存失败` + 原因；保存中 `保存中…` 禁用，修改
+  输入清除提示）。
+- **限制**：库级全局（不按项目）；仅三项版式；无恢复默认按钮；加载失败静默使用默认。
+- **M28+ 推迟**：按项目版式偏好、恢复默认按钮、纸张/竖排/PDF-A/字体等其余版式；其余同 §4.33
+  的 M27+ 列表中未在 M27 落地者。
 
 ---
 
