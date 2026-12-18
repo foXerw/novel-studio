@@ -38,6 +38,8 @@ import {
   JobRecordSchema,
   ManuscriptPreviewViewSchema,
   ModelPriceViewSchema,
+  PLAN_ITEM_STATUSES,
+  PLAN_LEVELS,
   PickPathInputSchema,
   ProjectArchiveViewSchema,
   ProjectCreateInputSchema,
@@ -257,8 +259,27 @@ const EntityPatchSchema = z
 const BibleEntryPatchSchema = z
   .object({ title: z.string().min(1).optional(), content: z.string().optional() })
   .strict()
+const PlanItemBeatsSchema = z.array(z.string().trim().min(1).max(200)).max(20)
 const PlanItemPatchSchema = z
-  .object({ title: z.string().min(1).optional(), summary: z.string().optional() })
+  .object({
+    title: z.string().min(1).optional(),
+    summary: z.string().optional(),
+    beats: PlanItemBeatsSchema.optional(),
+    status: z.enum(PLAN_ITEM_STATUSES).optional()
+  })
+  .strict()
+const AddPlanItemInput = z
+  .object({
+    parentId: z.string().min(1).nullable(),
+    level: z.enum(PLAN_LEVELS),
+    title: z.string().trim().min(1).max(200),
+    summary: z.string().max(2000).optional(),
+    beats: PlanItemBeatsSchema.optional()
+  })
+  .strict()
+const DeletePlanItemInput = z.object({ id: z.string().min(1) }).strict()
+const MovePlanItemInput = z
+  .object({ id: z.string().min(1), direction: z.enum(['up', 'down']) })
   .strict()
 const UpdateAnchorInput = z
   .object({ id: z.string().min(1), patch: AnchorPatchSchema })
@@ -1077,6 +1098,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       UpdatePlanItemInput,
       BlueprintViewSchema,
       (input) => getRuntime().repo.updatePlanItem(input.id, input.patch)
+    ),
+
+    [IpcChannels.blueprintAddPlanItem]: handle(
+      AddPlanItemInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.addPlanItem(input)
+    ),
+
+    [IpcChannels.blueprintDeletePlanItem]: handle(
+      DeletePlanItemInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.deletePlanItem(input.id)
+    ),
+
+    [IpcChannels.blueprintMovePlanItem]: handle(
+      MovePlanItemInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.movePlanItem(input.id, input.direction)
     ),
 
     [IpcChannels.blueprintApprove]: handle(VoidInput, BlueprintViewSchema, () =>
