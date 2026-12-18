@@ -3316,17 +3316,34 @@ describe('RestoreAuditViewSchema (M22)', () => {
   })
 })
 
-describe('BackupAutoBackupViewSchema / SetBackupAutoBackupInputSchema (M20)', () => {
-  it('accepts boolean auto-backup views and inputs', () => {
-    const view: BackupAutoBackupView = { autoBackup: true }
-    const input: SetBackupAutoBackupInput = { autoBackup: false }
+describe('BackupAutoBackupViewSchema / SetBackupAutoBackupInputSchema (M20/M24)', () => {
+  it('accepts the boolean switch and integer daily intervals', () => {
+    const view: BackupAutoBackupView = { autoBackup: true, dailyIntervalDays: 1 }
+    const input: SetBackupAutoBackupInput = { autoBackup: false, dailyIntervalDays: 3 }
     expect(BackupAutoBackupViewSchema.parse(view)).toEqual(view)
     expect(SetBackupAutoBackupInputSchema.parse(input)).toEqual(input)
-    expect(BackupAutoBackupViewSchema.parse({ autoBackup: false })).toEqual({ autoBackup: false })
+    expect(BackupAutoBackupViewSchema.parse({ autoBackup: false, dailyIntervalDays: 30 })).toEqual({
+      autoBackup: false,
+      dailyIntervalDays: 30
+    })
   })
 
-  it('rejects missing, mistyped, and unknown fields', () => {
-    for (const shape of [{}, { autoBackup: 'yes' }, { autoBackup: 1 }, { autoBackup: null }, { autoBackup: true, extra: true }, null, []]) {
+  it('rejects missing, mistyped, out-of-range, and unknown fields', () => {
+    for (const shape of [
+      {},
+      { autoBackup: 'yes', dailyIntervalDays: 1 },
+      { autoBackup: 1, dailyIntervalDays: 1 },
+      { autoBackup: null, dailyIntervalDays: 1 },
+      { autoBackup: true },
+      { autoBackup: true, dailyIntervalDays: 0 },
+      { autoBackup: true, dailyIntervalDays: 31 },
+      { autoBackup: true, dailyIntervalDays: 1.5 },
+      { autoBackup: true, dailyIntervalDays: '1' },
+      { autoBackup: true, dailyIntervalDays: null },
+      { autoBackup: true, dailyIntervalDays: 7, extra: true },
+      null,
+      []
+    ]) {
       expect(BackupAutoBackupViewSchema.safeParse(shape).success).toBe(false)
       expect(SetBackupAutoBackupInputSchema.safeParse(shape).success).toBe(false)
     }

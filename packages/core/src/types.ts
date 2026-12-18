@@ -1073,14 +1073,17 @@ export interface SetBackupPinnedInput {
   pinned: boolean
 }
 
-/** Whether automatic open/close/daily backups are enabled. */
+/** Automatic open/close/daily backup settings. */
 export interface BackupAutoBackupView {
   autoBackup: boolean
+  /** A `daily` backup is taken at most once every K UTC days (1–30, default 1). */
+  dailyIntervalDays: number
 }
 
-/** Input for enabling or disabling automatic open/close/daily backups. */
+/** Input for updating the automatic backup switch and daily interval (1–30). */
 export interface SetBackupAutoBackupInput {
   autoBackup: boolean
+  dailyIntervalDays: number
 }
 
 /** One recorded successful restore from a backup (library-level audit trail). */

@@ -1556,13 +1556,15 @@ export const SetBackupPinnedInputSchema: z.ZodType<SetBackupPinnedInput> = z
 
 export const BackupAutoBackupViewSchema: z.ZodType<BackupAutoBackupView> = z
   .object({
-    autoBackup: z.boolean()
+    autoBackup: z.boolean(),
+    dailyIntervalDays: z.number().int().min(1).max(30)
   })
   .strict()
 
 export const SetBackupAutoBackupInputSchema: z.ZodType<SetBackupAutoBackupInput> = z
   .object({
-    autoBackup: z.boolean()
+    autoBackup: z.boolean(),
+    dailyIntervalDays: z.number().int().min(1).max(30)
   })
   .strict()
 
