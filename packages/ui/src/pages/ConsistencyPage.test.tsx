@@ -20,6 +20,8 @@ interface RenderOptions {
   generateRepair?: UiApi['impacts']['generateRepair']
   jobsGet?: UiApi['jobs']['get']
   snapshot?: UiApi['exports']['snapshot']
+  getPdfLayout?: UiApi['exports']['getPdfLayout']
+  setPdfLayout?: UiApi['exports']['setPdfLayout']
 }
 
 function renderPage(options: RenderOptions = {}) {
@@ -43,11 +45,13 @@ function renderPage(options: RenderOptions = {}) {
   const snapshot =
     options.snapshot ??
     vi.fn<UiApi['exports']['snapshot']>(async ({ format }) => makeExportResultView({ format }))
+  const getPdfLayout = options.getPdfLayout
+  const setPdfLayout = options.setPdfLayout
   const api = mockApi({
     consistency: { overview },
     impacts: { resolve, generateRepair },
     jobs: { get: jobsGet },
-    exports: { snapshot }
+    exports: { snapshot, getPdfLayout, setPdfLayout }
   })
   render(<ConsistencyPage api={api} onBack={onBack} onOpenChapter={onOpenChapter} />)
   return { onBack, onOpenChapter, overview, resolve, generateRepair, jobsGet, snapshot }
@@ -1028,5 +1032,73 @@ describe('ConsistencyPage', () => {
       await screen.findByText('已导出：C:/novel-studio/p1/exports/retry')
     ).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+describe('ConsistencyPage M27 PDF layout preferences', () => {
+  it('loads the saved default PDF layout into the inputs', async () => {
+    const getPdfLayout = vi.fn<UiApi['exports']['getPdfLayout']>(async () => ({
+      bodyFontSize: 15,
+      marginX: 50,
+      marginY: 80
+    }))
+    renderPage({ getPdfLayout })
+
+    await screen.findByRole('heading', { name: '导出' })
+    await waitFor(() => expect(screen.getByLabelText('正文字号（pt）')).toHaveValue('15'))
+    expect(screen.getByLabelText('左右页边距（pt）')).toHaveValue('50')
+    expect(screen.getByLabelText('上下页边距（pt）')).toHaveValue('80')
+    expect(getPdfLayout).toHaveBeenCalledTimes(1)
+  })
+
+  it('validates and saves the default PDF layout with busy, success, and error states', async () => {
+    let resolveSave!: (value: { bodyFontSize: number; marginX: number; marginY: number }) => void
+    const pending = new Promise<{ bodyFontSize: number; marginX: number; marginY: number }>(
+      (resolve) => {
+        resolveSave = resolve
+      }
+    )
+    const setPdfLayout = vi
+      .fn<UiApi['exports']['setPdfLayout']>()
+      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new UiError('INTERNAL', '存储不可写'))
+    renderPage({ setPdfLayout })
+
+    const saveButton = await screen.findByRole('button', { name: '保存默认版式' })
+    const bodySize = screen.getByLabelText('正文字号（pt）')
+    const marginX = screen.getByLabelText('左右页边距（pt）')
+    const marginY = screen.getByLabelText('上下页边距（pt）')
+
+    fireEvent.change(bodySize, { target: { value: '9' } })
+    fireEvent.click(saveButton)
+    let alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存失败')
+    expect(alert).toHaveTextContent(
+      'PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）'
+    )
+    expect(setPdfLayout).not.toHaveBeenCalled()
+
+    fireEvent.change(bodySize, { target: { value: '16' } })
+    fireEvent.change(marginX, { target: { value: '40' } })
+    fireEvent.change(marginY, { target: { value: '40' } })
+    fireEvent.click(saveButton)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
+    )
+    expect(setPdfLayout).toHaveBeenCalledWith({ bodyFontSize: 16, marginX: 40, marginY: 40 })
+
+    resolveSave({ bodyFontSize: 16, marginX: 40, marginY: 40 })
+    expect(await screen.findByText('默认版式已保存')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存默认版式' })).toBeEnabled()
+    expect(bodySize).toHaveValue('16')
+    expect(marginX).toHaveValue('40')
+    expect(marginY).toHaveValue('40')
+
+    fireEvent.click(screen.getByRole('button', { name: '保存默认版式' }))
+    alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存失败')
+    expect(alert).toHaveTextContent('存储不可写')
+    expect(screen.getByRole('button', { name: '保存默认版式' })).toBeEnabled()
+    expect(setPdfLayout).toHaveBeenCalledTimes(2)
   })
 })

@@ -1044,6 +1044,8 @@ export interface MockCandidatesOverrides {
 
 export interface MockExportsOverrides {
   snapshot?: UiApi['exports']['snapshot']
+  getPdfLayout?: UiApi['exports']['getPdfLayout']
+  setPdfLayout?: UiApi['exports']['setPdfLayout']
 }
 
 export interface MockApiOverrides {
@@ -1404,7 +1406,16 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   const exportsUiApi: UiApi['exports'] = {
     snapshot:
       exportsApi.snapshot ??
-      (async (input) => makeExportResultView({ format: input.format }))
+      (async (input) => makeExportResultView({ format: input.format })),
+    getPdfLayout:
+      exportsApi.getPdfLayout ?? (async () => ({ bodyFontSize: 12, marginX: 64, marginY: 72 })),
+    setPdfLayout:
+      exportsApi.setPdfLayout ??
+      (async (input) => ({
+        bodyFontSize: input.bodyFontSize,
+        marginX: input.marginX,
+        marginY: input.marginY
+      }))
   }
 
   const jobsApi: UiApi['jobs'] = {

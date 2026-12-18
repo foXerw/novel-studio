@@ -197,6 +197,8 @@ export interface UiApi {
   }
   exports: {
     snapshot(input: IpcInput<'exports:snapshot'>): Promise<IpcOutput<'exports:snapshot'>>
+    getPdfLayout(): Promise<IpcOutput<'exports:getPdfLayout'>>
+    setPdfLayout(input: IpcInput<'exports:setPdfLayout'>): Promise<IpcOutput<'exports:setPdfLayout'>>
   }
   jobs: {
     get(input: IpcInput<'jobs:get'>): Promise<IpcOutput<'jobs:get'>>
@@ -342,7 +344,9 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       reject: (input) => call('candidates:reject', input)
     },
     exports: {
-      snapshot: (input) => call('exports:snapshot', input)
+      snapshot: (input) => call('exports:snapshot', input),
+      getPdfLayout: () => call('exports:getPdfLayout', undefined),
+      setPdfLayout: (input) => call('exports:setPdfLayout', input)
     },
     jobs: {
       get: (input) => call('jobs:get', input),

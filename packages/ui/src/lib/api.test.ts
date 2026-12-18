@@ -487,6 +487,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { format: 'markdown' }
   },
   {
+    name: 'exports.getPdfLayout',
+    run: (api) => api.exports.getPdfLayout(),
+    channel: 'exports:getPdfLayout',
+    payload: undefined
+  },
+  {
+    name: 'exports.setPdfLayout',
+    run: (api) => api.exports.setPdfLayout({ bodyFontSize: 16, marginX: 40, marginY: 40 }),
+    channel: 'exports:setPdfLayout',
+    payload: { bodyFontSize: 16, marginX: 40, marginY: 40 }
+  },
+  {
     name: 'jobs.get',
     run: (api) => api.jobs.get({ jobId: 'j1' }),
     channel: 'jobs:get',

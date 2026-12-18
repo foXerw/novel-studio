@@ -247,6 +247,9 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const [pdfBodyFontSize, setPdfBodyFontSize] = useState('12')
   const [pdfMarginX, setPdfMarginX] = useState('64')
   const [pdfMarginY, setPdfMarginY] = useState('72')
+  const [pdfLayoutSaving, setPdfLayoutSaving] = useState(false)
+  const [pdfLayoutNotice, setPdfLayoutNotice] = useState<string | null>(null)
+  const [pdfLayoutError, setPdfLayoutError] = useState<string | null>(null)
   const [resolveForm, setResolveForm] = useState<ResolveFormState | null>(null)
   const [resolvingItemId, setResolvingItemId] = useState<string | null>(null)
   const [resolveError, setResolveError] = useState<string | null>(null)
@@ -265,6 +268,24 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const pdfBodyFontSizeId = useId()
   const pdfMarginXId = useId()
   const pdfMarginYId = useId()
+
+  useEffect(() => {
+    let active = true
+    api.exports
+      .getPdfLayout()
+      .then((layout) => {
+        if (!active) return
+        setPdfBodyFontSize(String(layout.bodyFontSize))
+        setPdfMarginX(String(layout.marginX))
+        setPdfMarginY(String(layout.marginY))
+      })
+      .catch(() => {
+        // A missing preference keeps the default layout inputs.
+      })
+    return () => {
+      active = false
+    }
+  }, [api])
 
   const {
     job: repairJob,
@@ -444,6 +465,29 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
       setRepairStartError(errorMessage(error))
     } finally {
       if (mountedRef.current) setRepairStartingItemId(null)
+    }
+  }
+
+  async function handleSavePdfLayout() {
+    if (pdfLayoutSaving) return
+    setPdfLayoutNotice(null)
+    setPdfLayoutError(null)
+    const parsed = parsePdfLayoutInput(pdfBodyFontSize, pdfMarginX, pdfMarginY)
+    if (parsed === null) {
+      setPdfLayoutError(PDF_LAYOUT_INVALID_COPY)
+      return
+    }
+    setPdfLayoutSaving(true)
+    try {
+      const saved = await api.exports.setPdfLayout(parsed)
+      setPdfBodyFontSize(String(saved.bodyFontSize))
+      setPdfMarginX(String(saved.marginX))
+      setPdfMarginY(String(saved.marginY))
+      setPdfLayoutNotice('默认版式已保存')
+    } catch (error) {
+      setPdfLayoutError(errorMessage(error))
+    } finally {
+      setPdfLayoutSaving(false)
     }
   }
 
@@ -915,6 +959,8 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                       onChange={(event) => {
                         setPdfBodyFontSize(event.target.value)
                         setExportError(null)
+                        setPdfLayoutNotice(null)
+                        setPdfLayoutError(null)
                       }}
                     />
                   </div>
@@ -929,6 +975,8 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                       onChange={(event) => {
                         setPdfMarginX(event.target.value)
                         setExportError(null)
+                        setPdfLayoutNotice(null)
+                        setPdfLayoutError(null)
                       }}
                     />
                   </div>
@@ -943,10 +991,35 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                       onChange={(event) => {
                         setPdfMarginY(event.target.value)
                         setExportError(null)
+                        setPdfLayoutNotice(null)
+                        setPdfLayoutError(null)
                       }}
                     />
                   </div>
                 </div>
+                <div className="consistency-export-actions">
+                  <Button
+                    onClick={() => {
+                      void handleSavePdfLayout()
+                    }}
+                    disabled={pdfLayoutSaving || exporting !== null}
+                  >
+                    {pdfLayoutSaving ? '保存中…' : '保存默认版式'}
+                  </Button>
+                  {pdfLayoutNotice !== null ? (
+                    <p className="backup-success" role="status">
+                      {pdfLayoutNotice}
+                    </p>
+                  ) : null}
+                </div>
+                {pdfLayoutError !== null ? (
+                  <div className="alert alert-danger" role="alert">
+                    <div className="alert-body">
+                      <strong>保存失败</strong>
+                      <p>{pdfLayoutError}</p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               <div className="consistency-export-actions">
