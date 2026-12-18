@@ -8,7 +8,12 @@ import { Button } from '../components/Button'
 import { CharacterRow, type EntityPatch } from '../components/CharacterRow'
 import { DirectorPanel } from '../components/DirectorPanel'
 import { EmptyState } from '../components/EmptyState'
-import { PlanTree, type PlanItemPatch } from '../components/PlanTree'
+import {
+  PlanTree,
+  type PlanItemAddInput,
+  type PlanItemPatch,
+  type PlanMoveDirection
+} from '../components/PlanTree'
 import { Rail, type RailItem } from '../components/Rail'
 import { Statusbar } from '../components/Statusbar'
 import { Topbar } from '../components/Topbar'
@@ -155,6 +160,57 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
       return true
     } catch (error) {
       setActionError(`保存规划失败：${errorMessage(error)}`)
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function addPlanItem(input: PlanItemAddInput): Promise<boolean> {
+    if (view === null || view.approved || busy) return false
+
+    setActionError(null)
+    setPending('plan-add')
+    try {
+      const next = await api.blueprint.addPlanItem(input)
+      setState({ status: 'ready', view: next })
+      return true
+    } catch (error) {
+      setActionError(`添加规划失败：${errorMessage(error)}`)
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function deletePlanItem(itemId: string): Promise<boolean> {
+    if (view === null || view.approved || busy) return false
+
+    setActionError(null)
+    setPending(`plan-delete:${itemId}`)
+    try {
+      const next = await api.blueprint.deletePlanItem({ id: itemId })
+      setState({ status: 'ready', view: next })
+      return true
+    } catch (error) {
+      setActionError(`删除规划失败：${errorMessage(error)}`)
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function movePlanItem(itemId: string, direction: PlanMoveDirection): Promise<boolean> {
+    if (view === null || view.approved || busy) return false
+
+    setActionError(null)
+    setPending(`plan-move:${itemId}`)
+    try {
+      const next = await api.blueprint.movePlanItem({ id: itemId, direction })
+      setState({ status: 'ready', view: next })
+      return true
+    } catch (error) {
+      setActionError(`移动规划失败：${errorMessage(error)}`)
       return false
     } finally {
       setPending(null)
@@ -407,6 +463,9 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
                 disabled={state.view.approved}
                 busy={busy}
                 onSave={savePlanItem}
+                onAdd={addPlanItem}
+                onDelete={deletePlanItem}
+                onMove={movePlanItem}
               />
             </BlueprintSection>
           </div>

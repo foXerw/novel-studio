@@ -297,6 +297,25 @@ const INVOCATIONS: Invocation[] = [
     payload: { id: 'v1', patch: { title: '第一卷', summary: '概述' } }
   },
   {
+    name: 'blueprint.addPlanItem',
+    run: (api) =>
+      api.blueprint.addPlanItem({ parentId: 'v1', level: 'chapter', title: '新章', beats: ['节拍'] }),
+    channel: 'blueprint:addPlanItem',
+    payload: { parentId: 'v1', level: 'chapter', title: '新章', beats: ['节拍'] }
+  },
+  {
+    name: 'blueprint.deletePlanItem',
+    run: (api) => api.blueprint.deletePlanItem({ id: 'v1' }),
+    channel: 'blueprint:deletePlanItem',
+    payload: { id: 'v1' }
+  },
+  {
+    name: 'blueprint.movePlanItem',
+    run: (api) => api.blueprint.movePlanItem({ id: 'v1', direction: 'down' }),
+    channel: 'blueprint:movePlanItem',
+    payload: { id: 'v1', direction: 'down' }
+  },
+  {
     name: 'blueprint.approve',
     run: (api) => api.blueprint.approve(),
     channel: 'blueprint:approve',

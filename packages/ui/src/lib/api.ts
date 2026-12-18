@@ -128,6 +128,15 @@ export interface UiApi {
     updatePlanItem(
       input: IpcInput<'blueprint:updatePlanItem'>
     ): Promise<IpcOutput<'blueprint:updatePlanItem'>>
+    addPlanItem(
+      input: IpcInput<'blueprint:addPlanItem'>
+    ): Promise<IpcOutput<'blueprint:addPlanItem'>>
+    deletePlanItem(
+      input: IpcInput<'blueprint:deletePlanItem'>
+    ): Promise<IpcOutput<'blueprint:deletePlanItem'>>
+    movePlanItem(
+      input: IpcInput<'blueprint:movePlanItem'>
+    ): Promise<IpcOutput<'blueprint:movePlanItem'>>
     approve(): Promise<IpcOutput<'blueprint:approve'>>
   }
   chapters: {
@@ -292,6 +301,9 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       updateEntity: (input) => call('blueprint:updateEntity', input),
       updateBibleEntry: (input) => call('blueprint:updateBibleEntry', input),
       updatePlanItem: (input) => call('blueprint:updatePlanItem', input),
+      addPlanItem: (input) => call('blueprint:addPlanItem', input),
+      deletePlanItem: (input) => call('blueprint:deletePlanItem', input),
+      movePlanItem: (input) => call('blueprint:movePlanItem', input),
       approve: () => call('blueprint:approve', undefined)
     },
     chapters: {

@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { PlanItemStatus } from '@novel-studio/core'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { UiApi } from '../lib/api'
 import {
@@ -343,6 +344,12 @@ describe('BlueprintPage', () => {
     expect(screen.getByRole('button', { name: '编辑实体：林昼' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '编辑设定：影语规则' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '编辑规划：第一卷 · 雨夜' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '上移规划：第一卷 · 雨夜' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '下移规划：第一卷 · 雨夜' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '删除规划：第一卷 · 雨夜' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '添加弧：第一卷 · 雨夜' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '添加章节：第一卷 · 雨夜' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '添加卷' })).toBeDisabled()
 
     for (const button of screen.getAllByRole('button', { name: /M2/ })) {
       expect(button).toBeDisabled()
@@ -416,7 +423,13 @@ describe('BlueprintPage', () => {
   it('edits a nested plan item inline through updatePlanItem', async () => {
     let view = baseView()
     const updatePlanItem = vi.fn(
-      async ({ id, patch }: { id: string; patch: { title?: string; summary?: string } }) => {
+      async ({
+        id,
+        patch
+      }: {
+        id: string
+        patch: { title?: string; summary?: string; beats?: string[]; status?: PlanItemStatus }
+      }) => {
         view = reviseBlueprintView(view, {
           planItems: view.planItems.map((item) =>
             item.id === id ? { ...item, ...patch } : item
@@ -437,7 +450,12 @@ describe('BlueprintPage', () => {
     await waitFor(() =>
       expect(updatePlanItem).toHaveBeenCalledWith({
         id: 'c1',
-        patch: { title: '第一章 · 重逢', summary: '新的章节摘要' }
+        patch: {
+          title: '第一章 · 重逢',
+          summary: '新的章节摘要',
+          beats: [],
+          status: 'proposed'
+        }
       })
     )
     expect(await screen.findByText('第一章 · 重逢')).toBeInTheDocument()
@@ -508,5 +526,290 @@ describe('BlueprintPage', () => {
     expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '编辑设定：影语规则' })).toBeInTheDocument()
     expect(updateBibleEntry).not.toHaveBeenCalled()
+  })
+})
+
+type AddPlanInput = {
+  parentId: string | null
+  level: 'volume' | 'arc' | 'chapter'
+  title: string
+  summary?: string
+  beats?: string[]
+}
+
+describe('BlueprintPage plan structure editing', () => {
+  it('edits plan item beats and status through updatePlanItem', async () => {
+    let view = baseView()
+    const updatePlanItem = vi.fn(
+      async ({
+        id,
+        patch
+      }: {
+        id: string
+        patch: { title?: string; summary?: string; beats?: string[]; status?: PlanItemStatus }
+      }) => {
+        view = reviseBlueprintView(view, {
+          planItems: view.planItems.map((item) =>
+            item.id === id ? { ...item, ...patch } : item
+          )
+        })
+        return view
+      }
+    )
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, updatePlanItem } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑规划：第一章 · 相遇' }))
+    expect(screen.getByLabelText('节拍（每行一条）')).toHaveValue('')
+    expect(screen.getByLabelText('状态')).toHaveValue('proposed')
+    fireEvent.change(screen.getByLabelText('节拍（每行一条）'), {
+      target: { value: '  新的节拍一  \n\n新的节拍二\n' }
+    })
+    fireEvent.change(screen.getByLabelText('状态'), { target: { value: 'approved' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(updatePlanItem).toHaveBeenCalledWith({
+        id: 'c1',
+        patch: {
+          title: '第一章 · 相遇',
+          summary: '',
+          beats: ['新的节拍一', '新的节拍二'],
+          status: 'approved'
+        }
+      })
+    )
+    const card = (await screen.findByText('第一章 · 相遇')).closest('li')!
+    expect(within(card).getByText('新的节拍一')).toBeInTheDocument()
+    expect(within(card).getByText('新的节拍二')).toBeInTheDocument()
+    expect(within(card).getByText('已批准')).toBeInTheDocument()
+    expect(screen.queryByLabelText('节拍（每行一条）')).not.toBeInTheDocument()
+  })
+
+  it('validates beats count and length in the plan edit form without calling the API', async () => {
+    const updatePlanItem = vi.fn()
+    renderPage({
+      api: mockApi({ blueprint: { get: async () => baseView(), updatePlanItem } })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑规划：第一章 · 相遇' }))
+    const tooMany = Array.from({ length: 21 }, (_, index) => `节拍${index}`).join('\n')
+    fireEvent.change(screen.getByLabelText('节拍（每行一条）'), { target: { value: tooMany } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('规划节拍不能超过 20 条')).toBeInTheDocument()
+    expect(updatePlanItem).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('节拍（每行一条）'), {
+      target: { value: 'a'.repeat(201) }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('单条节拍不能超过 200 字')).toBeInTheDocument()
+    expect(updatePlanItem).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByLabelText('节拍（每行一条）')).not.toBeInTheDocument()
+  })
+
+  it('adds a chapter under a volume through addPlanItem', async () => {
+    let view = baseView()
+    const addPlanItem = vi.fn(async (input: AddPlanInput) => {
+      view = reviseBlueprintView(view, {
+        planItems: [
+          ...view.planItems,
+          makePlanItem({
+            id: 'c3',
+            parentId: input.parentId,
+            level: input.level,
+            title: input.title,
+            summary: input.summary ?? '',
+            beats: input.beats ?? [],
+            order: 2
+          })
+        ]
+      })
+      return view
+    })
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, addPlanItem } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '添加章节：第一卷 · 雨夜' }))
+    expect(screen.getByRole('heading', { name: '添加章节' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '  第三章 · 新章  ' } })
+    fireEvent.change(screen.getByLabelText('摘要'), { target: { value: '  新章摘要  ' } })
+    fireEvent.change(screen.getByLabelText('节拍（每行一条）'), {
+      target: { value: ' 节拍A \n\n节拍B ' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(addPlanItem).toHaveBeenCalledWith({
+        parentId: 'v1',
+        level: 'chapter',
+        title: '第三章 · 新章',
+        summary: '新章摘要',
+        beats: ['节拍A', '节拍B']
+      })
+    )
+    expect(await screen.findByText('第三章 · 新章')).toBeInTheDocument()
+    expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
+  })
+
+  it('adds a root volume and an arc node through addPlanItem', async () => {
+    let view = baseView()
+    const addPlanItem = vi.fn(async (input: AddPlanInput) => {
+      view = reviseBlueprintView(view, {
+        planItems: [
+          ...view.planItems,
+          makePlanItem({
+            id: `new-${input.level}`,
+            parentId: input.parentId,
+            level: input.level,
+            title: input.title,
+            summary: input.summary ?? '',
+            beats: input.beats ?? [],
+            order: 9
+          })
+        ]
+      })
+      return view
+    })
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, addPlanItem } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '添加卷' }))
+    expect(screen.getByRole('heading', { name: '添加卷' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '第二卷 · 新篇' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(addPlanItem).toHaveBeenCalledWith({
+        parentId: null,
+        level: 'volume',
+        title: '第二卷 · 新篇',
+        summary: '',
+        beats: []
+      })
+    )
+    expect(await screen.findByText('第二卷 · 新篇')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '添加弧：第一卷 · 雨夜' }))
+    expect(screen.getByRole('heading', { name: '添加弧' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '第一条弧线' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(addPlanItem).toHaveBeenLastCalledWith({
+        parentId: 'v1',
+        level: 'arc',
+        title: '第一条弧线',
+        summary: '',
+        beats: []
+      })
+    )
+    expect(await screen.findByText('第一条弧线')).toBeInTheDocument()
+  })
+
+  it('validates the add form, keeps it open on failure, and cancels with Escape', async () => {
+    const addPlanItem = vi.fn(async () => {
+      throw new Error('添加失败原因')
+    })
+    renderPage({ api: mockApi({ blueprint: { get: async () => baseView(), addPlanItem } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '添加卷' }))
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('规划标题不能为空')).toBeInTheDocument()
+    expect(addPlanItem).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('标题'), { target: { value: '失败卷' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('添加规划失败：添加失败原因')
+    expect(screen.getByLabelText('标题')).toHaveValue('失败卷')
+    expect(addPlanItem).toHaveBeenCalledTimes(1)
+
+    fireEvent.keyDown(screen.getByLabelText('标题'), { key: 'Escape' })
+    expect(screen.queryByLabelText('标题')).not.toBeInTheDocument()
+  })
+
+  it('moves siblings up and down through movePlanItem and disables boundary buttons', async () => {
+    let view = baseView()
+    const movePlanItem = vi.fn(async ({ id, direction }: { id: string; direction: 'up' | 'down' }) => {
+      const chapters = view.planItems
+        .filter((item) => item.parentId === 'v1')
+        .sort((a, b) => a.order - b.order)
+      const index = chapters.findIndex((item) => item.id === id)
+      const target = direction === 'up' ? index - 1 : index + 1
+      if (target < 0 || target >= chapters.length) return view
+      const ids = chapters.map((item) => item.id)
+      ;[ids[index], ids[target]] = [ids[target], ids[index]]
+      view = reviseBlueprintView(view, {
+        planItems: view.planItems.map((item) =>
+          item.parentId === 'v1' ? { ...item, order: ids.indexOf(item.id) } : item
+        )
+      })
+      return view
+    })
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, movePlanItem } }) })
+
+    expect(await screen.findByRole('button', { name: '上移规划：第一章 · 相遇' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '下移规划：第一章 · 相遇' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '上移规划：第二章 · 反目' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '下移规划：第二章 · 反目' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '下移规划：第一章 · 相遇' }))
+    await waitFor(() =>
+      expect(movePlanItem).toHaveBeenCalledWith({ id: 'c1', direction: 'down' })
+    )
+    await waitFor(() =>
+      expect(screen.getAllByText(/^第[一二]章 · /).map((node) => node.textContent)).toEqual([
+        '第二章 · 反目',
+        '第一章 · 相遇'
+      ])
+    )
+    expect(screen.getByRole('button', { name: '上移规划：第二章 · 反目' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '上移规划：第一章 · 相遇' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '下移规划：第一章 · 相遇' })).toBeDisabled()
+  })
+
+  it('deletes a plan item only after inline confirmation through deletePlanItem', async () => {
+    let view = baseView()
+    const deletePlanItem = vi.fn(async ({ id }: { id: string }) => {
+      view = reviseBlueprintView(view, {
+        planItems: view.planItems.filter((item) => item.id !== id)
+      })
+      return view
+    })
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, deletePlanItem } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '删除规划：第一章 · 相遇' }))
+    expect(screen.getByText('确认删除该规划及其子节点？')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByText('确认删除该规划及其子节点？')).not.toBeInTheDocument()
+    expect(deletePlanItem).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '删除规划：第一章 · 相遇' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认删除规划：第一章 · 相遇' }))
+    await waitFor(() => expect(deletePlanItem).toHaveBeenCalledWith({ id: 'c1' }))
+    await waitFor(() => expect(screen.queryByText('第一章 · 相遇')).not.toBeInTheDocument())
+    expect(screen.getByText('第二章 · 反目')).toBeInTheDocument()
+  })
+
+  it('shows alerts when move and delete fail', async () => {
+    const movePlanItem = vi.fn(async () => {
+      throw new Error('移动失败原因')
+    })
+    const deletePlanItem = vi.fn(async () => {
+      throw new Error('删除失败原因')
+    })
+    renderPage({
+      api: mockApi({ blueprint: { get: async () => baseView(), movePlanItem, deletePlanItem } })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: '下移规划：第一章 · 相遇' }))
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('移动规划失败：移动失败原因')
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '删除规划：第一章 · 相遇' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认删除规划：第一章 · 相遇' }))
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('删除规划失败：删除失败原因')
+    )
+    expect(screen.getByText('第一章 · 相遇')).toBeInTheDocument()
   })
 })
