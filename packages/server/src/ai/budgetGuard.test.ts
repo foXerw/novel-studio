@@ -56,7 +56,7 @@ describe('guardAiProvider', () => {
   })
 
   it('blocks the wrapped provider before any call when over budget in block mode', async () => {
-    budget.setGlobal({ monthlyLimit: 1, enforcement: 'block' })
+    budget.setGlobal({ monthlyLimit: 1, monthlyTokenLimit: null, enforcement: 'block' })
     spend(1.5)
     const guarded = guardAiProvider(provider, budget, projectDb, 'project-1')
     provider.enqueue({ ok: true }, { inputTokens: 1, outputTokens: 1 })
@@ -76,7 +76,7 @@ describe('guardAiProvider', () => {
   })
 
   it('delegates to the provider when the project is within budget', async () => {
-    budget.setGlobal({ monthlyLimit: 10, enforcement: 'block' })
+    budget.setGlobal({ monthlyLimit: 10, monthlyTokenLimit: null, enforcement: 'block' })
     spend(1.5)
     const guarded = guardAiProvider(provider, budget, projectDb, 'project-1')
     provider.enqueue({ answer: 42 }, { inputTokens: 10, outputTokens: 5, cachedTokens: 2 })
@@ -95,7 +95,7 @@ describe('guardAiProvider', () => {
   })
 
   it('lets calls through in warn mode even when over budget', async () => {
-    budget.setGlobal({ monthlyLimit: 1, enforcement: 'warn' })
+    budget.setGlobal({ monthlyLimit: 1, monthlyTokenLimit: null, enforcement: 'warn' })
     spend(5)
     const guarded = guardAiProvider(provider, budget, projectDb, 'project-1')
     provider.enqueue({ ok: true })
@@ -107,9 +107,9 @@ describe('guardAiProvider', () => {
   })
 
   it('honours a project override and ignores unpriced spend', async () => {
-    budget.setGlobal({ monthlyLimit: 1, enforcement: 'block' })
+    budget.setGlobal({ monthlyLimit: 1, monthlyTokenLimit: null, enforcement: 'block' })
     spend(5)
-    budget.setProjectOverride(projectDb, 10)
+    budget.setProjectOverride(projectDb, 10, null)
     const guarded = guardAiProvider(provider, budget, projectDb, 'project-1')
     provider.enqueue({ ok: true })
 
@@ -127,15 +127,52 @@ describe('guardAiProvider', () => {
          ) VALUES (?, ?, ?, NULL, NULL, 100, 100, 0, NULL, ?)`
       )
       .run('usage-2', 'project-1', 'generation', '2026-12-03T00:00:00.000Z')
-    budget.setProjectOverride(projectDb, null)
+    budget.setProjectOverride(projectDb, null, null)
     provider.enqueue({ ok: true })
     await expect(
       guarded.generateObject({ schema: {} as never, system: 's', prompt: 'p', model: 'm' })
     ).resolves.toMatchObject({ object: { ok: true } })
   })
 
+  it('blocks the wrapped provider with the token message when over the token limit in block mode', async () => {
+    budget.setGlobal({ monthlyLimit: null, monthlyTokenLimit: 1000, enforcement: 'block' })
+    library
+      .prepare(
+        `INSERT INTO usage_ledger (
+           id, project_id, feature, provider_id, model,
+           input_tokens, output_tokens, cached_tokens, cost_estimate, created_at
+         ) VALUES (?, ?, ?, NULL, NULL, ?, 0, 0, 0, ?)`
+      )
+      .run('usage-tokens', 'project-1', 'generation', 1000, '2026-12-02T00:00:00.000Z')
+    const guarded = guardAiProvider(provider, budget, projectDb, 'project-1')
+    provider.enqueue({ ok: true })
+
+    await expect(
+      guarded.generateObject({ schema: {} as never, system: 's', prompt: 'p', model: 'm' })
+    ).rejects.toMatchObject({
+      code: 'BUDGET_EXCEEDED',
+      message: '本月 AI Token 已用尽（已用 1000 / 上限 1000 tokens），本次调用已阻止'
+    })
+    expect(provider.calls).toHaveLength(0)
+
+    // Warn mode never blocks on the token limit, and a project override lifts the block.
+    budget.setGlobal({ monthlyLimit: null, monthlyTokenLimit: 500, enforcement: 'warn' })
+    await expect(
+      guarded.generateObject({ schema: {} as never, system: 's', prompt: 'p', model: 'm' })
+    ).resolves.toMatchObject({ object: { ok: true } })
+    expect(provider.calls).toHaveLength(1)
+
+    budget.setGlobal({ monthlyLimit: null, monthlyTokenLimit: 500, enforcement: 'block' })
+    budget.setProjectOverride(projectDb, null, 2000)
+    provider.enqueue({ ok: true })
+    await expect(
+      guarded.generateObject({ schema: {} as never, system: 's', prompt: 'p', model: 'm' })
+    ).resolves.toMatchObject({ object: { ok: true } })
+    expect(provider.calls).toHaveLength(2)
+  })
+
   it('passes testConnection through without checking the budget', async () => {
-    budget.setGlobal({ monthlyLimit: 0, enforcement: 'block' })
+    budget.setGlobal({ monthlyLimit: 0, monthlyTokenLimit: null, enforcement: 'block' })
     const inner: AiProvider = {
       generateObject: vi.fn(),
       testConnection: vi.fn(async () => undefined)
@@ -146,7 +183,7 @@ describe('guardAiProvider', () => {
   })
 
   it('rethrows provider errors unchanged when the call is allowed', async () => {
-    budget.setGlobal({ monthlyLimit: null, enforcement: 'block' })
+    budget.setGlobal({ monthlyLimit: null, monthlyTokenLimit: null, enforcement: 'block' })
     const guarded = guardAiProvider(provider, budget, projectDb, 'project-1')
     // Empty FakeAiProvider queue throws an INTERNAL AppError from the provider itself.
     await expect(

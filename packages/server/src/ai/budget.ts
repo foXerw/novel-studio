@@ -13,10 +13,12 @@ import type { SqliteDatabase } from '../db/sqlite'
 
 /** `library.db.app_settings` keys for the global monthly budget. */
 export const BUDGET_MONTHLY_LIMIT_KEY = 'budget.monthlyLimit'
+export const BUDGET_MONTHLY_TOKEN_LIMIT_KEY = 'budget.monthlyTokenLimit'
 export const BUDGET_ENFORCEMENT_KEY = 'budget.enforcement'
-/** Upper bound for any budget amount in CNY. */
+/** Upper bound for any budget amount in CNY or token limit. */
 export const MAX_BUDGET_AMOUNT = 1_000_000_000
 export const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的数字'
+export const TOKEN_LIMIT_INVALID_MESSAGE = 'Token 上限必须是 0 到 1000000000 之间的整数'
 export const BUDGET_ENFORCEMENT_INVALID_MESSAGE = '超预算处理方式无效'
 
 function roundCost(value: number): number {
@@ -36,10 +38,23 @@ export function buildBudgetExceededMessage(spent: number, limit: number): string
   return `本月 AI 预算已用尽（已用 ${formatYuan(spent)} / 预算 ${formatYuan(limit)}），本次调用已阻止`
 }
 
+export function buildTokenLimitExceededMessage(used: number, limit: number): string {
+  return `本月 AI Token 已用尽（已用 ${used} / 上限 ${limit} tokens），本次调用已阻止`
+}
+
 function isValidBudgetAmount(value: unknown): value is number {
   return (
     typeof value === 'number' &&
     Number.isFinite(value) &&
+    value >= 0 &&
+    value <= MAX_BUDGET_AMOUNT
+  )
+}
+
+function isValidTokenLimit(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
     value >= 0 &&
     value <= MAX_BUDGET_AMOUNT
   )
@@ -80,9 +95,11 @@ export class BudgetService {
 
   getGlobal(): GlobalBudgetView {
     const limit = this.readSetting(BUDGET_MONTHLY_LIMIT_KEY)
+    const tokenLimit = this.readSetting(BUDGET_MONTHLY_TOKEN_LIMIT_KEY)
     const enforcement = this.readSetting(BUDGET_ENFORCEMENT_KEY)
     return {
       monthlyLimit: isValidBudgetAmount(limit) ? limit : null,
+      monthlyTokenLimit: isValidTokenLimit(tokenLimit) ? tokenLimit : null,
       enforcement: isEnforcement(enforcement) ? enforcement : 'warn'
     }
   }
@@ -91,12 +108,16 @@ export class BudgetService {
     if (input.monthlyLimit !== null && !isValidBudgetAmount(input.monthlyLimit)) {
       throw new AppError('INVALID_INPUT', BUDGET_INVALID_MESSAGE)
     }
+    if (input.monthlyTokenLimit !== null && !isValidTokenLimit(input.monthlyTokenLimit)) {
+      throw new AppError('INVALID_INPUT', TOKEN_LIMIT_INVALID_MESSAGE)
+    }
     if (!isEnforcement(input.enforcement)) {
       throw new AppError('INVALID_INPUT', BUDGET_ENFORCEMENT_INVALID_MESSAGE)
     }
     const updatedAt = this.now()
     const write = this.library.transaction(() => {
       this.writeSetting(BUDGET_MONTHLY_LIMIT_KEY, input.monthlyLimit, updatedAt)
+      this.writeSetting(BUDGET_MONTHLY_TOKEN_LIMIT_KEY, input.monthlyTokenLimit, updatedAt)
       this.writeSetting(BUDGET_ENFORCEMENT_KEY, input.enforcement, updatedAt)
     })
     write()
@@ -111,10 +132,25 @@ export class BudgetService {
     return isValidBudgetAmount(limit) ? limit : null
   }
 
-  /** Sets (or clears, with null) the project override, preserving other project settings. */
-  setProjectOverride(projectDb: SqliteDatabase, monthlyLimit: number | null): void {
+  /** Project token override, or null when the project follows the global token limit. */
+  getProjectTokenOverride(projectDb: SqliteDatabase): number | null {
+    const settings = this.readProjectSettings(projectDb)
+    const budget = isPlainObject(settings.budget) ? settings.budget : null
+    const limit = budget?.monthlyTokenLimit
+    return isValidTokenLimit(limit) ? limit : null
+  }
+
+  /** Sets (or clears, with null) the project overrides, preserving other project settings. */
+  setProjectOverride(
+    projectDb: SqliteDatabase,
+    monthlyLimit: number | null,
+    monthlyTokenLimit: number | null
+  ): void {
     if (monthlyLimit !== null && !isValidBudgetAmount(monthlyLimit)) {
       throw new AppError('INVALID_INPUT', BUDGET_INVALID_MESSAGE)
+    }
+    if (monthlyTokenLimit !== null && !isValidTokenLimit(monthlyTokenLimit)) {
+      throw new AppError('INVALID_INPUT', TOKEN_LIMIT_INVALID_MESSAGE)
     }
     const settings = this.readProjectSettings(projectDb)
     const currentBudget = isPlainObject(settings.budget) ? { ...settings.budget } : {}
@@ -122,6 +158,11 @@ export class BudgetService {
       delete currentBudget.monthlyLimit
     } else {
       currentBudget.monthlyLimit = monthlyLimit
+    }
+    if (monthlyTokenLimit === null) {
+      delete currentBudget.monthlyTokenLimit
+    } else {
+      currentBudget.monthlyTokenLimit = monthlyTokenLimit
     }
     if (Object.keys(currentBudget).length > 0) {
       settings.budget = currentBudget
@@ -137,6 +178,7 @@ export class BudgetService {
     const month = this.now().slice(0, 7)
     const global = this.getGlobal()
     const override = this.getProjectOverride(projectDb)
+    const tokenOverride = this.getProjectTokenOverride(projectDb)
 
     const rows = this.library
       .prepare<[string, string], FeatureAggregateRow>(
@@ -166,10 +208,13 @@ export class BudgetService {
       .get(month)
 
     let projectSpent = 0
+    let tokensUsed = 0
     let unpricedCalls = 0
     const byFeatureMap = new Map<UsageFeature, BudgetFeatureCost>()
     for (const row of rows) {
       projectSpent += row.raw_cost_estimate
+      // Cached tokens are a subset of input tokens, so only input + output are summed.
+      tokensUsed += row.input_tokens + row.output_tokens
       unpricedCalls += row.unpriced_calls
       byFeatureMap.set(row.feature, {
         feature: row.feature,
@@ -181,6 +226,7 @@ export class BudgetService {
     }
 
     const effectiveLimit = override ?? global.monthlyLimit
+    const effectiveTokenLimit = tokenOverride ?? global.monthlyTokenLimit
     return {
       currency: 'CNY',
       month,
@@ -189,8 +235,13 @@ export class BudgetService {
       projectLimitOverride: override,
       globalMonthlyLimit: global.monthlyLimit,
       effectiveLimit,
+      tokensUsed,
+      projectTokenLimitOverride: tokenOverride,
+      globalMonthlyTokenLimit: global.monthlyTokenLimit,
+      effectiveTokenLimit,
       enforcement: global.enforcement,
       overBudget: effectiveLimit !== null && roundCost(projectSpent) >= effectiveLimit,
+      overTokenLimit: effectiveTokenLimit !== null && tokensUsed >= effectiveTokenLimit,
       unpricedCalls,
       byFeature: USAGE_FEATURES.flatMap((feature) => {
         const row = byFeatureMap.get(feature)
@@ -205,14 +256,19 @@ export class BudgetService {
    */
   assertCanCall(projectDb: SqliteDatabase, projectId: string): void {
     const overview = this.getOverview(projectDb, projectId)
-    if (
-      overview.enforcement === 'block' &&
-      overview.overBudget &&
-      overview.effectiveLimit !== null
-    ) {
+    if (overview.enforcement !== 'block') {
+      return
+    }
+    if (overview.overBudget && overview.effectiveLimit !== null) {
       throw new AppError(
         'BUDGET_EXCEEDED',
         buildBudgetExceededMessage(overview.projectSpent, overview.effectiveLimit)
+      )
+    }
+    if (overview.overTokenLimit && overview.effectiveTokenLimit !== null) {
+      throw new AppError(
+        'BUDGET_EXCEEDED',
+        buildTokenLimitExceededMessage(overview.tokensUsed, overview.effectiveTokenLimit)
       )
     }
   }

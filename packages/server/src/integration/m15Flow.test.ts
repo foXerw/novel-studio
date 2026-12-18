@@ -178,7 +178,7 @@ describe('M15 project-level feature model overrides flow', () => {
       expect(
         await env.handlers[IpcChannels.projectsOpen]({ projectId: project.id })
       ).toMatchObject({ ok: true })
-      await env.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 100 })
+      await env.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 100, monthlyTokenLimit: null })
 
       expect(
         await env.handlers[IpcChannels.aiSetFeatureModel]({
@@ -360,9 +360,10 @@ describe('M15 project-level feature model overrides flow', () => {
         feature: 'blueprint',
         model: 'project-model'
       })
-      await env.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: null })
+      await env.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: null, monthlyTokenLimit: null })
       await env.handlers[IpcChannels.budgetSetGlobal]({
         monthlyLimit: 0,
+        monthlyTokenLimit: null,
         enforcement: 'block'
       })
       env.provider.enqueue(INTAKE_AI, { inputTokens: 10, outputTokens: 5 })

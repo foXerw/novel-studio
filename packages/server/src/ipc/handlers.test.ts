@@ -5507,33 +5507,64 @@ describe('createIpcHandlers', () => {
     it('reads and writes the global budget and requires an active project for project budgets', async () => {
       expect(await fixture.handlers[IpcChannels.budgetGetGlobal](undefined)).toEqual({
         ok: true,
-        data: { monthlyLimit: null, enforcement: 'warn' }
+        data: { monthlyLimit: null, monthlyTokenLimit: null, enforcement: 'warn' }
       })
 
       expect(
         await fixture.handlers[IpcChannels.budgetSetGlobal]({
           monthlyLimit: 100,
+          monthlyTokenLimit: 5000,
           enforcement: 'block'
         })
       ).toEqual({
         ok: true,
-        data: { monthlyLimit: 100, enforcement: 'block' }
+        data: { monthlyLimit: 100, monthlyTokenLimit: 5000, enforcement: 'block' }
       })
       expect(
         await fixture.handlers[IpcChannels.budgetSetGlobal]({
           monthlyLimit: -1,
+          monthlyTokenLimit: null,
+          enforcement: 'warn'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 100,
+          monthlyTokenLimit: -1,
+          enforcement: 'warn'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 100,
+          monthlyTokenLimit: 1.5,
+          enforcement: 'warn'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 100,
+          monthlyTokenLimit: 1_000_000_001,
+          enforcement: 'warn'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 100,
           enforcement: 'warn'
         })
       ).toEqual(INVALID_INPUT)
       expect(
         await fixture.handlers[IpcChannels.budgetSetGlobal]({
           monthlyLimit: null,
+          monthlyTokenLimit: null,
           enforcement: 'ignore'
         })
       ).toEqual(INVALID_INPUT)
       expect(
         await fixture.handlers[IpcChannels.budgetSetGlobal]({
           monthlyLimit: 10,
+          monthlyTokenLimit: null,
           enforcement: 'warn',
           extra: true
         })
@@ -5549,8 +5580,13 @@ describe('createIpcHandlers', () => {
           projectLimitOverride: null,
           globalMonthlyLimit: 100,
           effectiveLimit: 100,
+          tokensUsed: 0,
+          projectTokenLimitOverride: null,
+          globalMonthlyTokenLimit: 5000,
+          effectiveTokenLimit: 5000,
           enforcement: 'block',
           overBudget: false,
+          overTokenLimit: false,
           unpricedCalls: 0,
           byFeature: []
         }
@@ -5558,23 +5594,63 @@ describe('createIpcHandlers', () => {
       if (!overview.ok) throw new Error('expected overview')
       expect((overview.data as { month: string }).month).toMatch(/^\d{4}-\d{2}$/)
 
-      const saved = await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 50 })
+      const saved = await fixture.handlers[IpcChannels.budgetSaveProject]({
+        monthlyLimit: 50,
+        monthlyTokenLimit: 2000
+      })
       expect(saved).toMatchObject({
         ok: true,
         data: {
           projectLimitOverride: 50,
+          projectTokenLimitOverride: 2000,
           globalMonthlyLimit: 100,
           effectiveLimit: 50,
-          overBudget: false
+          globalMonthlyTokenLimit: 5000,
+          effectiveTokenLimit: 2000,
+          overBudget: false,
+          overTokenLimit: false
         }
       })
-      const cleared = await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: null })
+      const partial = await fixture.handlers[IpcChannels.budgetSaveProject]({
+        monthlyLimit: null,
+        monthlyTokenLimit: 4000
+      })
+      expect(partial).toMatchObject({
+        ok: true,
+        data: {
+          projectLimitOverride: null,
+          projectTokenLimitOverride: 4000,
+          effectiveLimit: 100,
+          effectiveTokenLimit: 4000
+        }
+      })
+      const cleared = await fixture.handlers[IpcChannels.budgetSaveProject]({
+        monthlyLimit: null,
+        monthlyTokenLimit: null
+      })
       expect(cleared).toMatchObject({
         ok: true,
-        data: { projectLimitOverride: null, effectiveLimit: 100 }
+        data: {
+          projectLimitOverride: null,
+          projectTokenLimitOverride: null,
+          effectiveLimit: 100,
+          effectiveTokenLimit: 5000
+        }
       })
       expect(
-        await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: -5 })
+        await fixture.handlers[IpcChannels.budgetSaveProject]({
+          monthlyLimit: -5,
+          monthlyTokenLimit: null
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSaveProject]({
+          monthlyLimit: 50,
+          monthlyTokenLimit: 2.5
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 50 })
       ).toEqual(INVALID_INPUT)
       expect(await fixture.handlers[IpcChannels.budgetSaveProject]({ extra: true })).toEqual(
         INVALID_INPUT
@@ -5585,7 +5661,10 @@ describe('createIpcHandlers', () => {
         NO_ACTIVE_PROJECT
       )
       expect(
-        await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 10 })
+        await fixture.handlers[IpcChannels.budgetSaveProject]({
+          monthlyLimit: 10,
+          monthlyTokenLimit: null
+        })
       ).toEqual(NO_ACTIVE_PROJECT)
     })
 
@@ -5598,6 +5677,7 @@ describe('createIpcHandlers', () => {
       })
       await fixture.handlers[IpcChannels.budgetSetGlobal]({
         monthlyLimit: 5,
+        monthlyTokenLimit: null,
         enforcement: 'block'
       })
       fixture.usage.record({
@@ -5623,7 +5703,10 @@ describe('createIpcHandlers', () => {
           projectSpent: 5.8,
           globalSpent: 5.8,
           effectiveLimit: 5,
+          tokensUsed: 1_501_500,
+          effectiveTokenLimit: null,
           overBudget: true,
+          overTokenLimit: false,
           unpricedCalls: 1,
           byFeature: [
             {
@@ -5650,6 +5733,7 @@ describe('createIpcHandlers', () => {
       replaceFixture({ aiSettings: new StubAiSettings(provider) })
       await fixture.handlers[IpcChannels.budgetSetGlobal]({
         monthlyLimit: 0,
+        monthlyTokenLimit: null,
         enforcement: 'block'
       })
 
@@ -5660,6 +5744,58 @@ describe('createIpcHandlers', () => {
       expect(failed.error).toBe('本月 AI 预算已用尽（已用 ¥0.00 / 预算 ¥0.00），本次调用已阻止')
       expect(provider.calls).toHaveLength(0)
       expect(fixture.usage.list(fixture.project.id)).toEqual([])
+    })
+
+    it('blocks AI jobs with the BUDGET_EXCEEDED token message before calling the provider', async () => {
+      const provider = new FakeAiProvider()
+      replaceFixture({ aiSettings: new StubAiSettings(provider) })
+      fixture.usage.record({
+        projectId: fixture.project.id,
+        feature: 'generation',
+        inputTokens: 600,
+        outputTokens: 400
+      })
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: null,
+        monthlyTokenLimit: 1000,
+        enforcement: 'block'
+      })
+
+      const started = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+      if (!started.ok) throw new Error('expected intake job to start')
+      const job = started.data as JobRecord
+      const failed = await waitForJob(fixture.jobRepo, job.id, 'error')
+      expect(failed.error).toBe('本月 AI Token 已用尽（已用 1000 / 上限 1000 tokens），本次调用已阻止')
+      expect(provider.calls).toHaveLength(0)
+      expect(fixture.usage.list(fixture.project.id)).toHaveLength(1)
+
+      // Warn mode allows the call through.
+      await fixture.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: null,
+        monthlyTokenLimit: 1000,
+        enforcement: 'warn'
+      })
+      provider.enqueue({
+        premise: '失忆少年与自己的影子结盟，寻找被抹去的王国真相。',
+        anchors: [
+          {
+            title: '雨夜初遇',
+            description: '少年第一次听见影子说话',
+            type: 'event',
+            hardness: 'must'
+          }
+        ],
+        gaps: ['影子的真实身份'],
+        directions: [
+          { id: 'd1', title: '光与影的平衡', tone: '温暖而神秘', summary: '少年学会与影子共存。' }
+        ]
+      } as never)
+      const allowedStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
+      if (!allowedStart.ok) throw new Error('expected intake job to start')
+      expect(
+        (await waitForJob(fixture.jobRepo, (allowedStart.data as JobRecord).id, 'done')).status
+      ).toBe('done')
+      expect(provider.calls).toHaveLength(1)
     })
 
     it('allows AI calls over budget in warn mode and records priced usage', async () => {
@@ -5674,6 +5810,7 @@ describe('createIpcHandlers', () => {
       })
       await fixture.handlers[IpcChannels.budgetSetGlobal]({
         monthlyLimit: 1,
+        monthlyTokenLimit: null,
         enforcement: 'warn'
       })
 
@@ -5696,9 +5833,13 @@ describe('createIpcHandlers', () => {
       replaceFixture({ aiSettings: new StubAiSettings(provider) })
       await fixture.handlers[IpcChannels.budgetSetGlobal]({
         monthlyLimit: 0,
+        monthlyTokenLimit: null,
         enforcement: 'block'
       })
-      const saved = await fixture.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 100 })
+      const saved = await fixture.handlers[IpcChannels.budgetSaveProject]({
+        monthlyLimit: 100,
+        monthlyTokenLimit: null
+      })
       expect(saved).toMatchObject({
         ok: true,
         data: { effectiveLimit: 100, overBudget: false }
@@ -5867,6 +6008,7 @@ describe('createIpcHandlers', () => {
       })
       await fixture.handlers[IpcChannels.budgetSetGlobal]({
         monthlyLimit: 0,
+        monthlyTokenLimit: null,
         enforcement: 'block'
       })
       const blockedStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '雨夜' })
@@ -6231,6 +6373,7 @@ describe('createIpcHandlers', () => {
       })
       await fixture.handlers[IpcChannels.budgetSetGlobal]({
         monthlyLimit: 0,
+        monthlyTokenLimit: null,
         enforcement: 'block'
       })
       const blockedStart = await fixture.handlers[IpcChannels.blueprintIntake]({ seed: '阻断' })

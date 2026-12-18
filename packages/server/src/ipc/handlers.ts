@@ -1035,7 +1035,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       BudgetOverviewViewOutput,
       (input) => {
         const active = requireActiveProject()
-        deps.budget.setProjectOverride(active.db, input.monthlyLimit)
+        deps.budget.setProjectOverride(active.db, input.monthlyLimit, input.monthlyTokenLimit)
         return deps.budget.getOverview(active.db, active.summary.id)
       }
     ),

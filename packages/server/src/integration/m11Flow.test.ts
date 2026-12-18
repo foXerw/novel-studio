@@ -266,8 +266,13 @@ describe('M11 cost, budget, and provider flow', () => {
           projectLimitOverride: null,
           globalMonthlyLimit: null,
           effectiveLimit: null,
+          tokensUsed: 1_500_000,
+          projectTokenLimitOverride: null,
+          globalMonthlyTokenLimit: null,
+          effectiveTokenLimit: null,
           enforcement: 'warn',
           overBudget: false,
+          overTokenLimit: false,
           unpricedCalls: 0,
           byFeature: [
             {
@@ -360,8 +365,12 @@ describe('M11 cost, budget, and provider flow', () => {
 
       // Warn mode: over budget (5.8 >= 5) but calls still go through and accrue spend.
       expect(
-        await env.handlers[IpcChannels.budgetSetGlobal]({ monthlyLimit: 5, enforcement: 'warn' })
-      ).toEqual({ ok: true, data: { monthlyLimit: 5, enforcement: 'warn' } })
+        await env.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 5,
+          monthlyTokenLimit: null,
+          enforcement: 'warn'
+        })
+      ).toEqual({ ok: true, data: { monthlyLimit: 5, monthlyTokenLimit: null, enforcement: 'warn' } })
       expect(await env.handlers[IpcChannels.budgetGetOverview](undefined)).toMatchObject({
         ok: true,
         data: { projectSpent: 5.8, effectiveLimit: 5, overBudget: true, enforcement: 'warn' }
@@ -377,7 +386,11 @@ describe('M11 cost, budget, and provider flow', () => {
 
       // Block mode: jobs fail before calling the provider.
       expect(
-        await env.handlers[IpcChannels.budgetSetGlobal]({ monthlyLimit: 5, enforcement: 'block' })
+        await env.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 5,
+          monthlyTokenLimit: null,
+          enforcement: 'block'
+        })
       ).toMatchObject({ ok: true })
       const blockedJob = await startIntake(env.handlers)
       const blocked = await waitForJob(env.handlers, blockedJob.id, 'error')
@@ -400,7 +413,8 @@ describe('M11 cost, budget, and provider flow', () => {
 
       // A project override lifts the block; clearing it inherits the global limit again.
       const overridden = await env.handlers[IpcChannels.budgetSaveProject]({
-        monthlyLimit: 100
+        monthlyLimit: 100,
+        monthlyTokenLimit: null
       })
       expect(overridden).toMatchObject({
         ok: true,
@@ -416,7 +430,10 @@ describe('M11 cost, budget, and provider flow', () => {
       expect((await waitForJob(env.handlers, allowedJob.id, 'done')).status).toBe('done')
       expect(env.provider.calls).toHaveLength(3)
 
-      const cleared = await env.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: null })
+      const cleared = await env.handlers[IpcChannels.budgetSaveProject]({
+        monthlyLimit: null,
+        monthlyTokenLimit: null
+      })
       expect(cleared).toMatchObject({
         ok: true,
         data: { projectLimitOverride: null, effectiveLimit: 5, overBudget: true }
@@ -446,7 +463,11 @@ describe('M11 cost, budget, and provider flow', () => {
       expect(env.provider.calls).toHaveLength(4)
 
       // Unpriced calls in block mode add no spend and never block by themselves.
-      await env.handlers[IpcChannels.budgetSetGlobal]({ monthlyLimit: 1, enforcement: 'block' })
+      await env.handlers[IpcChannels.budgetSetGlobal]({
+        monthlyLimit: 1,
+        monthlyTokenLimit: null,
+        enforcement: 'block'
+      })
       await env.handlers[IpcChannels.aiSaveSettings]({
         provider: providerInput('p1', 'DeepSeek', 'sk-m11-secret-654321', 'mystery-model')
       })
@@ -477,7 +498,10 @@ describe('M11 cost, budget, and provider flow', () => {
         NO_ACTIVE_PROJECT
       )
       expect(
-        await env.handlers[IpcChannels.budgetSaveProject]({ monthlyLimit: 10 })
+        await env.handlers[IpcChannels.budgetSaveProject]({
+          monthlyLimit: 10,
+          monthlyTokenLimit: null
+        })
       ).toEqual(NO_ACTIVE_PROJECT)
 
       // Pricing CRUD through IPC.
@@ -531,20 +555,49 @@ describe('M11 cost, budget, and provider flow', () => {
       // Global budget validation and persistence.
       expect(await env.handlers[IpcChannels.budgetGetGlobal](undefined)).toEqual({
         ok: true,
-        data: { monthlyLimit: null, enforcement: 'warn' }
+        data: { monthlyLimit: null, monthlyTokenLimit: null, enforcement: 'warn' }
       })
       expect(
-        await env.handlers[IpcChannels.budgetSetGlobal]({ monthlyLimit: -1, enforcement: 'warn' })
+        await env.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: -1,
+          monthlyTokenLimit: null,
+          enforcement: 'warn'
+        })
       ).toEqual(INVALID_INPUT)
       expect(
-        await env.handlers[IpcChannels.budgetSetGlobal]({ monthlyLimit: 10, enforcement: 'nope' })
+        await env.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 10,
+          monthlyTokenLimit: -5,
+          enforcement: 'warn'
+        })
       ).toEqual(INVALID_INPUT)
       expect(
-        await env.handlers[IpcChannels.budgetSetGlobal]({ monthlyLimit: 50, enforcement: 'block' })
-      ).toEqual({ ok: true, data: { monthlyLimit: 50, enforcement: 'block' } })
+        await env.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 10,
+          monthlyTokenLimit: 1.5,
+          enforcement: 'warn'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await env.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 10,
+          monthlyTokenLimit: null,
+          enforcement: 'nope'
+        })
+      ).toEqual(INVALID_INPUT)
+      expect(
+        await env.handlers[IpcChannels.budgetSetGlobal]({
+          monthlyLimit: 50,
+          monthlyTokenLimit: 250_000,
+          enforcement: 'block'
+        })
+      ).toEqual({
+        ok: true,
+        data: { monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' }
+      })
       expect(await env.handlers[IpcChannels.budgetGetGlobal](undefined)).toEqual({
         ok: true,
-        data: { monthlyLimit: 50, enforcement: 'block' }
+        data: { monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' }
       })
 
       // Provider lifecycle through IPC.
