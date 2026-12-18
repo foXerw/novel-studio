@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M27 PDF 默认版式偏好持久化**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M28 PDF 纸张尺寸（A4 / A5）**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -113,13 +113,17 @@ M26 再加入项目级 AI 服务商选择：`project.ai_settings_json.providerId
 12/64/72，损坏或越界回退默认），新增 `exports:getPdfLayout`/`exports:setPdfLayout` 通道（IPC 93 → 95，
 复用严格 `PdfLayoutOptionsSchema`，无需活动项目）；一致性页“导出”区载入时自动回填已保存的三个版式输入，
 新增“保存默认版式”按钮（本地校验、`保存中…`、成功 `默认版式已保存`、失败 `保存失败` + 原因），导出请求
-本身不变。
+本身不变，M28 再加入 PDF 纸张尺寸（A4 / A5）：`PdfPaper` 枚举（`A4` 595×842 pt、`A5` 420×595 pt），
+`PdfLayoutOptions` 新增可选 `paper` 字段，`pdfExport` 按纸张尺寸计算 MediaBox、换行宽度与分页；
+PDF 导出 manifest 与版式偏好返回值始终包含生效纸张（缺省/旧存储值/损坏值回退 `A4`），非法纸张在
+服务端返回 `PDF 版式参数无效`、IPC 返回 `INVALID_INPUT('输入参数无效')`；一致性页“导出”区新增
+`纸张` 下拉（`A4`/`A5`，默认 A4），可随“保存默认版式”一并持久化并在载入时回填。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M28+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M29+。
 
 ## 环境要求
 
@@ -520,7 +524,11 @@ npm run typecheck && npm test && npm run lint && npm run build
     页面确认三个输入自动回填 15 / 50 / 80；把字号改为 9 后点“保存默认版式”确认显示 `保存失败` 与
     `PDF 版式无效：请检查正文字号（10–18）、左右页边距（40–100）与上下页边距（40–120）` 且不保存；
     再用回填的默认版式“导出 PDF”，确认 manifest 的 `pdfLayout` 为 15 / 50 / 80。
-54. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+54. M28 PDF 纸张尺寸：在“一致性”页“导出”区确认新增 `纸张` 下拉默认 A4；切换为 A5 后点“导出 PDF”，
+    确认 manifest 的 `pdfLayout.paper` 为 `A5`，打开 PDF 可见页面为 A5 竖版（MediaBox 420×595 pt）、
+    正文按较窄内容宽度换行且分页合理；点“保存默认版式”后刷新/重开页面确认 `纸张` 回填为 A5、其它
+    三项保持已存值；改回 A4 并保存，确认导出 manifest 恢复 `paper: 'A4'` 且页面为 A4（595×842 pt）。
+55. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2124,7 +2132,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **M27+ 推迟**：按功能选择不同服务商、自动模型路由（启发式/按复杂度）、跨服务商故障切换/降级、
   按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与真实模型回归、人工盲评基线、
   评测报告持久化/导出与历史对比、更多真实手稿样本；独立后台定时备份、按项目覆盖自动备份设置、
-  按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；PDF 字体选择/子集化、纸张尺寸/竖排/PDF-A、
+  按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；PDF 字体选择/子集化、竖排/PDF-A（纸张尺寸 A4/A5 已在 M28 落地，见下节）、
   独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密（版式偏好持久化已在 M27 落地，见下节）；
   L1 裁剪明细持久化与展示
   （`droppedFor`）、预算配置项、精确 tokenizer；故事医生批量动作、规划结构编辑（新增/删除节点、
@@ -2164,7 +2172,7 @@ npm run typecheck && npm test && npm run lint && npm run build
 - **限制与边界**：偏好为库级全局，不按项目或按导出分别保存；沿用 M23 仅字号与页边距三项；保存默认
   版式只更新偏好，不会自动重新导出已有 PDF；加载偏好失败时无提示（静默使用默认值）；不提供恢复默认
   版式的一键按钮（把输入改回 12/64/72 再保存即可）；并发保存以最后一次写入为准。
-- **M28+ 推迟**：按项目保存版式偏好、恢复默认版式按钮、纸张尺寸/竖排/PDF-A、字体选择/子集化、
+- **M28+ 推迟**：按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A（纸张尺寸 A4/A5 已在 M28 落地）、字体选择/子集化、
   独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；按功能选择不同服务商、自动模型路由、跨服务商
   故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/
   导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、
@@ -2179,8 +2187,49 @@ npm run typecheck && npm test && npm run lint && npm run build
   冒烟（不启动 Electron 且无真实 provider/key），M27 行为由 `exportRecordRepository.test.ts`、
   `handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
 
+## M28 范围与限制
+
+- **已实现（M28）**：PDF 纸张尺寸 A4 / A5（IPC 保持 95，无 schema 迁移/新依赖）。
+  - **契约（core）**：`PDF_PAPERS = ['A4', 'A5']` 与 `PdfPaper` 类型；`PdfLayoutOptions` 新增可选
+    `paper?: PdfPaper`，`PdfLayoutOptionsSchema` 同步校验（`A4`/`A5`，缺省允许）。
+  - **PDF 生成（`pdfExport.ts`）**：A4 页面 595×842 pt、A5 页面 420×595 pt；`resolveLayout` 按纸张计算
+    `pageWidth`/`pageHeight`/`contentWidth`，标题居中、换行宽度、分页边界与 `/MediaBox` 均使用生效纸张；
+    省略 `paper` 或显式 `A4` 时输出与 M27 逐字节一致；未知纸张防御性回退 `A4`。
+  - **导出服务（`ExportService`）**：`validatePdfLayout` 拒绝非法纸张（`PDF 版式参数无效`）；PDF manifest
+    的 `pdfLayout` 始终包含生效 `paper`（默认 `A4`）；非 PDF 携带版式仍报 `PDF 版式仅适用于 PDF 导出`。
+  - **偏好存储（`ExportRecordRepository`）**：`export.pdfLayout` JSON 新增 `paper`；缺失、损坏、非法纸张
+    （如 `A3`/`a4`/`null`）回退 `A4`；`savePdfLayout` 对非法纸张抛 `INVALID_INPUT('PDF 版式参数无效')`
+    且不改写已存值；旧版不含 `paper` 的已存值读取为 `A4` 并保留其它三项。
+  - **IPC 处理器**：`exports:getPdfLayout`/`exports:setPdfLayout` 经 core 严格 schema 校验，畸形纸张
+    （`A3`、`a4`、`null` 等）返回 `INVALID_INPUT('输入参数无效')` 且不覆盖已存值；通道计数保持 95。
+  - **界面（`ConsistencyPage`）**：导出区版式输入最前新增 `纸张` 下拉（`A4`/`A5`，默认 `A4`，导出/保存
+    禁用），载入偏好时回填、保存偏好时随请求提交并由服务端返回值回填；导出 PDF 请求携带 `paper`，
+    其它格式请求不变；修改纸张清除导出与版式保存提示。
+- **测试**：`schemas.test.ts` 新增合法/非法 `paper` 用例；`pdfExport.test.ts` +1（A5 420×595 MediaBox、
+  与 A4 输出不同、确定性、文本完整、坐标落在 A5 内容区、多页）；`exportService.test.ts` 默认/自定义/
+  非法版式与 manifest 断言加入 `paper`；`exportRecordRepository.test.ts` 6 个用例覆盖 A5 持久化、
+  旧值无 `paper` 回退 A4、非法/损坏纸张值回退 A4 与拒绝保存；`handlers.test.ts` 覆盖非法纸张
+  `INVALID_INPUT` 与 A5 往返；`m6Flow`/`m8Flow`/`m10Flow` 的 PDF manifest 期望加入 `paper: 'A4'`；
+  UI `ConsistencyPage.test.tsx` +1（选择 A5 导出并保存默认版式）及既有载荷期望加入 `paper`。
+- **限制与边界**：仅 `A4`/`A5` 竖版两种纸张，不支持自定义尺寸或横向；纸张仍为库级全局偏好，不按项目
+  保存；不支持竖排、PDF/A、独立行距、字体选择/子集化、封面/目录/页码/书签；无恢复默认版式按钮。
+- **M29+ 推迟**：按项目保存版式偏好、恢复默认版式按钮、横向/自定义纸张、竖排/PDF-A、字体选择/子集化、
+  独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；按功能选择不同服务商、自动模型路由、跨服务商
+  故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/
+  导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、
+  恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；故事医生批量
+  动作、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、
+  分块重新生成、实体类型/别名编辑与合并；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/
+  自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/
+  `.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱
+  例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData
+  路径迁移/清理。
+- **手动冒烟（M28，可选）**：见上方“手动冒烟（Electron）”步骤 54；本环境未执行 Electron 手动
+  冒烟（不启动 Electron 且无真实 provider/key），M28 行为由 `pdfExport.test.ts`、`exportService.test.ts`、
+  `exportRecordRepository.test.ts`、`handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M27 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M28 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

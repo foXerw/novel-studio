@@ -2854,8 +2854,32 @@ M27 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
   `默认版式已保存` role=status 并回填；API 失败 → `保存失败` + 原因；保存中 `保存中…` 禁用，修改
   输入清除提示）。
 - **限制**：库级全局（不按项目）；仅三项版式；无恢复默认按钮；加载失败静默使用默认。
-- **M28+ 推迟**：按项目版式偏好、恢复默认按钮、纸张/竖排/PDF-A/字体等其余版式；其余同 §4.33
-  的 M27+ 列表中未在 M27 落地者。
+- **M28+ 推迟**：按项目版式偏好、恢复默认按钮、竖排/PDF-A/字体等其余版式（纸张尺寸 A4/A5 已在
+  M28 落地，见 §4.35）；其余同 §4.33 的 M27+ 列表中未在 M27 落地者。
+
+### 4.35 M28 PDF 纸张尺寸（A4 / A5）
+
+M28 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 保持 95。
+
+- **契约（core）**：`PDF_PAPERS = ['A4', 'A5']`，`PdfPaper = 'A4' | 'A5'`；`PdfLayoutOptions` 为
+  `{ paper?: PdfPaper; bodyFontSize: number; marginX: number; marginY: number }`；
+  `PdfLayoutOptionsSchema` 为严格对象，`paper` 仅接受 `A4`/`A5` 或缺省，其余三项仍为整数范围校验。
+- **导出 manifest（`ExportService` / `pdfExport`）**：PDF `manifest.json` 的 `pdfLayout` 始终为
+  `{ paper, bodyFontSize, marginX, marginY }`，省略时 `paper: 'A4'`；非法纸张抛
+  `INVALID_INPUT('PDF 版式参数无效')`（不创建导出账本行/目录）；页面尺寸：A4 595×842 pt、
+  A5 420×595 pt，`/MediaBox [0 0 <pageWidth> <pageHeight>]`，内容宽度 `pageWidth - 2 * marginX`。
+- **偏好存储（`library.db.app_settings` 键 `export.pdfLayout`，`ExportRecordRepository`）**：JSON 新增
+  `paper` 字段；读取时缺失/非对象/损坏/越界/非法纸张均回退默认
+  `{ paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }`（旧版不含 `paper` 的已存值按 `A4`
+  读取并保留其余三项）；保存时规范化 `paper`（缺省 `A4`），非法值抛 `INVALID_INPUT('PDF 版式参数无效')`
+  且不改写已存值。
+- **IPC 处理器**：`exports:getPdfLayout` / `exports:setPdfLayout` 经 core schema 校验，畸形纸张返回
+  `INVALID_INPUT('输入参数无效')`；行为与通道数（95）不变。
+- **界面（`ConsistencyPage`）**：版式区域新增 `纸张` 下拉（`A4` / `A5`，默认 `A4`），载入偏好回填、保存
+  默认版式随请求提交并回填服务端值、导出 PDF 携带 `paper`；不改变其它格式导出载荷。
+- **限制**：仅 `A4`/`A5` 竖版；库级全局偏好；无横向/自定义纸张、无恢复默认按钮。
+- **M29+ 推迟**：横向/自定义纸张、按项目版式偏好、恢复默认按钮、竖排/PDF-A、字体选择/子集化与其余
+  版式；其余同 §4.34 的 M28+ 列表中未在 M28 落地者。
 
 ---
 
