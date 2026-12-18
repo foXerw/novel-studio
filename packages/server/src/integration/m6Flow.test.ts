@@ -1753,7 +1753,8 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
         title: PROJECT_TITLE,
         format: 'pdf',
         exportedAt: pdfManifest.exportedAt,
-        files: [pdfBookFile, 'manifest.json'].sort()
+        files: [pdfBookFile, 'manifest.json'].sort(),
+        pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
       }
       expect(pdfManifest).toEqual(expectedPdfManifest)
       expect(pdfManifestRaw).toBe(`${JSON.stringify(expectedPdfManifest, null, 2)}\n`)

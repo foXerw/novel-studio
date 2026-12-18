@@ -1382,7 +1382,8 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         title: '星海',
         format: 'pdf',
         exportedAt: pdfManifest.exportedAt,
-        files: [pdfBookFile, 'manifest.json'].sort()
+        files: [pdfBookFile, 'manifest.json'].sort(),
+        pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
       }
       expect(pdfManifest).toEqual(expectedPdfManifest)
       expect(pdfManifestRaw).toBe(
