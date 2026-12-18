@@ -6,7 +6,9 @@ import {
   nowIso,
   type ExportFormat,
   type ExportRecordView,
-  type ExportResultView
+  type ExportResultView,
+  type ExportSnapshotInput,
+  type PdfLayoutOptions
 } from '@novel-studio/core'
 import type { ExportRecordRepository } from '../repositories/exportRecordRepository'
 import type {
@@ -15,7 +17,7 @@ import type {
 } from '../repositories/exportRepository'
 import type { ImpactRepository } from '../repositories/impactRepository'
 import { discoverPdfFont } from './pdfFont'
-import { buildPdfBuffer } from './pdfExport'
+import { DEFAULT_PDF_LAYOUT, buildPdfBuffer } from './pdfExport'
 import {
   buildDocxBuffer,
   buildEpubBuffer,
@@ -51,7 +53,30 @@ const BLOCKER_GATE_MESSAGE = '存在未解决的高严重度一致性影响项�
 const NO_CANON_CHAPTERS_MESSAGE = '没有可导出的已定稿章节'
 const EXPORT_FAILED_MESSAGE = '导出失败，请稍后重试'
 const ERROR_ROW_FALLBACK_MESSAGE = '导出失败'
+const PDF_LAYOUT_INVALID_MESSAGE = 'PDF 版式参数无效'
+const PDF_LAYOUT_FORMAT_MESSAGE = 'PDF 版式仅适用于 PDF 导出'
 const MAX_ERROR_MESSAGE_LENGTH = 1000
+
+function isLayoutInteger(value: unknown, min: number, max: number): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+}
+
+/** Validates PDF layout overrides before any ledger row or directory is created. */
+function validatePdfLayout(format: ExportFormat, pdfLayout: PdfLayoutOptions | undefined): void {
+  if (pdfLayout === undefined) {
+    return
+  }
+  if (format !== 'pdf') {
+    throw new AppError('INVALID_INPUT', PDF_LAYOUT_FORMAT_MESSAGE)
+  }
+  if (
+    !isLayoutInteger(pdfLayout.bodyFontSize, 10, 18) ||
+    !isLayoutInteger(pdfLayout.marginX, 40, 100) ||
+    !isLayoutInteger(pdfLayout.marginY, 40, 120)
+  ) {
+    throw new AppError('INVALID_INPUT', PDF_LAYOUT_INVALID_MESSAGE)
+  }
+}
 
 /** Original failure text for the error ledger row, bounded and non-empty. */
 function exportErrorMessage(error: unknown): string {
@@ -264,9 +289,11 @@ function buildPdfFiles(
   snapshot: ExportSnapshotData,
   projectId: string,
   exportedAt: string,
-  loadPdfFont: () => TrueTypeFont
+  loadPdfFont: () => TrueTypeFont,
+  pdfLayout: PdfLayoutOptions | undefined
 ): ExportFile[] {
   const bookFile = safeBookFileName(snapshot.project.title, 'pdf')
+  const layout: PdfLayoutOptions = pdfLayout ?? { ...DEFAULT_PDF_LAYOUT }
   const font = loadPdfFont()
   const book = buildPdfBuffer({
     title: snapshot.project.title,
@@ -276,7 +303,8 @@ function buildPdfFiles(
       content: chapter.content
     })),
     font,
-    modifiedAt: new Date(exportedAt)
+    modifiedAt: new Date(exportedAt),
+    layout
   })
   const files = [bookFile, 'manifest.json'].sort()
   const manifest = {
@@ -285,7 +313,12 @@ function buildPdfFiles(
     title: snapshot.project.title,
     format: 'pdf',
     exportedAt,
-    files
+    files,
+    pdfLayout: {
+      bodyFontSize: layout.bodyFontSize,
+      marginX: layout.marginX,
+      marginY: layout.marginY
+    }
   }
   return [
     { relativePath: bookFile, content: book },
@@ -298,7 +331,8 @@ function buildSnapshotFiles(
   snapshot: ExportSnapshotData,
   projectId: string,
   exportedAt: string,
-  loadPdfFont: () => TrueTypeFont
+  loadPdfFont: () => TrueTypeFont,
+  pdfLayout: PdfLayoutOptions | undefined
 ): ExportFile[] {
   switch (format) {
     case 'markdown':
@@ -310,7 +344,7 @@ function buildSnapshotFiles(
     case 'epub':
       return buildEpubFiles(snapshot, projectId, exportedAt)
     case 'pdf':
-      return buildPdfFiles(snapshot, projectId, exportedAt, loadPdfFont)
+      return buildPdfFiles(snapshot, projectId, exportedAt, loadPdfFont, pdfLayout)
     default:
       throw new AppError('INVALID_INPUT', UNSUPPORTED_FORMAT_MESSAGE)
   }
@@ -371,11 +405,12 @@ export class ExportService {
    * The returned `id`/`createdAt`/`format` come from the started ledger row;
    * `path` is the snapshot directory.
    */
-  async exportSnapshot(input: { format: ExportFormat }): Promise<ExportResultView> {
-    const { format } = input
+  async exportSnapshot(input: ExportSnapshotInput): Promise<ExportResultView> {
+    const { format, pdfLayout } = input
     if (!SUPPORTED_FORMATS.has(format)) {
       throw new AppError('INVALID_INPUT', UNSUPPORTED_FORMAT_MESSAGE)
     }
+    validatePdfLayout(format, pdfLayout)
     const exportId = newId()
     const dir = join(this.projectFolder, 'exports', exportId)
     const exportedAt = nowIso()
@@ -438,7 +473,8 @@ export class ExportService {
         snapshot,
         this.projectId,
         exportedAt,
-        this.loadPdfFont
+        this.loadPdfFont,
+        pdfLayout
       )
       await writeExportFiles(dir, files)
       this.records.finish(started.id, { status: 'done', error: null })

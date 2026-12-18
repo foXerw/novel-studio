@@ -1419,7 +1419,8 @@ describe('ExportService', () => {
       title: '星海拾遗',
       format: 'pdf',
       exportedAt: manifest.exportedAt,
-      files: ['manifest.json', '星海拾遗.pdf']
+      files: ['manifest.json', '星海拾遗.pdf'],
+      pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
     }
     expect(manifest).toEqual(expectedManifest)
     expect(manifestRaw).toBe(`${JSON.stringify(expectedManifest, null, 2)}\n`)
@@ -1457,6 +1458,70 @@ describe('ExportService', () => {
       }
     ])
     expect(ExportRecordViewSchema.parse(rows[0])).toEqual(rows[0])
+  })
+
+  it('applies custom PDF layout options and records the effective layout in the manifest', async () => {
+    const fixture = createFixture()
+    {
+      const customLayout = { bodyFontSize: 16, marginX: 40, marginY: 40 }
+      const defaultResult = await fixture.service.exportSnapshot({ format: 'pdf' })
+      const customResult = await fixture.service.exportSnapshot({
+        format: 'pdf',
+        pdfLayout: customLayout
+      })
+
+      const defaultManifest = JSON.parse(
+        await readFile(join(defaultResult.path, 'manifest.json'), 'utf8')
+      ) as { pdfLayout: unknown }
+      const customManifest = JSON.parse(
+        await readFile(join(customResult.path, 'manifest.json'), 'utf8')
+      ) as { format: string; pdfLayout: unknown }
+      expect(defaultManifest.pdfLayout).toEqual({ bodyFontSize: 12, marginX: 64, marginY: 72 })
+      expect(customManifest.format).toBe('pdf')
+      expect(customManifest.pdfLayout).toEqual(customLayout)
+
+      const defaultBook = await readFile(join(defaultResult.path, '星海拾遗.pdf'))
+      const customBook = await readFile(join(customResult.path, '星海拾遗.pdf'))
+      expect(customBook.equals(defaultBook)).toBe(false)
+      expect(customBook.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4')
+      expect(decodePdfTextForTest(customBook).replace(/\s+/g, '')).toBe(
+        decodePdfTextForTest(defaultBook).replace(/\s+/g, '')
+      )
+    }
+  })
+
+  it('rejects invalid PDF layout options before creating a ledger row or directory', async () => {
+    const fixture = createFixture()
+    {
+      const invalidLayouts = [
+        { bodyFontSize: 9, marginX: 64, marginY: 72 },
+        { bodyFontSize: 19, marginX: 64, marginY: 72 },
+        { bodyFontSize: 12.5, marginX: 64, marginY: 72 },
+        { bodyFontSize: 12, marginX: 39, marginY: 72 },
+        { bodyFontSize: 12, marginX: 101, marginY: 72 },
+        { bodyFontSize: 12, marginX: 64, marginY: 39 },
+        { bodyFontSize: 12, marginX: 64, marginY: 121 },
+        { bodyFontSize: Number.NaN, marginX: 64, marginY: 72 }
+      ]
+      for (const pdfLayout of invalidLayouts) {
+        const error = await captureExportError(
+          fixture.service.exportSnapshot({ format: 'pdf', pdfLayout })
+        )
+        expect(error.code).toBe('INVALID_INPUT')
+        expect(error.message).toBe('PDF 版式参数无效')
+      }
+      const mismatch = await captureExportError(
+        fixture.service.exportSnapshot({
+          format: 'markdown',
+          pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 }
+        })
+      )
+      expect(mismatch.code).toBe('INVALID_INPUT')
+      expect(mismatch.message).toBe('PDF 版式仅适用于 PDF 导出')
+
+      expect(fixture.exportsRepo.list(fixture.projectId)).toEqual([])
+      expect(existsSync(join(fixture.projectFolder, 'exports'))).toBe(false)
+    }
   })
 
   it('escapes XML and uses safe book filenames when exporting docx and epub', async () => {
