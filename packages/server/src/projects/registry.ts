@@ -25,7 +25,8 @@ import {
   type ProjectArchiveView,
   type ProjectCreateInput,
   type ProjectStatus,
-  type ProjectSummary
+  type ProjectSummary,
+  type RestoreAuditView
 } from '@novel-studio/core'
 import type { BackupReason } from '../db/librarySchema'
 import { applyLibraryMigrations } from '../db/libraryMigrations'
@@ -112,6 +113,17 @@ interface BackupDbRow {
   size_bytes: number
   created_at: string
   pinned: number
+}
+
+interface RestoreAuditDbRow {
+  id: string
+  project_id: string
+  backup_id: string
+  backup_reason: BackupReason
+  backup_file_name: string
+  backup_created_at: string
+  pre_restore_backup_id: string | null
+  restored_at: string
 }
 
 interface ActiveProject {
@@ -1353,12 +1365,19 @@ export class ProjectRegistry {
 
       // Snapshot the current database before overwriting it so the restore
       // itself can be undone from the backup list.
+      let preRestoreBackupId: string | null = null
       try {
-        backupProjectDatabase(folderPath, 'pre_restore', {
+        const snapshotPath = backupProjectDatabase(folderPath, 'pre_restore', {
           library: this.library,
           projectId,
           now: this.now
         })
+        const snapshotRow = this.library
+          .prepare<[string, string], { id: string }>(
+            'SELECT id FROM backups WHERE project_id = ? AND path = ? ORDER BY rowid DESC LIMIT 1'
+          )
+          .get(projectId, snapshotPath)
+        preRestoreBackupId = snapshotRow?.id ?? null
       } catch (error) {
         throw new AppError('INTERNAL', PRE_RESTORE_FAILED_MESSAGE, error)
       }
@@ -1418,6 +1437,14 @@ export class ProjectRegistry {
           .prepare<[number, string]>('UPDATE projects SET schema_version = ? WHERE id = ?')
           .run(LATEST_PROJECT_SCHEMA_VERSION, projectId)
         const summary = this.syncProjectSummary(projectId)
+        this.recordRestoreAudit({
+          projectId,
+          backupId: backupRow.id,
+          backupReason: backupRow.reason,
+          backupFileName: basename(backupRow.path),
+          backupCreatedAt: backupRow.created_at,
+          preRestoreBackupId
+        })
         if (wasActive) {
           return this.openProject(projectId, false)
         }
@@ -1432,6 +1459,56 @@ export class ProjectRegistry {
         cleanupTemp()
       }
     }
+  }
+
+  /** Lists the 20 most recent successful restores for one project, newest first. */
+  listRestoreAudit(projectId: string): RestoreAuditView[] {
+    this.requireProject(projectId)
+    return this.library
+      .prepare<[string], RestoreAuditDbRow>(
+        `SELECT * FROM restore_audit WHERE project_id = ?
+         ORDER BY restored_at DESC, rowid DESC LIMIT 20`
+      )
+      .all(projectId)
+      .map((row) => ({
+        id: row.id,
+        projectId: row.project_id,
+        backupId: row.backup_id,
+        backupReason: row.backup_reason,
+        backupFileName: row.backup_file_name,
+        backupCreatedAt: row.backup_created_at,
+        preRestoreBackupId: row.pre_restore_backup_id,
+        restoredAt: row.restored_at
+      }))
+  }
+
+  private recordRestoreAudit(input: {
+    projectId: string
+    backupId: string
+    backupReason: BackupReason
+    backupFileName: string
+    backupCreatedAt: string
+    preRestoreBackupId: string | null
+  }): void {
+    this.library
+      .prepare<
+        [string, string, string, string, string, string, string | null, string]
+      >(
+        `INSERT INTO restore_audit (
+           id, project_id, backup_id, backup_reason, backup_file_name,
+           backup_created_at, pre_restore_backup_id, restored_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        newId(),
+        input.projectId,
+        input.backupId,
+        input.backupReason,
+        input.backupFileName,
+        input.backupCreatedAt,
+        input.preRestoreBackupId,
+        this.now()
+      )
   }
 
   private toBackupView(row: BackupDbRow): BackupView {

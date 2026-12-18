@@ -3177,4 +3177,97 @@ describe('ProjectRegistry backup lifecycle', () => {
     }
   })
 
+
+  it('records restore audit rows for successful restores without recording failed ones', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '恢复审计书' }))
+      fixture.registry.open(created.id)
+      const active = fixture.registry.getActive()
+      if (active === null) throw new Error('expected active project')
+      insertChapter(active.db, {
+        id: 'ch-1',
+        title: '第一章',
+        wordCount: 4,
+        order: 1,
+        status: 'canon',
+        content: '最初正文'
+      })
+      fixture.nowRef.value = '2026-12-15T01:00:00.000Z'
+      fixture.registry.backup(created.id, 'manual')
+      const openBackups = fixture.registry.listBackups(created.id)
+      const manual = openBackups.find((backup) => backup.reason === 'manual')
+      const daily = openBackups.find((backup) => backup.reason === 'daily')
+      if (manual === undefined || daily === undefined) {
+        throw new Error('expected manual and daily backups')
+      }
+      expect(fixture.registry.listRestoreAudit(created.id)).toEqual([])
+
+      // A failed restore (corrupt target) is never recorded.
+      const corruptPath = join(created.folderPath, 'backups', 'manual-corrupt.db')
+      writeFileSync(corruptPath, 'garbage')
+      fixture.library
+        .prepare<[string, string, string]>(
+          `INSERT INTO backups (id, project_id, path, reason, schema_version, size_bytes, created_at)
+           VALUES (?, ?, ?, 'manual', 8, 7, ?)`
+        )
+        .run('backup-corrupt', created.id, corruptPath, '2026-12-15T01:30:00.000Z')
+      expectRegistryError(
+        () => fixture.registry.restoreBackup('backup-corrupt'),
+        'INVALID_INPUT',
+        '备份数据库无效'
+      )
+      expect(fixture.registry.listRestoreAudit(created.id)).toEqual([])
+
+      fixture.nowRef.value = '2026-12-15T02:00:00.000Z'
+      fixture.registry.restoreBackup(manual.id)
+      const firstAudit = fixture.registry.listRestoreAudit(created.id)
+      expect(firstAudit).toHaveLength(1)
+      expect(firstAudit[0]).toMatchObject({
+        projectId: created.id,
+        backupId: manual.id,
+        backupReason: 'manual',
+        backupFileName: manual.fileName,
+        backupCreatedAt: manual.createdAt,
+        restoredAt: '2026-12-15T02:00:00.000Z'
+      })
+      expect(firstAudit[0]?.id).toEqual(expect.any(String))
+      const preRestore = fixture.registry
+        .listBackups(created.id)
+        .find((backup) => backup.reason === 'pre_restore')
+      if (preRestore === undefined) throw new Error('expected pre-restore backup')
+      expect(firstAudit[0]?.preRestoreBackupId).toBe(preRestore.id)
+
+      // Deleting the restored backup and its pre-restore snapshot keeps history.
+      fixture.registry.deleteBackup(manual.id)
+      fixture.registry.deleteBackup(preRestore.id)
+      expect(fixture.registry.listRestoreAudit(created.id)).toHaveLength(1)
+
+      // A second restore is listed newest first alongside the first.
+      fixture.nowRef.value = '2026-12-15T03:00:00.000Z'
+      fixture.registry.restoreBackup(daily.id)
+      const secondAudit = fixture.registry.listRestoreAudit(created.id)
+      expect(secondAudit).toHaveLength(2)
+      expect(secondAudit.map((row) => row.backupId)).toEqual([daily.id, manual.id])
+      expect(secondAudit.map((row) => row.restoredAt)).toEqual([
+        '2026-12-15T03:00:00.000Z',
+        '2026-12-15T02:00:00.000Z'
+      ])
+      expect(secondAudit[0]).toMatchObject({
+        backupReason: 'daily',
+        backupFileName: daily.fileName,
+        backupCreatedAt: daily.createdAt
+      })
+      expect(secondAudit[1]?.backupFileName).toBe(manual.fileName)
+
+      expectRegistryError(
+        () => fixture.registry.listRestoreAudit('missing-project'),
+        'NOT_FOUND',
+        '项目不存在'
+      )
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })
