@@ -3270,4 +3270,83 @@ describe('ProjectRegistry backup lifecycle', () => {
     }
   })
 
+
+  it('spaces daily backups every K UTC days and validates the interval setting', () => {
+    const fixture = createFixture()
+    try {
+      const created = fixture.registry.create(input({ title: '每日间隔书' }))
+      expect(fixture.registry.getBackupDailyIntervalDays()).toBe(1)
+      for (const invalid of [0, 31, 1.5, Number.NaN, '3' as unknown as number, null as unknown as number]) {
+        expectRegistryError(
+          () => fixture.registry.setBackupDailyIntervalDays(invalid),
+          'INVALID_INPUT',
+          '每日备份间隔必须是 1 到 30 之间的整数'
+        )
+      }
+      fixture.registry.setBackupRetention(50)
+      expect(fixture.registry.setBackupDailyIntervalDays(3)).toBe(3)
+      expect(
+        fixture.library
+          .prepare<[], { value_json: string }>(
+            "SELECT value_json FROM app_settings WHERE key = 'backup.dailyIntervalDays'"
+          )
+          .get()
+      ).toEqual({ value_json: '3' })
+      expect(newRegistry(fixture).getBackupDailyIntervalDays()).toBe(3)
+
+      // Day 1: no recent daily backup → daily.
+      fixture.nowRef.value = '2026-12-15T03:00:00.000Z'
+      fixture.registry.open(created.id)
+      expect(fixture.registry.listBackups(created.id).map((backup) => backup.reason)).toEqual([
+        'daily'
+      ])
+      fixture.registry.close()
+
+      // Days 2 and 3: a daily exists within the last 3 UTC days → auto_open instead.
+      fixture.nowRef.value = '2026-12-16T03:00:00.000Z'
+      fixture.registry.open(created.id)
+      expect(fixture.registry.listBackups(created.id).map((backup) => backup.reason)).toEqual([
+        'auto_open',
+        'auto_close',
+        'daily'
+      ])
+      fixture.registry.close()
+      fixture.nowRef.value = '2026-12-17T03:00:00.000Z'
+      fixture.registry.open(created.id)
+      expect(fixture.registry.listBackups(created.id).map((backup) => backup.reason)).toEqual([
+        'auto_open',
+        'auto_close',
+        'auto_open',
+        'auto_close',
+        'daily'
+      ])
+      fixture.registry.close()
+
+      // Day 4: the day-1 daily is outside the 3-day window → a new daily is created.
+      fixture.nowRef.value = '2026-12-18T03:00:00.000Z'
+      fixture.registry.open(created.id)
+      const backups = fixture.registry.listBackups(created.id)
+      expect(backups[0]).toMatchObject({ reason: 'daily', createdAt: '2026-12-18T03:00:00.000Z' })
+      expect(backups.filter((backup) => backup.reason === 'daily')).toHaveLength(2)
+      expect(backups.filter((backup) => backup.reason === 'auto_open')).toHaveLength(2)
+
+      // Manual backups remain available regardless of the interval.
+      fixture.nowRef.value = '2026-12-18T04:00:00.000Z'
+      fixture.registry.backup(created.id, 'manual')
+      expect(fixture.registry.listBackups(created.id)[0]?.reason).toBe('manual')
+
+      // Malformed stored values fall back to daily (1 day).
+      for (const raw of ['"oops"', '0', '31', '1.5', 'null', '{}']) {
+        fixture.library
+          .prepare<[string]>(
+            "UPDATE app_settings SET value_json = ? WHERE key = 'backup.dailyIntervalDays'"
+          )
+          .run(raw)
+        expect(fixture.registry.getBackupDailyIntervalDays()).toBe(1)
+      }
+    } finally {
+      dispose(fixture)
+    }
+  })
+
 })

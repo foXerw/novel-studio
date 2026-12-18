@@ -71,6 +71,11 @@ export const MAX_BACKUP_RETENTION = 50
 export const BACKUP_RETENTION_SETTING_KEY = 'backup_retention'
 export const BACKUP_AUTO_SETTING_KEY = 'backup.autoEnabled'
 export const BACKUP_AUTO_INVALID_MESSAGE = '自动备份设置无效'
+export const BACKUP_DAILY_INTERVAL_SETTING_KEY = 'backup.dailyIntervalDays'
+export const BACKUP_DAILY_INTERVAL_INVALID_MESSAGE = '每日备份间隔必须是 1 到 30 之间的整数'
+const MIN_BACKUP_DAILY_INTERVAL = 1
+const MAX_BACKUP_DAILY_INTERVAL = 30
+const DEFAULT_BACKUP_DAILY_INTERVAL = 1
 export const BACKUP_RETENTION_INVALID_MESSAGE = '备份保留数量必须是 1 到 50 之间的整数'
 const RESTORE_FAILURE_MESSAGE = '恢复备份失败，请稍后重试'
 const PRE_RESTORE_FAILED_MESSAGE = '恢复前自动备份失败，已取消恢复'
@@ -798,18 +803,12 @@ export class ProjectRegistry {
           appliedVersion === LATEST_PROJECT_SCHEMA_VERSION &&
           this.getBackupAutoBackup()
         ) {
-          const today = this.now().slice(0, 10)
-          const existingDaily = this.library
-            .prepare<[string, string], { count: number }>(
-              `SELECT COUNT(*) AS count FROM backups
-               WHERE project_id = ? AND reason = 'daily' AND substr(created_at, 1, 10) = ?`
-            )
-            .get(projectId, today)
-          this.tryCreateAutoBackup(
+          const recentDaily = this.hasRecentDailyBackup(
             projectId,
-            row.folder_path,
-            (existingDaily?.count ?? 0) === 0 ? 'daily' : 'auto_open'
+            this.now(),
+            this.getBackupDailyIntervalDays()
           )
+          this.tryCreateAutoBackup(projectId, row.folder_path, recentDaily ? 'auto_open' : 'daily')
         }
       }
 
@@ -1211,6 +1210,88 @@ export class ProjectRegistry {
       // Fall through to the default for malformed stored values.
     }
     return true
+  }
+
+  /**
+   * Reads how many UTC days apart automatic `daily` backups are taken (1–30).
+   * Missing or malformed stored values fall back to 1 (daily).
+   */
+  getBackupDailyIntervalDays(): number {
+    const row = this.library
+      .prepare<[string], { value_json: string }>(
+        'SELECT value_json FROM app_settings WHERE key = ?'
+      )
+      .get(BACKUP_DAILY_INTERVAL_SETTING_KEY)
+    if (row === undefined) {
+      return DEFAULT_BACKUP_DAILY_INTERVAL
+    }
+    try {
+      const parsed: unknown = JSON.parse(row.value_json)
+      if (
+        typeof parsed === 'number' &&
+        Number.isInteger(parsed) &&
+        parsed >= MIN_BACKUP_DAILY_INTERVAL &&
+        parsed <= MAX_BACKUP_DAILY_INTERVAL
+      ) {
+        return parsed
+      }
+    } catch {
+      // Fall through to the default for malformed stored values.
+    }
+    return DEFAULT_BACKUP_DAILY_INTERVAL
+  }
+
+  /** Validates and persists the daily backup interval in UTC days (1–30). */
+  setBackupDailyIntervalDays(days: number): number {
+    if (
+      typeof days !== 'number' ||
+      !Number.isInteger(days) ||
+      days < MIN_BACKUP_DAILY_INTERVAL ||
+      days > MAX_BACKUP_DAILY_INTERVAL
+    ) {
+      throw new AppError('INVALID_INPUT', BACKUP_DAILY_INTERVAL_INVALID_MESSAGE)
+    }
+    this.library
+      .prepare<[string, string, string]>(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(BACKUP_DAILY_INTERVAL_SETTING_KEY, JSON.stringify(days), this.now())
+    return days
+  }
+
+  /**
+   * True when a `daily` backup exists inside the last `intervalDays` UTC
+   * calendar days (today plus the previous intervalDays − 1 days).
+   */
+  private hasRecentDailyBackup(projectId: string, now: string, intervalDays: number): boolean {
+    const current = new Date(now)
+    if (Number.isNaN(current.getTime())) {
+      const today = now.slice(0, 10)
+      const row = this.library
+        .prepare<[string, string], { count: number }>(
+          `SELECT COUNT(*) AS count FROM backups
+           WHERE project_id = ? AND reason = 'daily' AND substr(created_at, 1, 10) = ?`
+        )
+        .get(projectId, today)
+      return (row?.count ?? 0) > 0
+    }
+    const cutoff = new Date(
+      Date.UTC(
+        current.getUTCFullYear(),
+        current.getUTCMonth(),
+        current.getUTCDate() - (intervalDays - 1)
+      )
+    ).toISOString()
+    const row = this.library
+      .prepare<[string, string], { count: number }>(
+        `SELECT COUNT(*) AS count FROM backups
+         WHERE project_id = ? AND reason = 'daily' AND created_at >= ?`
+      )
+      .get(projectId, cutoff)
+    return (row?.count ?? 0) > 0
   }
 
   /** Validates and persists the automatic open/close/daily backup switch. */
