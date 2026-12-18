@@ -2806,7 +2806,35 @@ M25 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
 - **限制**：只评测纯 L0 规则；模板化合成用例；无 LLM/L1/L2/L3 评测、无报告持久化（评测设计
   §13.7 的 L1 召回/误报与人工盲评部分仍推迟）。
 - **M26+ 推迟**：L1/LLM 评测、评测报告持久化/导出与历史对比、真实手稿样本；其余同 §4.31 的
-  M25+ 列表中未在 M25 落地者。
+  M25+ 列表中未在 M25 落地者（项目级服务商选择已在 M26 落地，见 §4.33）。
+
+### 4.33 M26 项目级 AI 服务商选择
+
+M26 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 91 → 93。
+
+- **契约（core）**：`ProjectProviderView { projectProviderId: string | null, effectiveProviderId:
+  string | null }`；`SetProjectProviderInput { providerId: string | null }`；
+  `ProjectProviderViewSchema` / `SetProjectProviderInputSchema`（严格，`providerId` 为 trim 后
+  1–100 字或 `null`）；通道 `ai:getProjectProvider`（void → 视图）、`ai:setProjectProvider`（输入
+  → 视图）。
+- **存储（`AiSettingsService`）**：`project.ai_settings_json.providerId`；`setProjectProvider`
+  校验：非 null 时 trim 后为空或超 100 字 → `INVALID_INPUT('AI 服务商无效')`，`findProvider` 不存在
+  → `NOT_FOUND('AI 服务商不存在')`（允许已停用/无 Key 的服务商保存）；合并写入保留 `budget`、
+  `modelOverrides` 等其它键并更新 `updated_at`，`null` 删除该键；`getProjectProvider` 返回
+  `{ projectProviderId, effectiveProviderId: projectProviderId ?? getDefaultProviderId() }`。
+- **路由**：`resolveForFeature(feature, projectDb?)` 以 `projectProviderId ?? undefined` 调用
+  `resolve(providerId, projectOverride ?? globalOverride ?? undefined)`；显式 `resolve()` 不变；
+  已停用/已删除项目服务商由 `resolve` 报既有 `AI_NOT_CONFIGURED` 文案；预算守卫与重试包装不变。
+- **IPC 处理器**：两通道均要求活动项目；`ai:setProjectProvider` 畸形载荷 schema 拒绝为
+  `INVALID_INPUT('输入参数无效')`；服务层错误按原 code/message 透传。
+- **界面（`BudgetPage`）**：并行载入 `getProjectProvider`；新增“项目服务商”卡片，`项目 AI 服务商`
+  下拉（`跟随全局默认（<name>）` 值为 `''`，其余选项 `${name}${enabled ? '' : '（已停用）'}${hasKey ?
+  '' : '（未配置 Key）'}`）、`保存项目服务商`/`保存中…`、`当前生效服务商：<名称|未配置>`、成功
+  `项目服务商已保存`、失败 `保存失败` + 原因。
+- **限制**：仅项目级，不支持按功能/自动路由/故障切换；不校验模型存在性；服务商删除后残留
+  `providerId` 在解析时暴露；不校验所选服务商可用性。
+- **M27+ 推迟**：按功能选择服务商、自动模型路由、故障切换等；其余同 §4.32 的 M26+ 列表中未在
+  M26 落地者。
 
 ---
 
