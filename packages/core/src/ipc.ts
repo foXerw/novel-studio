@@ -43,6 +43,7 @@ import type {
   ManuscriptPreviewView,
   ModelPriceView,
   PickPathInput,
+  PdfLayoutOptions,
   ProjectFeatureModelView,
   ProjectProviderView,
   SetProjectProviderInput,
@@ -162,6 +163,8 @@ export const IpcChannels = {
   candidatesAccept: 'candidates:accept',
   candidatesReject: 'candidates:reject',
   exportsSnapshot: 'exports:snapshot',
+  exportsGetPdfLayout: 'exports:getPdfLayout',
+  exportsSetPdfLayout: 'exports:setPdfLayout',
   jobsGet: 'jobs:get',
   jobsCancel: 'jobs:cancel',
   storyDoctorPropose: 'storyDoctor:propose',
@@ -303,6 +306,8 @@ export type IpcContract = {
   [IpcChannels.candidatesAccept]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.candidatesReject]: IpcMethod<{ candidateId: string }, ChapterReviewView>
   [IpcChannels.exportsSnapshot]: IpcMethod<ExportSnapshotInput, ExportResultView>
+  [IpcChannels.exportsGetPdfLayout]: IpcMethod<void, PdfLayoutOptions>
+  [IpcChannels.exportsSetPdfLayout]: IpcMethod<PdfLayoutOptions, PdfLayoutOptions>
   [IpcChannels.jobsGet]: IpcMethod<{ jobId: string }, JobRecord | null>
   [IpcChannels.jobsCancel]: IpcMethod<{ jobId: string }, JobRecord>
   [IpcChannels.storyDoctorPropose]: IpcMethod<{ message: string }, JobRecord>

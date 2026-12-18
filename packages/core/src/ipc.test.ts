@@ -93,6 +93,8 @@ const EXPECTED_CHANNELS = [
   'candidates:accept',
   'candidates:reject',
   'exports:snapshot',
+  'exports:getPdfLayout',
+  'exports:setPdfLayout',
   'jobs:get',
   'jobs:cancel',
   'storyDoctor:propose',
@@ -120,9 +122,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 93-channel contract', () => {
-    expect(values).toHaveLength(93)
-    expect(EXPECTED_CHANNELS).toHaveLength(93)
+  it('exposes exactly the 95-channel contract', () => {
+    expect(values).toHaveLength(95)
+    expect(EXPECTED_CHANNELS).toHaveLength(95)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })
