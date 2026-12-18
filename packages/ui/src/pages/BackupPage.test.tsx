@@ -436,9 +436,10 @@ describe('BackupPage', () => {
 
 
   it('loads the automatic backup switch, saves a toggled value, and shows busy and success states', async () => {
-    const pending = deferred<{ autoBackup: boolean }>()
+    const pending = deferred<{ autoBackup: boolean; dailyIntervalDays: number }>()
     const getAutoBackup = vi.fn<UiApi['backups']['getAutoBackup']>(async () => ({
-      autoBackup: true
+      autoBackup: true,
+      dailyIntervalDays: 1
     }))
     const setAutoBackup = vi.fn<UiApi['backups']['setAutoBackup']>(() => pending.promise)
     renderBackup({
@@ -455,21 +456,26 @@ describe('BackupPage', () => {
     expect(checkbox).toBeChecked()
     const saveButton = screen.getByRole('button', { name: '保存自动备份设置' })
     expect(saveButton).toBeEnabled()
+    const intervalInput = screen.getByLabelText('每日备份间隔（天）')
+    expect(intervalInput).toHaveValue('1')
 
     fireEvent.click(checkbox)
     expect(checkbox).not.toBeChecked()
+    fireEvent.change(intervalInput, { target: { value: '7' } })
     fireEvent.click(saveButton)
 
-    expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: false })
+    expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: false, dailyIntervalDays: 7 })
     expect(saveButton).toBeDisabled()
     expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '立即备份' })).toBeDisabled()
     expect(screen.getByRole('checkbox', { name: '启用自动备份' })).toBeDisabled()
+    expect(screen.getByLabelText('每日备份间隔（天）')).toBeDisabled()
 
-    pending.resolve({ autoBackup: false })
+    pending.resolve({ autoBackup: false, dailyIntervalDays: 7 })
     expect(await screen.findByText('自动备份设置已保存')).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: '启用自动备份' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '启用自动备份' })).toBeEnabled()
+    expect(screen.getByLabelText('每日备份间隔（天）')).toHaveValue('7')
     expect(screen.getByRole('button', { name: '保存自动备份设置' })).toBeEnabled()
   })
 
@@ -480,7 +486,7 @@ describe('BackupPage', () => {
     renderBackup({
       backups: {
         list: async () => makeBackupListView({ backups: [sampleBackup()], retention: 5 }),
-        getAutoBackup: async () => ({ autoBackup: false }),
+        getAutoBackup: async () => ({ autoBackup: false, dailyIntervalDays: 1 }),
         setAutoBackup
       }
     })
@@ -494,7 +500,7 @@ describe('BackupPage', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('保存失败')
     expect(alert).toHaveTextContent('磁盘已满')
-    expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: true })
+    expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: true, dailyIntervalDays: 1 })
     expect(screen.getByRole('checkbox', { name: '启用自动备份' })).toBeChecked()
     expect(screen.getByRole('button', { name: '保存自动备份设置' })).toBeEnabled()
   })
@@ -591,6 +597,44 @@ describe('BackupPage', () => {
     expect(list).toHaveBeenCalledTimes(2)
     expect(listRestoreAudit).toHaveBeenCalledTimes(2)
     expect(screen.queryByText('还没有恢复记录。')).not.toBeInTheDocument()
+  })
+
+
+  it('validates the daily backup interval locally and saves a valid value with the switch', async () => {
+    const setAutoBackup = vi.fn<UiApi['backups']['setAutoBackup']>(async (input) => ({
+      autoBackup: input.autoBackup,
+      dailyIntervalDays: input.dailyIntervalDays
+    }))
+    renderBackup({
+      backups: {
+        list: async () => makeBackupListView({ backups: [sampleBackup()], retention: 5 }),
+        getAutoBackup: async () => ({ autoBackup: true, dailyIntervalDays: 5 }),
+        setAutoBackup
+      }
+    })
+
+    expect(await screen.findByText('手动备份')).toBeInTheDocument()
+    const intervalInput = screen.getByLabelText('每日备份间隔（天）')
+    expect(intervalInput).toHaveValue('5')
+    const saveButton = screen.getByRole('button', { name: '保存自动备份设置' })
+
+    for (const invalid of ['0', '31', '1.5', 'abc', '']) {
+      fireEvent.change(intervalInput, { target: { value: invalid } })
+      fireEvent.click(saveButton)
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('保存失败')
+      expect(alert).toHaveTextContent('请输入 1 到 30 之间的整数')
+    }
+    expect(setAutoBackup).not.toHaveBeenCalled()
+
+    fireEvent.change(intervalInput, { target: { value: ' 3 ' } })
+    fireEvent.click(saveButton)
+    await waitFor(() =>
+      expect(setAutoBackup).toHaveBeenCalledWith({ autoBackup: true, dailyIntervalDays: 3 })
+    )
+    expect(await screen.findByText('自动备份设置已保存')).toBeInTheDocument()
+    expect(screen.getByLabelText('每日备份间隔（天）')).toHaveValue('3')
+    expect(screen.getByRole('button', { name: '保存自动备份设置' })).toBeEnabled()
   })
 
 })

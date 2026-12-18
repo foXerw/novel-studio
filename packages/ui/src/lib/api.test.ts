@@ -200,9 +200,9 @@ const INVOCATIONS: Invocation[] = [
   },
   {
     name: 'backups.setAutoBackup',
-    run: (api) => api.backups.setAutoBackup({ autoBackup: false }),
+    run: (api) => api.backups.setAutoBackup({ autoBackup: false, dailyIntervalDays: 3 }),
     channel: 'backups:setAutoBackup',
-    payload: { autoBackup: false }
+    payload: { autoBackup: false, dailyIntervalDays: 3 }
   },
   {
     name: 'backups.listRestoreAudit',

@@ -1152,8 +1152,14 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
         makeBackupListView({
           backups: [makeBackupView({ id: input.backupId, pinned: input.pinned })]
         })),
-    getAutoBackup: backups.getAutoBackup ?? (async () => ({ autoBackup: true })),
-    setAutoBackup: backups.setAutoBackup ?? (async (input) => ({ autoBackup: input.autoBackup })),
+    getAutoBackup:
+      backups.getAutoBackup ?? (async () => ({ autoBackup: true, dailyIntervalDays: 1 })),
+    setAutoBackup:
+      backups.setAutoBackup ??
+      (async (input) => ({
+        autoBackup: input.autoBackup,
+        dailyIntervalDays: input.dailyIntervalDays
+      })),
     listRestoreAudit: backups.listRestoreAudit ?? (async () => [])
   }
 

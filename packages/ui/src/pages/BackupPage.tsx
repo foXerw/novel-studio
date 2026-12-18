@@ -31,6 +31,7 @@ const REASON_LABELS: Record<BackupReason, string> = {
 }
 
 const RETENTION_HINT = '请输入 1 到 50 之间的整数'
+const DAILY_INTERVAL_INVALID_MESSAGE = '请输入 1 到 30 之间的整数'
 
 /**
  * M9 backup and sharing page for the active project: create manual backups,
@@ -40,6 +41,7 @@ const RETENTION_HINT = '请输入 1 到 50 之间的整数'
 export function BackupPage({ api, onBack }: BackupPageProps) {
   const baseId = useId()
   const retentionInputId = `${baseId}-retention`
+  const dailyIntervalInputId = `${baseId}-daily-interval`
 
   const [state, setState] = useState<BackupState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
@@ -60,6 +62,7 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
   const [listActionError, setListActionError] = useState<string | null>(null)
 
   const [autoBackupInput, setAutoBackupInput] = useState(true)
+  const [dailyIntervalInput, setDailyIntervalInput] = useState('1')
   const [autoSaving, setAutoSaving] = useState(false)
   const [autoSuccess, setAutoSuccess] = useState<string | null>(null)
   const [autoError, setAutoError] = useState<string | null>(null)
@@ -81,6 +84,7 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
         setState({ status: 'ready', view })
         setRetentionInput(String(view.retention))
         setAutoBackupInput(autoBackup.autoBackup)
+        setDailyIntervalInput(String(autoBackup.dailyIntervalDays))
         setAutoSuccess(null)
         setAutoError(null)
         setRestoreAudit(audit)
@@ -148,10 +152,20 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
     if (autoSaving || anyBusy) return
     setAutoSuccess(null)
     setAutoError(null)
+    const trimmed = dailyIntervalInput.trim()
+    const days = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN
+    if (!Number.isInteger(days) || days < 1 || days > 30) {
+      setAutoError(DAILY_INTERVAL_INVALID_MESSAGE)
+      return
+    }
     setAutoSaving(true)
     try {
-      const view = await api.backups.setAutoBackup({ autoBackup: autoBackupInput })
+      const view = await api.backups.setAutoBackup({
+        autoBackup: autoBackupInput,
+        dailyIntervalDays: days
+      })
       setAutoBackupInput(view.autoBackup)
+      setDailyIntervalInput(String(view.dailyIntervalDays))
       setAutoSuccess('自动备份设置已保存')
     } catch (error) {
       setAutoError(errorMessage(error))
@@ -403,8 +417,26 @@ export function BackupPage({ api, onBack }: BackupPageProps) {
                   <span>启用自动备份</span>
                 </label>
                 <p className="import-hint-text">
-                  开启后，打开项目、关闭项目以及每日首次打开时会自动创建备份；手动备份、迁移前备份与恢复前备份不受影响。
+                  开启后，打开项目与关闭项目时会自动创建备份，并每隔 K 天（UTC）首次打开时创建一份每日备份；K 为 1 表示每天一份。手动备份、迁移前备份与恢复前备份不受影响。
                 </p>
+                <div className="import-field">
+                  <label className="import-label" htmlFor={dailyIntervalInputId}>
+                    每日备份间隔（天）
+                  </label>
+                  <input
+                    id={dailyIntervalInputId}
+                    className="import-input backup-retention-input"
+                    inputMode="numeric"
+                    value={dailyIntervalInput}
+                    disabled={anyBusy}
+                    onChange={(event) => {
+                      setDailyIntervalInput(event.target.value)
+                      setAutoSuccess(null)
+                      setAutoError(null)
+                    }}
+                  />
+                  <p className="import-hint-text">请输入 1 到 30 之间的整数（默认 1）。</p>
+                </div>
                 <div className="import-actions">
                   <Button
                     onClick={() => {
