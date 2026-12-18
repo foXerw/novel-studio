@@ -2652,7 +2652,35 @@ M20 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v4�
 - **限制**：库级全局开关、不按项目覆盖；不删除已存在的自动备份；不提供后台定时备份、K 天保留、
   恢复审计或时间窗口；开关在下一次打开/关闭时生效。
 - **M21+ 推迟**：独立于打开的后台定时备份、按项目覆盖开关、每 K 天保留策略、恢复审计；其余同
-  §4.26 的 M20+ 列表中未在 M20 落地者。
+  §4.26 的 M20+ 列表中未在 M20 落地者（L1 审阅上下文 token 预算已在 M21 落地，见 §4.28）。
+
+### 4.28 M21 L1 审阅上下文 Token 预算
+
+M21 为纯服务端提示词层改动：不新增表、不改变 schema 版本（`project.db` v8、`library.db` v4）、
+不新增依赖，IPC 保持 90，无界面变化。
+
+- **常量与类型（`packages/server/src/ai/prompts.ts`）**：`L1_REVIEW_CONTEXT_BUDGET_TOKENS = 16_000`；
+  `L1ReviewDroppedContext { recentSummaries, foreshadows, claims, knowledge, worldFacts, anchors:
+  number; styleProfile: boolean }`；`L1ReviewBudgetResult { prompt: string; estimatedTokens:
+  number; budgetTokens: number; dropped: L1ReviewDroppedContext }`。估算使用
+  `estimateTokens(text) = ceil(text.length / 2)`，对完整用户提示词计算。
+- **`buildBudgetedL1ReviewPrompt(input, budgetTokens = L1_REVIEW_CONTEXT_BUDGET_TOKENS)`**：
+  - 预算规范化：非有限数或 `< 0` → 默认 16000；否则 `Math.floor`。
+  - 若 `estimateTokens(buildL1ReviewPrompt(input)) <= budget`，原样返回（与未带预算版本逐字节一致），
+    `dropped` 全零/false。
+  - 否则按固定顺序逐类裁剪：`recentSummaries` 从开头丢弃（保留最近摘要）→ `foreshadows` 末尾 →
+    `claims` 末尾 → `knowledge` 末尾 → `styleProfile` 整节丢弃 → `worldFacts` 末尾 → `anchors`
+    末尾；每类用二分查找确定恰好满足预算的最少丢弃数（丢弃后提示词不增长）；已满足预算即停止。
+    正文、计划、rubric 与输出要求不裁剪。
+  - 被裁剪至空的段落（原本非空）使用 `- （已省略）` 占位（锚点/摘要/世界事实/不确定信息/角色
+    认知/伏笔）；原本为空的段落保持原 `- （无…。）` 占位。`styleProfile` 被丢弃时整节省略。
+- **服务（`ChapterReviewService`）**：`ChapterReviewServiceDeps.l1ContextBudgetTokens?: number`；
+  `run` 以 `buildBudgetedL1ReviewPrompt({...}, this.l1ContextBudgetTokens).prompt` 作为用户提示词；
+  `L1_REVIEW_PROMPT_VERSION_ID` 保持 `chapter.reviewL1.v1`。
+- **限制**：粗略字符估算；预算仅构造注入可覆盖（无项目/全局设置与 IPC）；无裁剪结果持久化或
+  UI 展示；长正文仍可能超预算；不利用 prompt caching。
+- **M22+ 推迟**：裁剪明细持久化与审阅面板展示（`droppedFor`）、预算配置项、精确 tokenizer；其余
+  同 §4.27 的 M21+ 列表中未在 M21 落地者。
 
 ---
 

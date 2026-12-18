@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M20 自动备份开关**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M21 L1 审阅上下文 Token 预算**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -73,13 +73,20 @@ AI 调用遇到请求超时、HTTP 429 或 HTTP 5xx 时按指数退避（500ms �
 `library.db.app_settings.backup.autoEnabled`（默认开启，缺失/损坏回退开启），关闭后打开/关闭项目
 与每日首次打开不再自动创建 `daily`/`auto_open`/`auto_close` 备份，手动备份、迁移前备份与恢复前
 快照不受影响；新增 `backups:getAutoBackup`/`backups:setAutoBackup` 通道（IPC 88 → 90，无 schema
-迁移/新依赖），“备份与分享”页新增“启用自动备份”复选框与“保存自动备份设置”按钮。
+迁移/新依赖），“备份与分享”页新增“启用自动备份”复选框与“保存自动备份设置”按钮之上，M21 再
+为 L1 章级审阅加入上下文 token 预算：新增纯函数 `buildBudgetedL1ReviewPrompt(input, budgetTokens =
+16000)`，按全提示词 `ceil(字符数/2)` 估算 token，超出预算时按固定优先级逐类最少丢弃可选上下文
+（最近章摘要从最旧开始 → 伏笔 → 传闻/不确定信息 → 角色认知 → 文风档案整节 → 世界事实 → 已批准
+锚点，除摘要外均从末尾丢弃），被清空的段落以 `- （已省略）` 占位，章节正文、本章计划、审阅标准
+与输出要求永不裁剪；未超预算时提示词与既有 `buildL1ReviewPrompt` 逐字节一致，`ChapterReviewService`
+始终使用带预算的提示词（可选 `l1ContextBudgetTokens` 覆盖，默认 16000）；纯服务端改动（IPC 保持
+90，无 schema 迁移/新依赖/界面变化）。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、评测 harness、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M21+。
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M22+。
 
 ## 环境要求
 
@@ -1770,18 +1777,71 @@ npm run typecheck && npm test && npm run lint && npm run build
   审计；跨服务商故障切换/降级、按功能/按任务重试策略、`Retry-After`/随机抖动、重试指标与告警；
   故事医生批量动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除节点、排序/
   重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与
-  合并；自动模型路由（启发式/按复杂度）、按功能/按项目选择不同服务商、L1 上下文 token 预算、
+  合并；自动模型路由（启发式/按复杂度）、按功能/按项目选择不同服务商、
   调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化
   与字体/版式设置、封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成、DOCX
   内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；
   LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；
-  新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+  新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。（L1 上下文 token 预算已在 M21 落地，
+  见下节。）
 - **手动冒烟（M20，可选）**：见上方“手动冒烟（Electron）”步骤 47–48；本环境未执行 Electron
   手动冒烟（不启动 Electron 且无真实 provider/key），M20 行为由 `registry.test.ts`、
   `handlers.test.ts`、`BackupPage.test.tsx` 与构建覆盖。
 
+## M21 范围与限制
+
+- **已实现（M21）**：L1 章级审阅上下文 token 预算（纯服务端改动，IPC 保持 90，无 schema 迁移/
+  依赖/界面变化）。
+  - `packages/server/src/ai/prompts.ts` 新增 `L1_REVIEW_CONTEXT_BUDGET_TOKENS = 16_000`、
+    `L1ReviewDroppedContext`、`L1ReviewBudgetResult { prompt, estimatedTokens, budgetTokens,
+    dropped }` 与 `buildBudgetedL1ReviewPrompt(input, budgetTokens = 16000)`；token 估算沿用
+    `estimateTokens`（`ceil(字符数 / 2)`），对整段用户提示词估算。
+  - **未超预算**：返回与 `buildL1ReviewPrompt(input)` 逐字节一致的提示词，`dropped` 全为 0/false，
+    `estimatedTokens <= budgetTokens` 时绝不裁剪（含恰好等于预算）；非有限数或负数预算回退默认
+    16000，小数向下取整。
+  - **超出预算时的裁剪顺序**（贪心逐类，每类二分查找恰好能放入预算的最少丢弃数量；丢弃更多只会
+    让提示词更短或不变）：
+    1. `recentSummaries` 从最旧（数组开头）丢弃，保留最近摘要；
+    2. `foreshadows` 从末尾丢弃；
+    3. `claims` 从末尾丢弃；
+    4. `knowledge` 从末尾丢弃；
+    5. 整节丢弃 `styleProfile`（文风档案与禁用表达）；
+    6. `worldFacts` 从末尾丢弃；
+    7. `anchors`（已批准锚点）从末尾丢弃。
+    已满足预算后不再继续裁剪。章节正文、本章计划（标题/摘要/节拍）、审阅标准（rubric）与输出要求
+    永不裁剪（正文保底）；若全部可选上下文丢弃后仍超预算，返回该最小提示词并如实报告
+    `estimatedTokens`。
+  - **占位与边界**：原本有内容但被清空的段落渲染 `- （已省略）`（锚点、近章摘要、世界事实、
+    不确定信息、角色认知、伏笔共 6 处）；原本就为空的段落保留既有 `- （无…。）` 占位，不计入
+    `dropped`；文风档案被丢弃时整节省略（与从未保存文风档案时一致）。
+  - **服务接线**：`ChapterReviewServiceDeps` 新增可选 `l1ContextBudgetTokens`；`run` 用
+    `buildBudgetedL1ReviewPrompt(input, this.l1ContextBudgetTokens).prompt` 作为发送给 provider 的
+    提示词。`chapter.reviewL1.v1` 版本号不变（模板与未超预算输出不变）。
+- **测试**：`prompts.test.ts` +6（未超预算与恰好等于预算/非法预算回退/确定性；只丢最旧摘要并保留
+  最近摘要；先丢全部摘要再丢伏笔后停止；文风档案先于世界事实与锚点被丢弃；极小预算丢弃全部可选
+  上下文但保留正文/计划/标准/输出要求与 6 处省略占位；空段落保持原占位不计入丢弃）；
+  `chapterReviewService.test.ts` 29→30（构造预算 1 时实际 provider 请求中正文/计划/标准保留、
+  摘要与锚点被裁剪且含 `已省略`）。其余既有测试保持通过（默认 16000 预算下所有既有夹具不触发裁剪）。
+- **限制与边界**：预算为全提示词的粗略字符估算（非精确 tokenizer），非每项目/每功能可配置
+  （仅构造注入覆盖）；不裁剪章节正文、计划、审阅标准与输出要求，长章节可能仍超出预算；被丢弃
+  内容不写入审阅运行记录或 UI（无 `droppedFor` 上下文检查器展示）；`maxTokens` 输出上限仍为
+  4000；L2/L3 上下文预算沿用 M6 既有实现；无提示词缓存利用；模型路由/重试/预算守卫不受影响。
+- **M22+ 推迟**：L1 裁剪明细持久化与审阅面板展示（`droppedFor` 上下文检查器）、按项目/按功能
+  配置预算、精确 tokenizer；独立于打开的后台定时备份、自动备份开关的按项目覆盖、每 K 天保留
+  策略、恢复审计；跨服务商故障切换/降级、按功能/按任务重试策略、`Retry-After`/随机抖动、重试
+  指标与告警；故事医生批量动作（批量应用/拒绝/取消）、评测 harness、规划结构编辑（新增/删除
+  节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名
+  编辑与合并；自动模型路由（启发式/按复杂度）、按功能/按项目选择不同服务商、调用前成本预估与
+  Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；字体子集化与字体/版式设置、
+  封面/插图/目录页/书签/页眉页脚、PDF 加密；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本
+  结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归
+  依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体
+  合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M21，可选）**：无新增界面与冒烟步骤；行为由 `prompts.test.ts`、
+  `chapterReviewService.test.ts` 与构建覆盖（本环境未执行 Electron 人工冒烟）。
+
 ## 设计与技术栈
 
-M1–M20 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M21 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
