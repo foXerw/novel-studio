@@ -3781,6 +3781,41 @@ describe('createIpcHandlers', () => {
     }
   })
 
+  it('exports pdf snapshots with custom layout options and rejects malformed layouts at the schema', async () => {
+    fixture.seedChapter('c1')
+    commitChapterWithFacts(fixture, 'c1', [], '雨夜定稿正文。')
+
+    for (const payload of [
+      { format: 'pdf', pdfLayout: null },
+      { format: 'pdf', pdfLayout: {} },
+      { format: 'pdf', pdfLayout: { bodyFontSize: 9, marginX: 64, marginY: 72 } },
+      { format: 'pdf', pdfLayout: { bodyFontSize: 12, marginX: 64 } },
+      { format: 'pdf', pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72, extra: true } },
+      { format: 'markdown', pdfLayout: { bodyFontSize: 12, marginX: 64, marginY: 72 } },
+      { format: 'pdf', pdfLayout: { bodyFontSize: '12', marginX: 64, marginY: 72 } }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.exportsSnapshot](payload)).toEqual(INVALID_INPUT)
+    }
+    expect(fixture.exportRecords.list(fixture.project.id)).toEqual([])
+
+    const customLayout = { bodyFontSize: 16, marginX: 40, marginY: 40 }
+    const result = await fixture.handlers[IpcChannels.exportsSnapshot]({
+      format: 'pdf',
+      pdfLayout: customLayout
+    })
+    if (!result.ok) {
+      throw new Error(`expected pdf export to succeed: ${JSON.stringify(result.error)}`)
+    }
+    const view = result.data as ExportResultView
+    expect(view).toMatchObject({ format: 'pdf', status: 'done' })
+    const manifest = JSON.parse(readFileSync(join(view.path, 'manifest.json'), 'utf8')) as {
+      pdfLayout: unknown
+    }
+    expect(manifest.pdfLayout).toEqual(customLayout)
+    const book = readFileSync(join(view.path, '测试项目.pdf'))
+    expect(book.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4')
+  })
+
   it('exports pdf canon snapshots and enforces the consistency gate through IPC', async () => {
     fixture.seedChapter('c1')
     commitChapterWithFacts(fixture, 'c1', [], '雨夜定稿正文。')

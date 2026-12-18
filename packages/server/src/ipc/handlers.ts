@@ -23,9 +23,9 @@ import {
   ConsistencyOverviewSchema,
   DeleteModelPriceInputSchema,
   DismissInboxManyInputSchema,
-  EXPORT_FORMATS,
   ExportArchiveInputSchema,
   ExportResultViewSchema,
+  ExportSnapshotInputSchema,
   FactCorrectionRequestSchema,
   GlobalBudgetInputSchema,
   GlobalBudgetViewSchema,
@@ -322,7 +322,6 @@ const DismissInboxIssueInput = z
 const VolumeReviewInput = z.object({ volumeId: z.string().min(1) }).strict()
 // All enum values are admitted so unsupported formats reach the service's
 // typed error instead of being flattened into a generic input error.
-const ExportSnapshotInput = z.object({ format: z.enum(EXPORT_FORMATS) }).strict()
 const CandidateIdInput = z.object({ candidateId: z.string().min(1) }).strict()
 const StoryDoctorProposeInput = z
   .object({ message: z.string().trim().min(1).max(2000) })
@@ -1221,7 +1220,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     ),
 
     [IpcChannels.exportsSnapshot]: handle(
-      ExportSnapshotInput,
+      ExportSnapshotInputSchema,
       ExportResultOutput,
       (input) => getRuntime().exportsService.exportSnapshot(input)
     ),
