@@ -156,6 +156,8 @@ export interface ProjectRegistryLike {
   setBackupPinned(backupId: string, pinned: boolean): void
   getBackupAutoBackup(): boolean
   setBackupAutoBackup(enabled: boolean): boolean
+  getBackupDailyIntervalDays(): number
+  setBackupDailyIntervalDays(days: number): number
   listRestoreAudit(projectId: string): RestoreAuditView[]
 }
 
@@ -843,7 +845,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       BackupAutoBackupViewSchema,
       () => {
         requireActiveProject()
-        return { autoBackup: deps.registry.getBackupAutoBackup() }
+        return {
+          autoBackup: deps.registry.getBackupAutoBackup(),
+          dailyIntervalDays: deps.registry.getBackupDailyIntervalDays()
+        }
       }
     ),
 
@@ -852,7 +857,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       BackupAutoBackupViewSchema,
       (input) => {
         requireActiveProject()
-        return { autoBackup: deps.registry.setBackupAutoBackup(input.autoBackup) }
+        return {
+          autoBackup: deps.registry.setBackupAutoBackup(input.autoBackup),
+          dailyIntervalDays: deps.registry.setBackupDailyIntervalDays(input.dailyIntervalDays)
+        }
       }
     ),
 

@@ -179,6 +179,8 @@ class FakeProjectRegistry implements ProjectRegistryLike {
     setBackupPinned: 0,
     getBackupAutoBackup: 0,
     setBackupAutoBackup: 0,
+    getBackupDailyIntervalDays: 0,
+    setBackupDailyIntervalDays: 0,
     listRestoreAudit: 0,
     getBackupListView: 0
   }
@@ -192,6 +194,7 @@ class FakeProjectRegistry implements ProjectRegistryLike {
   readonly deletedBackupIds: string[] = []
   readonly pinnedRequests: Array<{ backupId: string; pinned: boolean }> = []
   autoBackup = true
+  dailyIntervalDays = 1
   retention = 5
   readonly restoreAudits = new Map<string, import('@novel-studio/core').RestoreAuditView[]>()
   readonly backupViews = new Map<string, BackupListView>()
@@ -342,6 +345,17 @@ class FakeProjectRegistry implements ProjectRegistryLike {
   getBackupAutoBackup(): boolean {
     this.calls.getBackupAutoBackup += 1
     return this.autoBackup
+  }
+
+  getBackupDailyIntervalDays(): number {
+    this.calls.getBackupDailyIntervalDays += 1
+    return this.dailyIntervalDays
+  }
+
+  setBackupDailyIntervalDays(days: number): number {
+    this.calls.setBackupDailyIntervalDays += 1
+    this.dailyIntervalDays = days
+    return this.dailyIntervalDays
   }
 
   setBackupAutoBackup(enabled: boolean): boolean {
@@ -4853,32 +4867,49 @@ describe('createIpcHandlers', () => {
     expect(fixture.registry.pinnedRequests).toHaveLength(2)
   })
 
-  it('exposes and updates the automatic backup switch through the IPC envelope', async () => {
+  it('exposes and updates the automatic backup settings through the IPC envelope', async () => {
     expect(await fixture.handlers[IpcChannels.backupsGetAutoBackup](undefined)).toEqual({
       ok: true,
-      data: { autoBackup: true }
+      data: { autoBackup: true, dailyIntervalDays: 1 }
     })
-    expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup]({ autoBackup: false })).toEqual({
+    expect(
+      await fixture.handlers[IpcChannels.backupsSetAutoBackup]({
+        autoBackup: false,
+        dailyIntervalDays: 3
+      })
+    ).toEqual({
       ok: true,
-      data: { autoBackup: false }
+      data: { autoBackup: false, dailyIntervalDays: 3 }
     })
     expect(fixture.registry.autoBackup).toBe(false)
+    expect(fixture.registry.dailyIntervalDays).toBe(3)
     expect(await fixture.handlers[IpcChannels.backupsGetAutoBackup](undefined)).toEqual({
       ok: true,
-      data: { autoBackup: false }
+      data: { autoBackup: false, dailyIntervalDays: 3 }
     })
-    expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup]({ autoBackup: true })).toEqual({
+    expect(
+      await fixture.handlers[IpcChannels.backupsSetAutoBackup]({
+        autoBackup: true,
+        dailyIntervalDays: 1
+      })
+    ).toEqual({
       ok: true,
-      data: { autoBackup: true }
+      data: { autoBackup: true, dailyIntervalDays: 1 }
     })
 
     for (const payload of [
       undefined,
       {},
-      { autoBackup: 'no' },
-      { autoBackup: 0 },
-      { autoBackup: null },
-      { autoBackup: false, extra: true },
+      { autoBackup: 'no', dailyIntervalDays: 1 },
+      { autoBackup: 0, dailyIntervalDays: 1 },
+      { autoBackup: null, dailyIntervalDays: 1 },
+      { autoBackup: false },
+      { autoBackup: false, dailyIntervalDays: 0 },
+      { autoBackup: false, dailyIntervalDays: 31 },
+      { autoBackup: false, dailyIntervalDays: 1.5 },
+      { autoBackup: false, dailyIntervalDays: '3' },
+      { autoBackup: false, dailyIntervalDays: null },
+      { autoBackup: false, dailyIntervalDays: 2, extra: true },
       null
     ]) {
       expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup](payload)).toEqual(
@@ -4893,10 +4924,14 @@ describe('createIpcHandlers', () => {
     expect(await fixture.handlers[IpcChannels.backupsGetAutoBackup](undefined)).toEqual(
       NO_ACTIVE_PROJECT
     )
-    expect(await fixture.handlers[IpcChannels.backupsSetAutoBackup]({ autoBackup: false })).toEqual(
-      NO_ACTIVE_PROJECT
-    )
+    expect(
+      await fixture.handlers[IpcChannels.backupsSetAutoBackup]({
+        autoBackup: false,
+        dailyIntervalDays: 2
+      })
+    ).toEqual(NO_ACTIVE_PROJECT)
     expect(fixture.registry.autoBackup).toBe(true)
+    expect(fixture.registry.dailyIntervalDays).toBe(1)
   })
 
   it('lists restore audit rows for the active project through the IPC envelope', async () => {
