@@ -2775,7 +2775,38 @@ M24 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
 - **限制**：库级全局；UTC 自然日；只控制 `daily` 创建频率，不删除已有备份、不改变保留数量；
   `auto_open`/`auto_close` 仍随打开/关闭产生；不提供后台定时备份。
 - **M25+ 推迟**：独立后台定时备份、按项目覆盖、按 K 天保留旧备份、失败恢复审计等；其余同
-  §4.30 的 M24+ 列表中未在 M24 落地者。
+  §4.30 的 M24+ 列表中未在 M24 落地者（L0 评测基准已在 M25 落地，见 §4.32）。
+
+### 4.32 M25 L0 评测基准（eval harness）
+
+M25 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 保持 91；
+不改动任何生产服务，仅新增纯函数评测模块与测试。
+
+- **模块（`packages/server/src/eval/l0Benchmark.ts`）**：导出 `L0_BENCHMARK_RULES`（固定顺序
+  `contradiction`、`ability`、`item`、`dead`、`timeline`、`foreshadow_payoff`、
+  `foreshadow_overdue`）、类型 `L0BenchmarkRule`、`L0BenchmarkCase { id, rule, description,
+  expectedKeys, input }`、`L0BenchmarkRuleMetrics`、`L0BenchmarkReport`、`buildL0BenchmarkCases()`、
+  `runL0Benchmark(cases = buildL0BenchmarkCases())`。
+- **用例**：每规则 6 个缺陷用例（期望命中的精确 dedupKey 列表，长度为 1）+ 4 个对照片例
+  （`expectedKeys: []`），共 70 个；按索引变化实体 id、章节时间窗（`100 + index×20` 起 100 tick）、
+  故事时间与标题，全部确定性；缺陷覆盖：同主体同谓词不同对象/存活值冲突（精确有界区间）、未习得
+  能力使用、未持有物品使用、已死亡角色参与真实事件、事件超出章节范围、事实有效期倒置（起点晚于
+  终点）、无埋设回收、到期未回收；对照覆盖同值、不重叠区间、claim/梦境/回忆叙述、低置信度、
+  时间未知、截止未到/已回收/标题带空白差异等。
+- **指标**：`runL0` 输出的 dedupKey 数组；缺陷用例全部期望 key 出现 → `detected`；对照片例输出
+  任意问题 → `falsePositives`；所有用例实际问题总数 → `predictedPositives`；`recall =
+  detected / defectCases`、`falsePositiveRate = falsePositives / controlCases`、`precision =
+  predictedPositives === 0 ? 1 : detected / predictedPositives`、`exactRate = exactMatches /
+  totalCases`（排序后 key 集合完全一致计入 exactMatches）；比率 `Math.round(v×10000)/10000`，
+  零分母按 1；`rules` 始终按固定规则顺序输出。
+- **回归门禁**：根 `package.json` 脚本 `"eval:l0": "vitest run packages/server/src/eval/l0Benchmark.test.ts"`；
+  测试断言全部缺陷被检出（42/42）、0 误报、precision 1、70/70 完全匹配、分规则指标、确定性，以及
+  两个反例（错误期望 key → recall 41/42 = 0.9762、精确率 41/42 = 0.9762、exact 69/70；对照片例
+  注入缺陷输入 → falsePositives 1、precision 42/43 = 0.9767）。
+- **限制**：只评测纯 L0 规则；模板化合成用例；无 LLM/L1/L2/L3 评测、无报告持久化（评测设计
+  §13.7 的 L1 召回/误报与人工盲评部分仍推迟）。
+- **M26+ 推迟**：L1/LLM 评测、评测报告持久化/导出与历史对比、真实手稿样本；其余同 §4.31 的
+  M25+ 列表中未在 M25 落地者。
 
 ---
 

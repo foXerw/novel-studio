@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M24 每日备份间隔**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M25 L0 评测基准（eval harness）**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -97,13 +97,18 @@ M10 逐字节一致；PDF `manifest.json` 总是记录生效的 `pdfLayout`；�
 打开项目时创建 `daily`（否则创建 `auto_open`），K = 1 与既有“每个 UTC 日首份”行为完全一致；
 `BackupAutoBackupView`/`SetBackupAutoBackupInput` 与 `backups:getAutoBackup`/`backups:setAutoBackup`
 扩展 `dailyIntervalDays` 字段（IPC 保持 91，无 schema 迁移/新依赖），“备份与分享”页“启用自动备份”
-区域新增 `每日备份间隔（天）` 输入与本地校验（`请输入 1 到 30 之间的整数`），与开关一起保存。
+区域新增 `每日备份间隔（天）` 输入与本地校验（`请输入 1 到 30 之间的整数`），与开关一起保存
+之上，M25 再加入确定性 L0 评测基准（eval harness）：新增 `packages/server/src/eval/l0Benchmark.ts`，
+为 L0 的全部 7 条规则各生成 6 个注入缺陷用例（给出必须命中的 dedupKey）与 4 个干净对照用例
+（事实冲突、能力/物品来源、已死亡角色行动、事件越界/时间区间倒置、伏笔无埋设回收、伏笔逾期，共
+70 个确定性用例），调用纯函数 `runL0` 后统计总体与分规则的召回率、误报率、预测精确率与完全匹配
+率，`npm run eval:l0` 作为 L0 规则/抽取提示词的回归门禁（无生产逻辑/依赖/IPC/schema 改动）。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
-合并/实体进展线、评测 harness、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M25+。
+合并/实体进展线、规划结构编辑（增删/排序/重排）、系列/多窗口、备份锁定/独立于
+打开的后台定时备份、故事医生批量动作、userData 路径迁移/清理留待 M26+。
 
 ## 环境要求
 
@@ -2011,18 +2016,58 @@ npm run typecheck && npm test && npm run lint && npm run build
   PDF 字体选择/子集化、纸张尺寸/竖排/PDF-A、独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密、
   版式偏好持久化；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；跨服务商
   故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；故事医生批量动作（批量应用/
-  拒绝/取消）、评测 harness、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/
+  拒绝/取消）、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/
   Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；自动模型路由、按功能/按项目选择
   不同服务商、调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/自动拉取、成本告警/报表；
   导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/
   其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、
-  导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+  导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。（L0 评测
+  基准已在 M25 落地，见下节。）
 - **手动冒烟（M24，可选）**：见上方“手动冒烟（Electron）”步骤 51；本环境未执行 Electron 手动
   冒烟（不启动 Electron 且无真实 provider/key），M24 行为由 `registry.test.ts`、
   `handlers.test.ts`、`BackupPage.test.tsx` 与构建覆盖。
 
+## M25 范围与限制
+
+- **已实现（M25）**：确定性 L0 评测基准（`packages/server/src/eval/l0Benchmark.ts`，纯服务端/
+  无 DB/AI；IPC 保持 91，`project.db` v8、`library.db` v5，无新依赖）。
+  - **用例生成**：`buildL0BenchmarkCases()` 以固定顺序返回 70 个确定性用例（`L0_BENCHMARK_RULES`：
+    `contradiction`、`ability`、`item`、`dead`、`timeline`、`foreshadow_payoff`、
+    `foreshadow_overdue`，每规则 6 个注入缺陷 + 4 个干净对照），每组按索引变化实体 id、章节/故事
+    时间范围与标题；缺陷用例携带期望命中的精确 dedupKey，对照片例期望无任何问题（覆盖同值、
+    时间不重叠、传闻/claim、低置信度、梦境/回忆叙述、时间未知、期限未到/已回收/标题空白差异等
+    变体）。
+  - **指标（`runL0Benchmark(cases = buildL0BenchmarkCases())`）**：对每个用例调用 `runL0`，缺陷
+    用例所有期望 key 命中记为检出（recall），对照片例返回任意问题记为误报（falsePositiveRate），
+    汇总全部实际问题数为 `predictedPositives`、`precision = detected / predictedPositives`（无预测
+    时为 1），返回 key 集合与期望完全一致记为 `exactMatches`（exactRate）；比率四舍五入 4 位、
+    零分母按 1；输出总体与分规则 `L0BenchmarkRuleMetrics` 以及有序 `rules`。
+  - **回归门禁**：根 `package.json` 新增脚本 `npm run eval:l0`（运行
+    `vitest run packages/server/src/eval/l0Benchmark.test.ts`），测试断言基准当前达到 42/42 召回、
+    0 误报、42 预测精确率 1、70/70 完全匹配、分规则指标正确、重复运行结果一致，并用“错误期望
+    key”与“对照片例注入缺陷输入”两个反例验证指标计算会如实反映漏检与误报。
+- **测试**：新增 `packages/server/src/eval/l0Benchmark.test.ts` 4 个用例；`npm run eval:l0` 通过。
+  其余既有测试、core/server/ui 测试不变。
+- **限制与边界**：仅覆盖确定性 L0 规则（不评测 L1/L2/L3 语义审阅、抽取准确率或真实模型输出，
+  无 LLM 调用/人工盲评）；为合成模板化用例而非真实手稿分布；每次 L0 规则集合变化需同步维护
+  `L0_BENCHMARK_RULES` 与用例；指标只按 dedupKey 匹配，不评估问题文案/严重度以外的语义质量
+  （完全匹配可间接发现额外误报/漏报）；无历史趋势持久化或报告导出；不替代既有单元测试。
+- **M26+ 推迟**：L1/LLM 评测（真实模型回归、人工盲评基线）、评测报告持久化/导出与历史对比、
+  更多真实手稿样本；跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；
+  独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；
+  PDF 字体选择/子集化、纸张尺寸/竖排/PDF-A、独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密、
+  版式偏好持久化；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；故事医生
+  批量动作、规划结构编辑（新增/删除节点、排序/重排、beats 与状态）、规划/锚点/Bible 变更影响与
+  提案、分块重新生成、实体类型/别名编辑与合并；自动模型路由、调用前成本预估与 Token 上限、
+  多币种/汇率、价格档位预设/自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片
+  与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响
+  与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、
+  实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M25，可选）**：无界面与冒烟步骤变化；运行 `npm run eval:l0` 应看到 4 个评测用例
+  全部通过（本环境未执行 Electron 人工冒烟）。
+
 ## 设计与技术栈
 
-M1–M24 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M25 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
