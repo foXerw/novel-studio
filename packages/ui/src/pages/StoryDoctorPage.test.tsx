@@ -48,6 +48,7 @@ interface RenderOptions {
   apply?: UiApi['storyDoctor']['apply']
   reject?: UiApi['storyDoctor']['reject']
   undo?: UiApi['storyDoctor']['undo']
+  batch?: UiApi['storyDoctor']['batch']
   jobsGet?: UiApi['jobs']['get']
   cancel?: UiApi['jobs']['cancel']
 }
@@ -86,14 +87,16 @@ function renderPage(options: RenderOptions = {}) {
       makeJob({ id: jobId, type: 'story_doctor', status: 'running', progress: 0.4 })
     )
 
+  const batch = options.batch ?? vi.fn<UiApi['storyDoctor']['batch']>(async () => [])
+
   const api = mockApi({
-    storyDoctor: { runs, get, propose, apply, reject, undo },
+    storyDoctor: { runs, get, propose, apply, reject, undo, batch },
     jobs: { get: jobsGet, cancel: options.cancel }
   })
 
   render(<StoryDoctorPage api={api} onBack={onBack} />)
 
-  return { onBack, runs, get, propose, apply, reject, undo, jobsGet }
+  return { onBack, runs, get, propose, apply, reject, undo, batch, jobsGet }
 }
 
 function detailHead(): HTMLElement {
@@ -883,5 +886,253 @@ describe('StoryDoctorPage cancel', () => {
       expect(screen.queryByRole('button', { name: '取消生成' })).not.toBeInTheDocument()
     )
     expect(screen.getByRole('button', { name: SUBMIT_LABEL })).toBeEnabled()
+  })
+})
+
+describe('StoryDoctorPage batch actions', () => {
+  it('shows checkboxes only for proposed runs and toggles selection with select-all', async () => {
+    const runs = vi.fn<UiApi['storyDoctor']['runs']>(async () => [
+      makeRun({ id: 'run-1', message: '待处理一', status: 'proposed', createdAt: daysAgo(1) }),
+      makeRun({ id: 'run-2', message: '已应用二', status: 'applied', createdAt: daysAgo(2) }),
+      makeRun({ id: 'run-3', message: '待处理三', status: 'proposed', createdAt: daysAgo(3) })
+    ])
+    renderPage({ runs })
+
+    await screen.findByLabelText(FORM_LABEL)
+    const checkbox1 = screen.getByRole('checkbox', { name: '选择提案：待处理一' })
+    const checkbox3 = screen.getByRole('checkbox', { name: '选择提案：待处理三' })
+    expect(screen.queryByRole('checkbox', { name: '选择提案：已应用二' })).not.toBeInTheDocument()
+    const selectAll = screen.getByRole('checkbox', { name: '全选待处理提案' })
+    expect(screen.getByRole('group', { name: '批量操作' })).toBeInTheDocument()
+    expect(screen.getByText('已选 0 项')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '批量应用' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '批量拒绝' })).toBeDisabled()
+
+    fireEvent.click(checkbox1)
+    expect(checkbox1).toBeChecked()
+    expect(screen.getByText('已选 1 项')).toBeInTheDocument()
+    expect(selectAll).not.toBeChecked()
+    expect(screen.getByRole('button', { name: '批量应用' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '批量拒绝' })).toBeEnabled()
+
+    fireEvent.click(selectAll)
+    expect(selectAll).toBeChecked()
+    expect(checkbox1).toBeChecked()
+    expect(checkbox3).toBeChecked()
+    expect(screen.getByText('已选 2 项')).toBeInTheDocument()
+
+    fireEvent.click(selectAll)
+    expect(selectAll).not.toBeChecked()
+    expect(checkbox1).not.toBeChecked()
+    expect(checkbox3).not.toBeChecked()
+    expect(screen.getByText('已选 0 项')).toBeInTheDocument()
+  })
+
+  it('hides batch controls when there are no proposed runs', async () => {
+    renderPage({
+      runs: vi.fn(async () => [
+        makeRun({ id: 'run-1', message: '已应用', status: 'applied', createdAt: daysAgo(1) })
+      ])
+    })
+
+    await screen.findByLabelText(FORM_LABEL)
+    expect(screen.queryByRole('group', { name: '批量操作' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '批量应用' })).not.toBeInTheDocument()
+  })
+
+  it('batch-applies selected runs after inline confirmation and refreshes runs and detail', async () => {
+    let currentRuns = [
+      makeRun({ id: 'run-1', message: '待处理一', status: 'proposed', createdAt: daysAgo(1) }),
+      makeRun({ id: 'run-2', message: '待处理二', status: 'proposed', createdAt: daysAgo(2) })
+    ]
+    let applied = false
+    const runs = vi.fn<UiApi['storyDoctor']['runs']>(async () => currentRuns)
+    const get = vi.fn<UiApi['storyDoctor']['get']>(async ({ runId }) =>
+      makeDetail({ id: runId, status: applied ? 'applied' : 'proposed' })
+    )
+    const batch = vi.fn<UiApi['storyDoctor']['batch']>(async ({ runIds, action }) => {
+      expect(action).toBe('apply')
+      applied = true
+      currentRuns = currentRuns.map((run) =>
+        runIds.includes(run.id) ? { ...run, status: 'applied', resolvedAt: daysAgo(0) } : run
+      )
+      return currentRuns
+    })
+    renderPage({ runs, get, batch })
+
+    await screen.findByLabelText(FORM_LABEL)
+    fireEvent.click(screen.getByRole('button', { name: /待处理一/ }))
+    await screen.findByRole('button', { name: '应用修正' })
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择提案：待处理一' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择提案：待处理二' }))
+    expect(screen.getByText('已选 2 项')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '批量应用' }))
+    expect(
+      screen.getByText('确认应用选中的 2 条提案？将按顺序写入事实账本。')
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(
+      screen.queryByText('确认应用选中的 2 条提案？将按顺序写入事实账本。')
+    ).not.toBeInTheDocument()
+    expect(batch).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '批量应用' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认批量应用' }))
+
+    await waitFor(() =>
+      expect(batch).toHaveBeenCalledWith({ runIds: ['run-1', 'run-2'], action: 'apply' })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: '选择提案：待处理一' })).not.toBeInTheDocument()
+    )
+    expect(screen.queryByRole('group', { name: '批量操作' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('确认应用选中的 2 条提案？将按顺序写入事实账本。')
+    ).not.toBeInTheDocument()
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '应用修正' })).not.toBeInTheDocument()
+    )
+    const history = screen.getByRole('list', { name: '历史提案列表' })
+    expect(within(history).getAllByText('已应用')).toHaveLength(2)
+  })
+
+  it('batch-rejects selected runs after inline confirmation', async () => {
+    let currentRuns = [
+      makeRun({ id: 'run-1', message: '待处理一', status: 'proposed', createdAt: daysAgo(1) }),
+      makeRun({ id: 'run-2', message: '待处理二', status: 'proposed', createdAt: daysAgo(2) })
+    ]
+    const runs = vi.fn<UiApi['storyDoctor']['runs']>(async () => currentRuns)
+    const batch = vi.fn<UiApi['storyDoctor']['batch']>(async ({ runIds }) => {
+      currentRuns = currentRuns.map((run) =>
+        runIds.includes(run.id) ? { ...run, status: 'rejected', resolvedAt: daysAgo(0) } : run
+      )
+      return currentRuns
+    })
+    renderPage({ runs, batch })
+
+    await screen.findByLabelText(FORM_LABEL)
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择提案：待处理一' }))
+    fireEvent.click(screen.getByRole('button', { name: '批量拒绝' }))
+    expect(screen.getByText('确认拒绝选中的 1 条提案？')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByText('确认拒绝选中的 1 条提案？')).not.toBeInTheDocument()
+    expect(batch).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '批量拒绝' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认批量拒绝' }))
+
+    await waitFor(() => expect(batch).toHaveBeenCalledWith({ runIds: ['run-1'], action: 'reject' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: '选择提案：待处理一' })).not.toBeInTheDocument()
+    )
+    expect(screen.getByRole('checkbox', { name: '选择提案：待处理二' })).toBeEnabled()
+    expect(screen.getByRole('checkbox', { name: '选择提案：待处理二' })).not.toBeChecked()
+    expect(screen.getByText('已选 0 项')).toBeInTheDocument()
+    const history = screen.getByRole('list', { name: '历史提案列表' })
+    expect(within(history).getByText('已拒绝')).toBeInTheDocument()
+  })
+
+  it('shows a batch apply failure alert and keeps the selection', async () => {
+    const batch = vi.fn<UiApi['storyDoctor']['batch']>(async () => {
+      throw new Error('应用失败原因')
+    })
+    renderPage({
+      runs: vi.fn(async () => [
+        makeRun({ id: 'run-1', message: '待处理一', status: 'proposed', createdAt: daysAgo(1) })
+      ]),
+      batch
+    })
+
+    await screen.findByLabelText(FORM_LABEL)
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择提案：待处理一' }))
+    fireEvent.click(screen.getByRole('button', { name: '批量应用' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认批量应用' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('批量应用失败')
+    expect(alert).toHaveTextContent('应用失败原因')
+    expect(batch).toHaveBeenCalledWith({ runIds: ['run-1'], action: 'apply' })
+    expect(screen.getByRole('checkbox', { name: '选择提案：待处理一' })).toBeChecked()
+    expect(screen.queryByText('确认应用选中的 1 条提案？将按顺序写入事实账本。')).not.toBeInTheDocument()
+  })
+
+  it('disables batch controls while pending and re-enables them after a failed batch', async () => {
+    let rejectBatch: (error: Error) => void = () => {}
+    const batch = vi.fn<UiApi['storyDoctor']['batch']>(
+      () =>
+        new Promise((_, reject) => {
+          rejectBatch = reject
+        })
+    )
+    renderPage({
+      runs: vi.fn(async () => [
+        makeRun({ id: 'run-1', message: '待处理一', status: 'proposed', createdAt: daysAgo(1) }),
+        makeRun({ id: 'run-2', message: '待处理二', status: 'proposed', createdAt: daysAgo(2) })
+      ]),
+      batch
+    })
+
+    await screen.findByLabelText(FORM_LABEL)
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择提案：待处理一' }))
+    fireEvent.click(screen.getByRole('button', { name: '批量拒绝' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认批量拒绝' }))
+
+    expect(await screen.findByText('正在批量拒绝提案…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '批量应用' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '批量拒绝' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: '选择提案：待处理二' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '取消' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: SUBMIT_LABEL })).toBeDisabled()
+
+    await act(async () => {
+      rejectBatch(new Error('批量拒绝原因'))
+    })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('批量拒绝失败')
+    expect(alert).toHaveTextContent('批量拒绝原因')
+    expect(screen.queryByText('确认拒绝选中的 1 条提案？')).not.toBeInTheDocument()
+    expect(screen.getByText('已选 1 项')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '批量拒绝' })).toBeEnabled()
+    expect(screen.getByRole('checkbox', { name: '选择提案：待处理二' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: SUBMIT_LABEL })).toBeEnabled()
+  })
+
+  it('prunes selected runs that are no longer proposed after a single action', async () => {
+    let applied = false
+    const runs = vi.fn<UiApi['storyDoctor']['runs']>(async () => [
+      makeRun({
+        id: 'run-1',
+        message: '待处理一',
+        status: applied ? 'applied' : 'proposed',
+        createdAt: daysAgo(1)
+      }),
+      makeRun({ id: 'run-2', message: '待处理二', status: 'proposed', createdAt: daysAgo(2) })
+    ])
+    const get = vi.fn<UiApi['storyDoctor']['get']>(async ({ runId }) =>
+      makeDetail({ id: runId, status: runId === 'run-1' && applied ? 'applied' : 'proposed' })
+    )
+    const apply = vi.fn<UiApi['storyDoctor']['apply']>(async ({ runId }) => {
+      applied = true
+      return makeDetail({ id: runId, status: 'applied', proposals: [], impacts: [] })
+    })
+    renderPage({ runs, get, apply })
+
+    await screen.findByLabelText(FORM_LABEL)
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择提案：待处理一' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择提案：待处理二' }))
+    expect(screen.getByText('已选 2 项')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /待处理一/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '应用修正' }))
+    await waitFor(() => expect(apply).toHaveBeenCalledWith({ runId: 'run-1' }))
+
+    await waitFor(() =>
+      expect(screen.queryByRole('checkbox', { name: '选择提案：待处理一' })).not.toBeInTheDocument()
+    )
+    expect(screen.getByText('已选 1 项')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '选择提案：待处理二' })).toBeChecked()
   })
 })

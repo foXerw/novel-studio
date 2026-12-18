@@ -3,6 +3,7 @@ import type {
   ImpactSeverity,
   JobRecord,
   JobStatus,
+  StoryDoctorBatchAction,
   StoryDoctorProposalView,
   StoryDoctorRunDetailView,
   StoryDoctorRunStatus,
@@ -176,6 +177,10 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
   const [reloadError, setReloadError] = useState<string | null>(null)
   const [actionBusy, setActionBusy] = useState<ActionKind | null>(null)
   const [actionError, setActionError] = useState<ActionError | null>(null)
+  const [selectedForBatch, setSelectedForBatch] = useState<string[]>([])
+  const [batchConfirm, setBatchConfirm] = useState<StoryDoctorBatchAction | null>(null)
+  const [batchBusy, setBatchBusy] = useState<StoryDoctorBatchAction | null>(null)
+  const [batchError, setBatchError] = useState<ActionError | null>(null)
   const handledJobRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
   const messageId = useId()
@@ -208,6 +213,19 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
       active = false
     }
   }, [api, runsAttempt])
+
+  // Drop selected ids that are no longer proposed (e.g. after a single action,
+  // a batch, or a refreshed history list).
+  useEffect(() => {
+    if (runsState.status !== 'ready') return
+    const proposedIds = new Set(
+      runsState.runs.filter((run) => run.status === 'proposed').map((run) => run.id)
+    )
+    setSelectedForBatch((prev) => {
+      const next = prev.filter((id) => proposedIds.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [runsState])
 
   // Detail follows the selected run. Clicking retry bumps detailAttempt so the
   // same selection can be fetched again after an error.
@@ -405,9 +423,67 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
     }
   }
 
+  function toggleRunSelection(runId: string) {
+    setSelectedForBatch((prev) =>
+      prev.includes(runId) ? prev.filter((id) => id !== runId) : [...prev, runId]
+    )
+    setBatchError(null)
+    setBatchConfirm(null)
+  }
+
+  function toggleSelectAllProposed() {
+    if (allProposedSelected) {
+      setSelectedForBatch([])
+    } else {
+      setSelectedForBatch(proposedRuns.map((run) => run.id))
+    }
+    setBatchError(null)
+    setBatchConfirm(null)
+  }
+
+  async function handleBatch(action: StoryDoctorBatchAction) {
+    if (busy || selectedBatchIds.length === 0) return
+    const runIds = selectedBatchIds
+    setBatchBusy(action)
+    setBatchError(null)
+    setReloadError(null)
+
+    try {
+      const refreshed = await api.storyDoctor.batch({ runIds, action })
+      if (!mountedRef.current) return
+      setRunsState({ status: 'ready', runs: refreshed })
+      setSelectedForBatch([])
+      setBatchConfirm(null)
+      if (selectedRunId !== null && runIds.includes(selectedRunId)) {
+        setDetailAttempt((value) => value + 1)
+      }
+    } catch (error) {
+      if (!mountedRef.current) return
+      setBatchError({
+        label: action === 'apply' ? '批量应用失败' : '批量拒绝失败',
+        message: errorMessage(error)
+      })
+      setBatchConfirm(null)
+    } finally {
+      if (mountedRef.current) setBatchBusy(null)
+    }
+  }
+
   const runs = runsState.status === 'ready' ? runsState.runs : []
   const detail = detailState.status === 'ready' ? detailState.detail : null
-  const busy = proposeLive || actionBusy !== null
+  const busy = proposeLive || actionBusy !== null || batchBusy !== null
+  const proposedRuns = runs.filter((run) => run.status === 'proposed')
+  const selectedBatchIds = proposedRuns
+    .filter((run) => selectedForBatch.includes(run.id))
+    .map((run) => run.id)
+  const selectedCount = selectedBatchIds.length
+  const allProposedSelected = proposedRuns.length > 0 && selectedCount === proposedRuns.length
+
+  useEffect(() => {
+    if (selectedCount === 0 && batchConfirm !== null) {
+      setBatchConfirm(null)
+    }
+  }, [selectedCount, batchConfirm])
 
   const railItems: RailItem[] = [
     { id: 'studio', label: '章节工作室', onSelect: onBack },
@@ -452,6 +528,15 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
           <div className="alert-body">
             <strong>{actionError.label}</strong>
             <p>{actionError.message}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {batchError !== null ? (
+        <div className="alert alert-danger" role="alert">
+          <div className="alert-body">
+            <strong>{batchError.label}</strong>
+            <p>{batchError.message}</p>
           </div>
         </div>
       ) : null}
@@ -613,6 +698,69 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
                 <h2 id={historyHeadingId} className="doctor-section-title">
                   历史提案
                 </h2>
+                {proposedRuns.length > 0 ? (
+                  <>
+                    <div className="doctor-bulk" role="group" aria-label="批量操作">
+                      <label className="doctor-bulk-select">
+                        <input
+                          type="checkbox"
+                          checked={allProposedSelected}
+                          disabled={busy}
+                          onChange={toggleSelectAllProposed}
+                        />
+                        全选待处理提案
+                      </label>
+                      <span className="doctor-bulk-count">{`已选 ${selectedCount} 项`}</span>
+                      <Button
+                        size="sm"
+                        disabled={selectedCount === 0 || busy || batchConfirm !== null}
+                        onClick={() => setBatchConfirm('apply')}
+                      >
+                        批量应用
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={selectedCount === 0 || busy || batchConfirm !== null}
+                        onClick={() => setBatchConfirm('reject')}
+                      >
+                        批量拒绝
+                      </Button>
+                      {batchBusy !== null ? (
+                        <span className="doctor-note" role="status">
+                          {batchBusy === 'apply' ? '正在批量应用修正…' : '正在批量拒绝提案…'}
+                        </span>
+                      ) : null}
+                    </div>
+                    {batchConfirm !== null && selectedCount > 0 ? (
+                      <div className="backup-confirm doctor-batch-confirm">
+                        <span>
+                          {batchConfirm === 'apply'
+                            ? `确认应用选中的 ${selectedCount} 条提案？将按顺序写入事实账本。`
+                            : `确认拒绝选中的 ${selectedCount} 条提案？`}
+                        </span>
+                        <div className="backup-actions">
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                              void handleBatch(batchConfirm)
+                            }}
+                          >
+                            {batchConfirm === 'apply' ? '确认批量应用' : '确认批量拒绝'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={batchBusy !== null}
+                            onClick={() => setBatchConfirm(null)}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
                 {runs.length === 0 ? (
                   <p className="doctor-empty">还没有故事医生提案。</p>
                 ) : (
@@ -621,6 +769,16 @@ export function StoryDoctorPage({ api, onBack }: StoryDoctorPageProps) {
                       const selected = run.id === selectedRunId
                       return (
                         <li key={run.id} className="doctor-run-item">
+                          {run.status === 'proposed' ? (
+                            <input
+                              type="checkbox"
+                              className="doctor-run-select"
+                              aria-label={`选择提案：${run.message}`}
+                              checked={selectedBatchIds.includes(run.id)}
+                              disabled={busy}
+                              onChange={() => toggleRunSelection(run.id)}
+                            />
+                          ) : null}
                           <button
                             type="button"
                             className={selected ? 'doctor-run active' : 'doctor-run'}

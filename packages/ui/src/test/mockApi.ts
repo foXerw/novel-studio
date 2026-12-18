@@ -996,6 +996,7 @@ export interface MockStoryDoctorOverrides {
   apply?: UiApi['storyDoctor']['apply']
   reject?: UiApi['storyDoctor']['reject']
   undo?: UiApi['storyDoctor']['undo']
+  batch?: UiApi['storyDoctor']['batch']
 }
 
 export interface MockChaptersOverrides {
@@ -1458,6 +1459,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
           proposals: [],
           impacts: []
         })),
+    batch: storyDoctor.batch ?? (async () => []),
     undo:
       storyDoctor.undo ??
       (async ({ runId }) =>

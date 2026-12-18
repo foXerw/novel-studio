@@ -567,6 +567,12 @@ const INVOCATIONS: Invocation[] = [
     payload: { runId: 'run-1' }
   },
   {
+    name: 'storyDoctor.batch',
+    run: (api) => api.storyDoctor.batch({ runIds: ['run-1', 'run-2'], action: 'apply' }),
+    channel: 'storyDoctor:batch',
+    payload: { runIds: ['run-1', 'run-2'], action: 'apply' }
+  },
+  {
     name: 'ai.deleteProvider',
     run: (api) => api.ai.deleteProvider({ providerId: 'p1' }),
     channel: 'ai:deleteProvider',

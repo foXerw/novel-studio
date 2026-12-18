@@ -171,6 +171,7 @@ export interface UiApi {
     apply(input: IpcInput<'storyDoctor:apply'>): Promise<IpcOutput<'storyDoctor:apply'>>
     reject(input: IpcInput<'storyDoctor:reject'>): Promise<IpcOutput<'storyDoctor:reject'>>
     undo(input: IpcInput<'storyDoctor:undo'>): Promise<IpcOutput<'storyDoctor:undo'>>
+    batch(input: IpcInput<'storyDoctor:batch'>): Promise<IpcOutput<'storyDoctor:batch'>>
   }
   facts: {
     correct(input: IpcInput<'facts:correct'>): Promise<IpcOutput<'facts:correct'>>
@@ -329,7 +330,8 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       get: (input) => call('storyDoctor:get', input),
       apply: (input) => call('storyDoctor:apply', input),
       reject: (input) => call('storyDoctor:reject', input),
-      undo: (input) => call('storyDoctor:undo', input)
+      undo: (input) => call('storyDoctor:undo', input),
+      batch: (input) => call('storyDoctor:batch', input)
     },
     facts: {
       correct: (input) => call('facts:correct', input)
