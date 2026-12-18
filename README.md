@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M30 故事医生批量应用 / 批量拒绝**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M31 月度 Token 上限**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -133,13 +133,22 @@ PDF 导出 manifest 与版式偏好返回值始终包含生效纸张（缺省/�
 非待处理 `只能处理待处理的提案`）后返回刷新后的提案摘要列表；故事医生页在历史提案中为待处理项新增
 复选框、“全选待处理提案”、“已选 N 项”与“批量应用/批量拒绝”按钮及内联确认（应用确认含写入事实账本
 提示），成功后按服务端结果刷新列表并重取受影响的选中详情，失败显示 `批量应用失败`/`批量拒绝失败`
-告警并保留选择，非待处理项不显示复选框。
+告警并保留选择，非待处理项不显示复选框，M31 再加入月度 Token 上限：`GlobalBudgetView` / `GlobalBudgetInput` /
+`SaveProjectBudgetInput` 新增 `monthlyTokenLimit`（0–1000000000 的整数或 null），`BudgetOverviewView` 新增
+`tokensUsed`、`projectTokenLimitOverride`、`globalMonthlyTokenLimit`、`effectiveTokenLimit`、`overTokenLimit`；
+全局上限存于 `library.db.app_settings` 的 `budget.monthlyTokenLimit`，项目覆盖存于
+`project.ai_settings_json.budget.monthlyTokenLimit`（与预算金额一起合并/清除并保留其它键），`tokensUsed` 为本月
+项目 `input_tokens + output_tokens` 之和；`assertCanCall` 在阻断模式下先检查金额预算、再检查 Token 上限
+（`BUDGET_EXCEEDED`，`本月 AI Token 已用尽（已用 X / 上限 Y tokens），本次调用已阻止`），提醒模式永不阻断，
+未定价调用的 Token 仍计入上限；设置页“全局预算”新增 `全局月度 Token 上限（tokens）`，成本与预算页显示
+`本月 Token 使用` / `有效 Token 上限` 与合并状态（`已超出预算`、`已超出 Token 上限`、`已超出预算，已超出 Token 上限`，
+阻断模式追加 `，新的 AI 调用将被阻止`），项目预算卡片新增 `项目月度 Token 上限（tokens）` 并与预算金额一并保存。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
-调用前成本预估/Token 上限、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
+调用前成本预估、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、userData 路径迁移/清理留待 M31+。
+打开的后台定时备份、userData 路径迁移/清理留待 M32+。
 
 ## 环境要求
 
@@ -562,7 +571,15 @@ npm run typecheck && npm test && npm run lint && npm run build
     提案详情同步刷新；对剩余待处理提案勾选后点“批量拒绝”并“确认批量拒绝”，确认状态变为“已拒绝”且
     事实账本未被修改；模拟失败（如选中已被其他窗口处理的提案）确认显示 `批量应用失败`/`批量拒绝失败`
     + 原因并保留已选。
-57. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+57. M31 月度 Token 上限：在“设置”页“全局预算”确认新增 `全局月度 Token 上限（tokens）` 输入（初始为空表示
+    不限制）；依次输入 `1.5`、`-1`、`1000000001` 点“保存预算”，确认显示 `保存失败` 与
+    `Token 上限必须是 0 到 1000000000 之间的整数` 且未保存；输入 `1000` 并选择“阻断”保存，确认回填 1000；
+    打开项目“成本与预算”页确认概览显示 `本月 Token 使用 N`、`有效 Token 上限 1,000`，项目预算卡片显示
+    全局 Token 上限提示；在 `项目月度 Token 上限（tokens）` 填 5000 与预算金额一并保存，确认回填 5000 且
+    概览的有效 Token 上限刷新为 `5,000`；把项目 Token 上限清空并保存，确认恢复跟随全局的 `1,000`；累计本月
+    Token 达到或超过上限后，在阻断模式下发起一次 AI 生成，确认任务以
+    `本月 AI Token 已用尽（已用 X / 上限 Y tokens），本次调用已阻止` 失败且未调用模型，提醒模式下允许调用。
+58. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2347,7 +2364,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   实体类型/别名编辑与合并；按功能选择不同服务商、自动模型路由、跨服务商故障切换/降级、按功能重试策略、
   `Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/导出/历史对比；独立后台定时备份、
   按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；L1 裁剪明细持久化与展示
-  （`droppedFor`）、预算配置项、精确 tokenizer；调用前成本预估与 Token 上限、多币种/汇率、价格档位预设/
+  （`droppedFor`）、预算配置项、精确 tokenizer；调用前成本预估（月度 Token 上限已在 M31 落地，见下节）、多币种/汇率、价格档位预设/
   自动拉取、成本告警/报表；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；
   ZIP 加密/分卷/其它压缩算法；横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、
   字体选择/子集化、独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归
@@ -2357,8 +2374,54 @@ npm run typecheck && npm test && npm run lint && npm run build
   （不启动 Electron 且无真实 provider/key），M30 行为由 `storyDoctorRepository.test.ts`、
   `storyDoctorService.test.ts`、`handlers.test.ts`、`StoryDoctorPage.test.tsx`、`api.test.ts` 与构建覆盖。
 
+## M31 范围与限制
+
+- **已实现（M31）**：月度 Token 上限（IPC 保持 99，无 schema 迁移/新依赖）。
+  - **契约（core）**：`GlobalBudgetView` / `GlobalBudgetInput` / `SaveProjectBudgetInput` 新增必填
+    `monthlyTokenLimit: number | null`；`BudgetOverviewView` 新增 `tokensUsed`（本月项目 input+output tokens）、
+    `projectTokenLimitOverride`、`globalMonthlyTokenLimit`、`effectiveTokenLimit`、`overTokenLimit`；
+    schema 使用 `BudgetTokenLimitSchema`（整数 0–1,000,000,000，可为 null），`tokensUsed` 为非负整数。
+  - **服务（`BudgetService`）**：全局上限写入 `app_settings` 键 `budget.monthlyTokenLimit`（缺失/损坏/越界读作
+    null）；项目覆盖写入 `project.ai_settings_json.budget.monthlyTokenLimit`（与 `monthlyLimit` 合并，清空时逐键删除，
+    `budget` 为空对象时移除并保留 `modelOverrides` 等其它键）；非法值抛 `INVALID_INPUT('Token 上限必须是 0 到 1000000000 之间的整数')`
+    且不写入；`tokensUsed` 汇总当月项目用量行 `input_tokens + output_tokens`（缓存 token 属于输入，不重复计入）；
+    `effectiveTokenLimit = 项目覆盖 ?? 全局上限`，`overTokenLimit = effectiveTokenLimit !== null && tokensUsed >= effectiveTokenLimit`
+    （上限 0 视为立即超出）；`assertCanCall` 仅在阻断模式下阻断：先抛出金额预算消息（保持既有优先级），再抛出
+    `BUDGET_EXCEEDED` 的 Token 消息 `本月 AI Token 已用尽（已用 <已用> / 上限 <上限> tokens），本次调用已阻止`；
+    提醒模式永不阻断，未定价调用虽不计花费但 Token 仍计入上限。
+  - **IPC 处理器**：`budget:saveProject` 同时传入 `monthlyLimit` 与 `monthlyTokenLimit`；`budget:getGlobal` /
+    `budget:getOverview` 返回新增字段（经严格 schema 校验），畸形载荷返回 `INVALID_INPUT('输入参数无效')`。
+  - **界面（`SettingsPage` / `BudgetPage`）**：设置页全局预算卡片新增 `全局月度 Token 上限（tokens）` 输入
+    （留空不限制，本地校验整数 0–1,000,000,000，非法显示 `保存失败` + `Token 上限必须是 0 到 1000000000 之间的整数`
+    且不调用 API；保存请求携带 `monthlyTokenLimit`，成功后与全局预算输入一并回填）。成本与预算页概览新增
+    `本月 Token 使用 <formatTokens>` 与 `有效 Token 上限 <formatTokens | 未设置 Token 上限>`；状态文案覆盖
+    `已超出预算` / `已超出 Token 上限` / 两者并列（阻断模式追加 `，新的 AI 调用将被阻止`）；项目预算卡片新增
+    `项目月度 Token 上限（tokens）` 输入与全局 Token 上限提示，与预算金额由一个 `保存项目预算` 按钮一并提交并在
+    成功后回填，本地非法输入按字段显示对应校验消息。
+- **测试**：core `schemas.test.ts` 更新预算视图/输入夹具并新增 token 字段合法/非法用例（负值、小数、越界、字符串、
+  缺字段）；server `budget.test.ts` 24 个用例（全局 token 上限持久化/损坏回退/非法拒绝、项目 token 覆盖合并/部分清除/
+  校验、overview token 聚合/继承/覆盖/上限 0、assertCanCall token 阻断/提醒/覆盖/未定价计入/金额优先、消息 helper）；
+  `budgetGuard.test.ts` +1（token 阻断、提醒放行与项目覆盖解除）；`handlers.test.ts` 预算用例改写并 +1（token 往返、
+  非法载荷、部分清除、预算任务 Token 阻断消息）；`m11Flow`/`m15Flow` 同步载荷与期望；UI `SettingsPage.test.tsx`、
+  `BudgetPage.test.tsx`（+1 用例：token 超限状态与双超限组合）及 `mockApi.ts` 工厂/默认实现、`api.test.ts` 载荷更新。
+- **限制与边界**：Token 上限按月（UTC）统计项目 `input + output` tokens，缓存 token 不单独计入；与金额预算共用
+  `warn`/`block` 处理方式；不支持里程/按功能/按服务商的独立 Token 上限；不提供调用前成本预估、多币种、告警或图表报表；
+  已进行中的调用不会中断。
+- **M32+ 推迟**：调用前成本预估、多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按服务商的 Token 上限；
+  跨父节点移动/拖拽排序、结构编辑撤销/重做、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；
+  按功能选择不同服务商、自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；
+  L1/LLM 评测与评测报告持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、
+  恢复失败尝试审计、恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；导入时
+  AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；
+  横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/
+  目录页/书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、
+  导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M31，可选）**：见上方“手动冒烟（Electron）”步骤 57；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M31 行为由 `budget.test.ts`、`budgetGuard.test.ts`、`handlers.test.ts`、
+  `SettingsPage.test.tsx`、`BudgetPage.test.tsx`、`api.test.ts` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M30 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M31 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

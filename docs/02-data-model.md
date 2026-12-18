@@ -2938,7 +2938,38 @@ M30 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
 - **限制**：单批最多 50 条、仅 `apply`/`reject`；批量应用串行 all-or-nothing，无逐条预校验或影响预览；
   无整批撤销/恢复；无筛选/分页。
 - **M31+ 推迟**：批量故事医生筛选/分页与整批撤销；跨父节点移动/拖拽排序、撤销/重做；其余同 §4.36 的 M30+
-  列表中未在 M30 落地者。
+  列表中未在 M30 落地者（月度 Token 上限已在 M31 落地，见 §4.38）。
+
+### 4.38 M31 月度 Token 上限
+
+M31 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5）、不新增依赖，IPC 保持 99。
+
+- **存储**：全局上限存于 `library.db.app_settings` 键 `budget.monthlyTokenLimit`（JSON 整数或 `null`）；项目覆盖存于
+  `project.ai_settings_json.budget.monthlyTokenLimit`（与 `budget.monthlyLimit` 同对象，合并写入并保留 `note` 等
+  其它键；逐键清除，`budget` 为空时移除该键且保留 `modelOverrides`/`providerId` 等）。缺失、损坏、非整数或越界
+  （< 0、> 1,000,000,000）的已存值读取为 `null`。
+- **契约（core）**：`GlobalBudgetView` / `GlobalBudgetInput` / `SaveProjectBudgetInput` 新增必填
+  `monthlyTokenLimit: number | null`（schema：`BudgetTokenLimitSchema = z.number().int().min(0).max(1_000_000_000)`）；
+  `BudgetOverviewView` 新增 `tokensUsed: number`（非负整数）、`projectTokenLimitOverride`、`globalMonthlyTokenLimit`、
+  `effectiveTokenLimit`（均 token limit 或 null）、`overTokenLimit: boolean`。
+- **服务（`BudgetService`）**：`getGlobal` 返回 `monthlyTokenLimit`；`setGlobal` 校验金额（`BUDGET_INVALID_MESSAGE`）、
+  Token 上限（`INVALID_INPUT('Token 上限必须是 0 到 1000000000 之间的整数')`）与处理方式后一次事务写入三个键；
+  `getProjectTokenOverride` / `setProjectOverride(projectDb, monthlyLimit, monthlyTokenLimit)`；`getOverview` 中
+  `tokensUsed = Σ(input_tokens + output_tokens)`（缓存 token 不重复计入），`effectiveTokenLimit = 项目覆盖 ?? 全局上限`，
+  `overTokenLimit = effectiveTokenLimit !== null && tokensUsed >= effectiveTokenLimit`（上限 0 立即超出）；
+  `assertCanCall` 仅在 `block` 模式下阻断：金额超限优先抛既有消息，其次 Token 超限抛
+  `BUDGET_EXCEEDED('本月 AI Token 已用尽（已用 <tokensUsed> / 上限 <effectiveTokenLimit> tokens），本次调用已阻止')`；
+  `warn` 模式永不阻断；未定价调用的 Token 仍计入 `tokensUsed`。
+- **IPC 处理器**：`budget:setGlobal` / `budget:saveProject` 经 core 严格 schema 校验（缺 `monthlyTokenLimit`、非法值 →
+  `INVALID_INPUT('输入参数无效')`），`budget:saveProject` 同时传入两个上限；`budget:getGlobal` / `budget:getOverview`
+  输出新增字段。
+- **界面**：设置页全局预算卡片新增 `全局月度 Token 上限（tokens）` 输入（留空不限制、整数校验、保存/回填）；
+  成本与预算页新增 `本月 Token 使用` / `有效 Token 上限` 统计、合并状态文案与 `项目月度 Token 上限（tokens）` 输入
+  （与预算金额一并保存、按字段本地校验并回填）。
+- **限制**：仅按月（UTC）项目级汇总，与金额预算共用 `warn`/`block`；不支持按功能/服务商上限、调用前预估、多币种、
+  告警或报表；不中断进行中的调用。
+- **M32+ 推迟**：调用前成本预估、多币种/汇率、按功能或按服务商 Token 上限、成本告警/报表；其余同 §4.37 的 M31+
+  列表中未在 M31 落地者。
 
 ---
 
