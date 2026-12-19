@@ -510,12 +510,24 @@ export interface L1ContextTrimDropped {
   styleProfile: boolean
 }
 
+/** Human-readable identifiers of trimmed L1 context items, grouped by section (M36). */
+export interface L1ContextTrimDroppedItems {
+  recentSummaries: string[]
+  foreshadows: string[]
+  claims: string[]
+  knowledge: string[]
+  worldFacts: string[]
+  anchors: string[]
+}
+
 /** Budget outcome of the L1 prompt build for one review run (M32). */
 export interface L1ContextTrimView {
   budgetTokens: number
   estimatedTokens: number
   trimmed: boolean
   dropped: L1ContextTrimDropped
+  /** Dropped item labels; absent on trims persisted before M36. */
+  droppedItems?: L1ContextTrimDroppedItems
 }
 
 /** One persisted review run shown with the chapter review panel. */

@@ -64,6 +64,7 @@ import type {
   ExportSnapshotInput,
   PdfLayoutOptions,
   RestoreAuditView,
+  L1ContextTrimDroppedItems,
   L1ContextTrimView,
   ReviewRunView,
   SaveModelPriceInput,
@@ -160,6 +161,7 @@ import {
   PdfLayoutOptionsSchema,
   RestoreAuditViewSchema,
   L1ContextTrimDroppedSchema,
+  L1ContextTrimDroppedItemsSchema,
   L1ContextTrimViewSchema,
   ReviewRunViewSchema,
   SaveModelPriceInputSchema,
@@ -652,6 +654,24 @@ const validL1ContextTrim: L1ContextTrimView = {
   }
 }
 
+const validDroppedItems: L1ContextTrimDroppedItems = {
+  recentSummaries: ['第 1 章《第一章 雨夜》', '第 2 章《第二章 无光之城》'],
+  foreshadows: ['青铜钥匙的秘密'],
+  claims: [],
+  knowledge: [
+    '角色：林昼（entity-1）；目标：无；内容：影拥有王国记忆',
+    '角色：林昼（entity-1）；目标：无；内容：进入无光之城',
+    '角色：林昼（entity-1）；目标：无；内容：钥匙发光'
+  ],
+  worldFacts: [
+    '主体：林昼（entity-1）；谓词：has_ability；对象：无；值：看见灵视',
+    '主体：林昼（entity-1）；谓词：located_at；对象：无；值：钟楼',
+    '主体：影（entity-2）；谓词：knows；对象：无；值：王国真相',
+    '主体：林昼（entity-1）；谓词：has_item；对象：无；值：青铜钥匙'
+  ],
+  anchors: ['雨夜初遇']
+}
+
 const validReviewRunView: ReviewRunView = {
   id: 'review-run-1',
   layer: 'L1',
@@ -1110,6 +1130,17 @@ describe('ReviewRunViewSchema', () => {
     ).toMatchObject({ trimmed: false })
   })
 
+  it('accepts dropped item details on a trim summary and keeps legacy trims valid', () => {
+    const withItems: L1ContextTrimView = { ...validL1ContextTrim, droppedItems: validDroppedItems }
+    expect(L1ContextTrimViewSchema.parse(withItems)).toEqual(withItems)
+    expect(L1ContextTrimDroppedItemsSchema.parse(validDroppedItems)).toEqual(validDroppedItems)
+
+    const legacy = { ...validL1ContextTrim }
+    const parsedLegacy = L1ContextTrimViewSchema.parse(legacy)
+    expect(parsedLegacy).toEqual(legacy)
+    expect('droppedItems' in parsedLegacy).toBe(false)
+  })
+
   it('rejects negative tokens, unknown statuses, and malformed context trims', () => {
     expect(ReviewRunViewSchema.safeParse({ ...validReviewRunView, inputTokens: -1 }).success).toBe(
       false
@@ -1130,6 +1161,20 @@ describe('ReviewRunViewSchema', () => {
       { ...validL1ContextTrim, dropped: { recentSummaries: 0 } },
       { ...validL1ContextTrim, extra: true },
       { ...validL1ContextTrim, dropped: null },
+      { ...validL1ContextTrim, droppedItems: null },
+      { ...validL1ContextTrim, droppedItems: { ...validDroppedItems, anchors: '雨夜初遇' } },
+      { ...validL1ContextTrim, droppedItems: { ...validDroppedItems, foreshadows: [1] } },
+      {
+        ...validL1ContextTrim,
+        droppedItems: {
+          recentSummaries: [],
+          foreshadows: [],
+          claims: [],
+          knowledge: [],
+          worldFacts: []
+        }
+      },
+      { ...validL1ContextTrim, droppedItems: { ...validDroppedItems, extra: [] } },
       'none'
     ]
     for (const trim of invalidTrims) {
@@ -1142,6 +1187,9 @@ describe('ReviewRunViewSchema', () => {
     ).toBe(false)
     expect(
       L1ContextTrimDroppedSchema.safeParse({ ...validL1ContextTrim.dropped, knowledge: -2 }).success
+    ).toBe(false)
+    expect(
+      L1ContextTrimDroppedItemsSchema.safeParse({ ...validDroppedItems, claims: [null] }).success
     ).toBe(false)
   })
 })

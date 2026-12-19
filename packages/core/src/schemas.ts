@@ -161,6 +161,7 @@ import type {
   ReviewInboxVolumeView,
   ReviewIssueView,
   L1ContextTrimDropped,
+  L1ContextTrimDroppedItems,
   L1ContextTrimView,
   ReviewRunView,
   BackupAutoBackupView,
@@ -831,12 +832,24 @@ export const L1ContextTrimDroppedSchema: z.ZodType<L1ContextTrimDropped> = z
   })
   .strict()
 
+export const L1ContextTrimDroppedItemsSchema: z.ZodType<L1ContextTrimDroppedItems> = z
+  .object({
+    recentSummaries: z.array(z.string()),
+    foreshadows: z.array(z.string()),
+    claims: z.array(z.string()),
+    knowledge: z.array(z.string()),
+    worldFacts: z.array(z.string()),
+    anchors: z.array(z.string())
+  })
+  .strict()
+
 export const L1ContextTrimViewSchema: z.ZodType<L1ContextTrimView> = z
   .object({
     budgetTokens: z.number().int().nonnegative(),
     estimatedTokens: z.number().int().nonnegative(),
     trimmed: z.boolean(),
-    dropped: L1ContextTrimDroppedSchema
+    dropped: L1ContextTrimDroppedSchema,
+    droppedItems: L1ContextTrimDroppedItemsSchema.optional()
   })
   .strict()
 
