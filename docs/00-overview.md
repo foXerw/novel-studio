@@ -3,7 +3,7 @@
 | 想了解什么 | 阅读入口 |
 |---|---|
 | 如何启动和写第一章 | [README](../README.md) |
-| 当前进度与下一步 | [路线图](../ROADMAP.md) |
+| 为什么停止开发 | [项目总结](retrospective.md) · [历史路线图](../ROADMAP.md) |
 | 具体改动、边界、验收和结果 | [批次目录](batches/) |
 | 代码分层与数据流 | [当前架构](architecture.md) |
 | 如何验证自己的修改 | [测试与试写](testing.md) |
