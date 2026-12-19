@@ -24,6 +24,7 @@ import {
   ENTITY_STATUSES,
   ENTITY_TYPES,
   EXPORT_FORMATS,
+  PDF_ORIENTATIONS,
   PDF_PAPERS,
   EXPORT_RECORD_STATUSES,
   FACT_DEPENDENCY_RELATIONS,
@@ -1607,6 +1608,7 @@ export const SetBackupAutoBackupInputSchema: z.ZodType<SetBackupAutoBackupInput>
 export const PdfLayoutOptionsSchema: z.ZodType<PdfLayoutOptions> = z
   .object({
     paper: z.enum(PDF_PAPERS).optional(),
+    orientation: z.enum(PDF_ORIENTATIONS).optional(),
     bodyFontSize: z.number().int().min(10).max(18),
     marginX: z.number().int().min(40).max(100),
     marginY: z.number().int().min(40).max(120)

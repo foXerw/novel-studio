@@ -346,6 +346,9 @@ export const EXPORT_RECORD_STATUSES = ['running', 'done', 'error'] as const
 
 export const PDF_PAPERS = ['A4', 'A5'] as const
 export type PdfPaper = (typeof PDF_PAPERS)[number]
+
+export const PDF_ORIENTATIONS = ['portrait', 'landscape'] as const
+export type PdfOrientation = (typeof PDF_ORIENTATIONS)[number]
 export type ExportRecordStatus = (typeof EXPORT_RECORD_STATUSES)[number]
 
 // ---------------------------------------------------------------------------

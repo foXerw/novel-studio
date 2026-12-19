@@ -39,6 +39,7 @@ import type {
   L1Category,
   L1Severity,
   NarrativeMode,
+  PdfOrientation,
   PdfPaper,
   PermissionMode,
   PlanItemStatus,
@@ -857,6 +858,8 @@ export interface ReviewInboxView {
 export interface PdfLayoutOptions {
   /** Page paper size; omitted means A4. */
   paper?: PdfPaper
+  /** Page orientation; omitted means portrait. */
+  orientation?: PdfOrientation
   /** Body font size in points (10–18, default 12). */
   bodyFontSize: number
   /** Left/right page margin in points (40–100, default 64). */
