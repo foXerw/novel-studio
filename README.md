@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M33 规划跨父节点移动**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M34 PDF 横向纸张与恢复默认版式**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -157,13 +157,18 @@ M32 再加入 L1 裁剪明细持久化与展示：`project.db` 从 v8 升至 v9�
 节点追加到目标同级末尾（`max order + 1`）并把原同级重排为 `0..n-1`，子树随节点迁移；蓝图纸规划区对存在可选新
 父节点的弧/章节新增 `移动` 按钮（`aria-label` `移动规划：<title>`）与内联 `移动规划` 表单（`新的父节点` 下拉
 按规划树顺序列出其它合法父节点，弧仅可选其它卷、章节可选其它卷或任意弧），未选择显示 `请选择新的父节点`、Esc
-取消、失败保留表单并显示 `移动规划失败：…`，批准后禁用。
+取消、失败保留表单并显示 `移动规划失败：…`，批准后禁用，M34 再加入 PDF 横向纸张与恢复默认版式：新增
+`PdfOrientation`（`portrait`/`landscape`，默认 `portrait`），`PdfLayoutOptions` 增加可选 `orientation`，
+`pdfExport` 在横向时交换纸张宽高（A4 842×595、A5 595×420 pt），省略或纵向时输出与 M28 逐字节一致；导出
+manifest 与版式偏好始终包含 `orientation`（缺失/损坏/非法回退 `portrait`，非法值在导出与保存偏好时返回
+`PDF 版式参数无效`）；一致性页“导出”区新增 `方向` 下拉（`纵向`/`横向`，默认纵向，随偏好载入/保存并随 PDF 导出
+提交）与 `恢复默认版式` 按钮（本地重置为 A4 纵向、12、64、72 并清除提示/告警，不调用 API，保存或导出中禁用）。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、userData 路径迁移/清理留待 M33+。
+打开的后台定时备份、userData 路径迁移/清理留待 M35+。
 
 ## 环境要求
 
@@ -605,7 +610,13 @@ npm run typecheck && npm test && npm run lint && npm run build
     下拉按规划树顺序列出其它合法父节点（弧仅可选其它卷，章节可选其它卷或弧）；不选择直接“保存”确认显示
     `请选择新的父节点` 且不发起请求；选择一个新父节点并“保存”，确认节点（弧会带着其章节子树）移动到新父节点末尾、
     原同级顺序紧凑；按 Esc 可取消；批准蓝图后确认“移动”按钮禁用；已生成章节的项目确认该操作被拒绝。
-60. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+60. M34 PDF 横向纸张与恢复默认版式：在“一致性”页“导出”区确认新增 `方向` 下拉默认“纵向”；切换为“横向”
+    （可同时把纸张设为 A5）后点“导出 PDF”，确认 manifest 的 `pdfLayout.orientation` 为 `landscape`，打开 PDF
+    页面为横向（A4 为 842×595 pt、A5 为 595×420 pt）且内容按较宽内容区换行；点“保存默认版式”后刷新/重开页面
+    确认 `方向` 回填为“横向”并随偏好保留；把任一版式输入改为非法值并点“保存默认版式”出现校验告警后点击
+    “恢复默认版式”，确认纸张/方向/字号/页边距恢复为 A4/纵向/12/64/72 且告警与成功提示清除、未发起保存请求，
+    再导出 PDF 确认 manifest 恢复 `orientation: 'portrait'`；保存或导出进行中确认“恢复默认版式”按钮禁用。
+61. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2518,15 +2529,53 @@ npm run typecheck && npm test && npm run lint && npm run build
   自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告
   持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；
   导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；
-  横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/目录页/
-  书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；
-  自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+  自定义纸张、按项目保存版式偏好（横向纸张与恢复默认版式按钮已在 M34 落地，见下节）、竖排/PDF-A、字体选择/子集化、
+  独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/
+  修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
 - **手动冒烟（M33，可选）**：见上方“手动冒烟（Electron）”步骤 59；本环境未执行 Electron 手动冒烟
   （不启动 Electron 且无真实 provider/key），M33 行为由 `blueprintRepository.test.ts`、`handlers.test.ts`、
   `BlueprintPage.test.tsx`、`api.test.ts` 与构建覆盖。
 
+## M34 范围与限制
+
+- **已实现（M34）**：PDF 横向纸张与恢复默认版式（IPC 保持 100，无 schema 迁移/新依赖）。
+  - **契约（core）**：`PDF_ORIENTATIONS = ['portrait', 'landscape']` / `PdfOrientation`；`PdfLayoutOptions` 新增可选
+    `orientation?: PdfOrientation`；`PdfLayoutOptionsSchema` 增加 `orientation: z.enum(PDF_ORIENTATIONS).optional()`。
+  - **PDF 生成（`pdfExport.ts`）**：`DEFAULT_PDF_LAYOUT` 增加 `orientation: 'portrait'`；`resolveLayout` 按纸张与方向解析
+    页面尺寸（纵向 A4 595×842 / A5 420×595，横向交换宽高 A4 842×595 / A5 595×420），换行宽度、居中、分页与
+    `/MediaBox` 使用生效宽高；省略 `orientation` 或显式 `portrait` 时输出与 M28 逐字节一致；未知方向防御性回退 `portrait`。
+  - **导出服务（`ExportService`）**：`validatePdfLayout` 拒绝非法方向（`INVALID_INPUT('PDF 版式参数无效')`）；PDF manifest
+    的 `pdfLayout` 始终包含生效 `orientation`（默认 `portrait`）。
+  - **偏好存储（`ExportRecordRepository`）**：`export.pdfLayout` JSON 新增 `orientation`；缺失、损坏或非法方向回退 `portrait`
+    （旧版不含 `orientation` 的已存值按 `portrait` 读取并保留其它字段）；`savePdfLayout` 拒绝非法方向且不改写已存值。
+  - **IPC 处理器**：`exports:snapshot` / `exports:setPdfLayout` 经 core 严格 schema 校验，畸形方向
+    （`horizontal`、`Landscape`、`null` 等）返回 `INVALID_INPUT('输入参数无效')`；通道数保持 100。
+  - **界面（`ConsistencyPage`）**：版式区域新增 `方向` 下拉（`纵向`/`横向`，默认纵向，导出/保存中禁用），载入偏好时回填、
+    保存时随请求提交并回填服务端值、导出 PDF 携带 `orientation`，修改时清除导出与版式提示；新增 `恢复默认版式` 按钮
+    （本地重置为 A4/纵向/12/64/72 并清除提示与告警，不调用 API，保存或导出中禁用）；版式说明文案更新为默认 A4 纵向。
+- **测试**：core `schemas.test.ts` 新增 `PDF_ORIENTATIONS`、合法横向/纵向解析与非法方向用例；`pdfExport.test.ts` +1
+  （A4/A5 横向 MediaBox 842×595 与 595×420、坐标落在横向内容区、文本完整、确定性、默认纵向输出不变）；
+  `exportService.test.ts` 默认/自定义 manifest 与非法方向断言；`exportRecordRepository.test.ts` 默认/保存/旧值/损坏值/
+  非法方向用例；`handlers.test.ts` 导出与偏好通道的方向断言和畸形载荷；`m6Flow`/`m8Flow`/`m10Flow` manifest 期望
+  加入 `orientation: 'portrait'`；UI `ConsistencyPage.test.tsx` +2（横向导出并保存默认版式、恢复默认版式本地重置）及
+  既有载荷期望加入 `orientation`，`api.test.ts`/`mockApi.ts` 同步。
+- **限制与边界**：仅 `portrait`/`landscape` 两种方向，不支持自定义纸张尺寸；方向与纸张仍为库级全局偏好，不按项目保存；
+  恢复默认版式只重置本地输入，不自动保存；不支持竖排、PDF/A、字体选择/子集化、独立行距、封面/目录/页码/书签。
+- **M35+ 推迟**：自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/目录页/书签/
+  页眉页脚/PDF 加密；拖拽排序、结构编辑撤销/重做、节点复制与批量操作、规划修订历史可视化；L1 被丢弃条目明细展示、
+  L1 上下文预算设置项、精确 tokenizer、调用前成本预估、多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按
+  服务商 Token 上限；规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、
+  自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告
+  持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；
+  导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；
+  系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；新实体抽取、
+  实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M34，可选）**：见上方“手动冒烟（Electron）”步骤 60；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M34 行为由 `pdfExport.test.ts`、`exportService.test.ts`、
+  `exportRecordRepository.test.ts`、`handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M33 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M34 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

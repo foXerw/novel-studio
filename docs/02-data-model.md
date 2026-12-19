@@ -3012,7 +3012,27 @@ M33 不新增表、不改变 schema 版本（`project.db` v9、`library.db` v5�
   DFS 顺序（弧→其它卷；章节→其它卷或弧；排除自身与当前父节点）；`移动规划` 表单含 `新的父节点` 下拉（占位 `请选择新的父节点`）、
   `保存`/`取消`；空选择本地报 `请选择新的父节点`；Esc 取消；失败保留表单并显示 `移动规划失败：…`；批准/忙碌时禁用。
 - **限制**：无拖拽排序、无批量移动；卷不可移动；批准锁定仅界面层（物化后服务端拒绝）。
-- **M34+ 推迟**：拖拽排序、撤销/重做、复制与批量操作；其余同 §4.39 的 M33+ 列表中未在 M33 落地者。
+- **M34+ 推迟**：拖拽排序、撤销/重做、复制与批量操作；其余同 §4.39 的 M33+ 列表中未在 M33 落地者（横向纸张与
+  恢复默认版式按钮已在 M34 落地，见 §4.41）。
+
+### 4.41 M34 PDF 横向纸张与恢复默认版式
+
+M34 不新增表、不改变 schema 版本（`project.db` v9、`library.db` v5）、不新增依赖，IPC 保持 100。
+
+- **契约（core）**：`PDF_ORIENTATIONS = ['portrait', 'landscape']`、`PdfOrientation`；`PdfLayoutOptions` 新增
+  `orientation?: PdfOrientation`（缺省为 `portrait`）；`PdfLayoutOptionsSchema` 增加 `orientation: z.enum(PDF_ORIENTATIONS).optional()`。
+- **导出 manifest（`ExportService` / `pdfExport`）**：`DEFAULT_PDF_LAYOUT` 为
+  `{ paper: 'A4', orientation: 'portrait', bodyFontSize: 12, marginX: 64, marginY: 72 }`；横向交换纸张宽高（A4 842×595、
+  A5 595×420 pt），省略或纵向输出与 M28 逐字节一致；非法方向抛 `INVALID_INPUT('PDF 版式参数无效')`（不创建账本行/目录）；
+  manifest `pdfLayout` 始终包含 `orientation`。
+- **偏好存储（`library.db.app_settings` 键 `export.pdfLayout`）**：JSON 新增 `orientation`；缺失、损坏或非法方向回退 `portrait`
+  （旧值不含 `orientation` 按 `portrait` 读取并保留其它字段）；保存规范化 `orientation`（缺省 `portrait`），非法值不改写已存值。
+- **IPC 处理器**：`exports:snapshot` / `exports:setPdfLayout` 经 core schema 校验，畸形方向返回 `INVALID_INPUT('输入参数无效')`。
+- **界面（`ConsistencyPage`）**：版式区域新增 `方向` 下拉（`纵向`/`横向`，默认纵向），载入回填、保存并回填服务端值、导出 PDF
+  携带 `orientation`；新增 `恢复默认版式` 按钮本地重置为 A4/纵向/12/64/72 并清除提示/告警（不调用 API，保存或导出中禁用）。
+- **限制**：仅纵向/横向，无自定义纸张尺寸；库级全局偏好；恢复默认仅重置本地输入不自动保存。
+- **M35+ 推迟**：自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化与其余版式；其余同 §4.40 的 M34+
+  列表中未在 M34 落地者。
 
 ---
 
