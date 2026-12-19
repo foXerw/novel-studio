@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M35 L1 审阅上下文预算设置项**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M36 L1 被丢弃上下文条目明细展示**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -168,13 +168,17 @@ M35 再加入 L1 审阅上下文预算设置项：库级设置 `library.db.app_s
 `ai:setL1ContextBudget` 通道（IPC 100 → 102，无需活动项目），非法值返回
 `INVALID_INPUT('L1 上下文预算必须是 1000 到 100000 之间的整数')`；`ChapterReviewService` 每次 L1 审阅通过设置 getter
 动态读取预算（无需重开项目即生效）；设置页新增“L1 审阅上下文预算”卡片（`L1 上下文预算（tokens）` 输入、本地校验
-`保存失败` + `L1 上下文预算必须是 1000 到 100000 之间的整数`、`保存上下文预算` 按钮、成功 `L1 上下文预算已保存`）。
+`保存失败` + `L1 上下文预算必须是 1000 到 100000 之间的整数`、`保存上下文预算` 按钮、成功 `L1 上下文预算已保存`），
+M36 再加入 L1 被丢弃上下文条目明细展示：`L1ContextTrimView` 新增可选 `droppedItems`（摘要、伏笔、传闻、认知、事实、锚点
+六类字符串数组，旧运行缺失仍可解析），`buildBudgetedL1ReviewPrompt` 记录被丢弃条目标识并由 `ChapterReviewService` 随
+`context_trim_json` 持久化，章节审阅面板“审阅记录”为含明细的已裁剪运行提供 `查看丢弃明细` / `收起明细` 切换并按类别
+分组展示（无 schema 迁移/IPC 变化/新依赖）。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、userData 路径迁移/清理留待 M36+。
+打开的后台定时备份、userData 路径迁移/清理留待 M37+。
 
 ## 环境要求
 
@@ -628,7 +632,13 @@ npm run typecheck && npm test && npm run lint && npm run build
     `L1 上下文预算已保存`；在已打开项目中对同一章节运行一次 L1 审阅后查看“审阅记录”的裁剪摘要，确认显示
     `预算 1,000 tokens`（若上下文被裁剪会列出丢弃项）；把预算改回 `16000` 保存后再次审阅确认恢复默认预算；
     使用 SQLite 查看 `review_runs.context_trim_json` 的 `budgetTokens` 与设置一致。
-62. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+62. M36 L1 被丢弃上下文条目明细展示：打开有已定稿章节与已批准锚点的项目，在“设置”页把 L1 上下文预算调低（如 `1000`）
+    或使用上下文较小的场景，对同一章节运行一次章级审阅后切到章节页“成本”标签，确认“审阅记录”中该已裁剪运行显示裁剪摘要与
+    `查看丢弃明细` 按钮；点击后展开按“摘要、伏笔、传闻、认知、事实、锚点”分组的被丢弃条目（仅列出非空类别，摘要显示为
+    `第 N 章《标题》`，事实/传闻显示为主体/谓词/对象/值，认知显示角色/目标/内容），按钮变为 `收起明细`；再次点击收起明细并恢复
+    `查看丢弃明细`；用 SQLite 查看 `review_runs.context_trim_json` 含 `droppedItems`；确认 M32/M35 时期保存的旧运行（无
+    `droppedItems`）仍显示裁剪摘要但不显示明细按钮；把预算改回 `16000` 后再次审阅确认未裁剪运行不显示明细按钮。
+63. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2609,7 +2619,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   `SettingsPage.test.tsx` +2（载入/本地校验/保存/忙碌/回填、API 失败告警保留输入）及 `mockApi.ts` 默认实现/覆盖。
 - **限制与边界**：预算为库级全局设置，不按项目保存；范围固定 1000–100000，不能关闭裁剪；`estimatedTokens` 仍为粗略字符估算；
   已启动的 L1 任务不中断；不展示被丢弃条目明细。
-- **M36+ 推迟**：L1 被丢弃条目明细展示、精确 tokenizer；自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化、
+- **M36+ 推迟**：精确 tokenizer（L1 被丢弃条目明细展示已在 M36 落地，见下节）；自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化、
   独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；拖拽排序、结构编辑撤销/重做、节点复制与批量操作、规划修订历史可视化；
   调用前成本预估、多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按服务商 Token 上限；规划/锚点/Bible 变更影响
   与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、自动模型路由、跨服务商故障切换/降级、按功能重试策略、
@@ -2621,8 +2631,41 @@ npm run typecheck && npm test && npm run lint && npm run build
   （不启动 Electron 且无真实 provider/key），M35 行为由 `settings.test.ts`、`chapterReviewService.test.ts`、`handlers.test.ts`、
   `SettingsPage.test.tsx`、`api.test.ts` 与构建覆盖。
 
+## M36 范围与限制
+
+- **已实现（M36）**：L1 被丢弃上下文条目明细展示（IPC 保持 102，无 schema 迁移/新依赖）。
+  - **契约（core）**：`L1ContextTrimDroppedItems { recentSummaries, foreshadows, claims, knowledge, worldFacts, anchors:
+    string[] }`；`L1ContextTrimView` 新增可选 `droppedItems?: L1ContextTrimDroppedItems`（缺失视为 M36 前的旧运行）；
+    严格 schema `L1ContextTrimDroppedItemsSchema` 与 `L1ContextTrimViewSchema.droppedItems`。
+  - **服务（`prompts.ts` / `ChapterReviewService`）**：`buildBudgetedL1ReviewPrompt` 在裁剪时记录被丢弃条目并返回
+    `droppedItems`（摘要 `第 N 章《标题》`、伏笔/锚点标题、事实/传闻 `主体：…；谓词：…；对象：…；值：…`、认知
+    `角色：…；目标：…；内容：…`，实体名按 `名称（id）` 解析，空对象为 `无`）；摘要按最旧在前、其余类别按原数组顺序记录，
+    未裁剪时六类均为空数组，文风档案仍仅由 `dropped.styleProfile` 标记；`ChapterReviewService` 将 `droppedItems` 随
+    `contextTrim` 写入既有 `review_runs.context_trim_json`，既有防御性解析对旧值（无 `droppedItems`）保持兼容。
+  - **界面（`ChapterReviewPanel`）**：审阅记录中已裁剪且含非空明细的运行在时间戳后新增 `查看丢弃明细` / `收起明细` 切换按钮
+    （`aria-expanded`、`aria-controls`），展开后按“摘要、伏笔、传闻、认知、事实、锚点”顺序仅列出非空类别（`类别：条目、条目`）；
+    既有裁剪摘要文案不变；无 `droppedItems` 的旧运行、仅省略文风档案的运行与未裁剪运行不显示切换按钮；章节/版本/刷新变化时
+    收起全部明细。
+- **测试**：core `schemas.test.ts` 新增明细合法/旧值/非法（null、非数组、缺字段、额外字段、非字符串元素）用例；server
+  `prompts.test.ts` 更新预算用例并覆盖未裁剪空数组、部分丢弃顺序与全部丢弃标识，`chapterReviewService.test.ts` 断言裁剪/未裁剪
+  持久化的 `droppedItems`、旧值可读与畸形明细回退 null；UI `ChapterReviewPanel.test.tsx` +2（展开/收起与非空类别展示、
+  旧运行/仅文风/未裁剪不显示按钮）。
+- **限制与边界**：明细仅保存简短标识（摘要不含正文、事实与认知省略真值/有效期等字段），不保存完整提示词；仅 L1 运行；
+  不改变 token 估算、裁剪顺序或提示词正文。
+- **M37+ 推迟**：精确 tokenizer；自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/
+  目录页/书签/页眉页脚/PDF 加密；拖拽排序、结构编辑撤销/重做、节点复制与批量操作、规划修订历史可视化；调用前成本预估、
+  多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按服务商 Token 上限；规划/锚点/Bible 变更影响与提案、
+  分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、自动模型路由、跨服务商故障切换/降级、按功能重试策略、
+  `Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、
+  按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf`
+  转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；
+  自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M36，可选）**：见上方“手动冒烟（Electron）”步骤 62；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M36 行为由 `schemas.test.ts`、`prompts.test.ts`、
+  `chapterReviewService.test.ts`、`ChapterReviewPanel.test.tsx` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M35 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M36 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

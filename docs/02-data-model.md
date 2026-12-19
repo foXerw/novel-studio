@@ -3052,7 +3052,28 @@ M35 不新增表、不改变 schema 版本（`project.db` v9、`library.db` v5�
   `保存失败` + `L1 上下文预算必须是 1000 到 100000 之间的整数`；`保存上下文预算` 保存中 `保存中…` 并禁用；成功提示
   `L1 上下文预算已保存` 并回填服务端值；API 失败显示 `保存失败` + 原因并保留输入。
 - **限制**：库级全局设置不按项目保存；范围固定 1000–100000；不中断进行中的任务；不展示被丢弃条目明细。
-- **M36+ 推迟**：L1 被丢弃条目明细展示、精确 tokenizer；其余同 §4.41 的 M35+ 列表中未在 M35 落地者。
+- **M36+ 推迟**：精确 tokenizer（L1 被丢弃条目明细展示已在 M36 落地，见 §4.43）；其余同 §4.41 的 M35+ 列表中未在 M35 落地者。
+
+### 4.43 M36 L1 被丢弃上下文条目明细展示
+
+M36 不新增表、不改变 schema 版本（`project.db` v9、`library.db` v5）、不新增依赖，IPC 保持 102。
+
+- **契约（core）**：`L1ContextTrimDroppedItems { recentSummaries, foreshadows, claims, knowledge, worldFacts, anchors: string[] }`；
+  `L1ContextTrimView` 新增可选 `droppedItems?: L1ContextTrimDroppedItems`（M32/M35 旧运行缺失该字段仍合法）；严格 schema
+  `L1ContextTrimDroppedItemsSchema`（六类字符串数组、拒绝额外键）与 `L1ContextTrimViewSchema.droppedItems`（可选，`null` 与
+  畸形值使整条裁剪摘要解析失败并回退 `contextTrim: null`）。
+- **服务（`prompts.ts` / `ChapterReviewService`）**：`buildBudgetedL1ReviewPrompt` 返回 `droppedItems`，在原有裁剪过程中记录被丢弃
+  条目标识：最近章摘要 `第 N 章《标题》`（按最旧在前）、伏笔与锚点标题、世界事实/传闻
+  `主体：…；谓词：…；对象：…；值：…`、角色认知 `角色：…；目标：…；内容：…`（实体 id 按提示词同一 `名称（id）` 规则解析，
+  空对象为 `无`）；从末尾丢弃的类别按原数组顺序记录；未裁剪时六类均为空数组；文风档案仍仅由 `dropped.styleProfile` 标记。
+  `ChapterReviewService.run` 将 `droppedItems` 随 `contextTrim` 写入既有 `review_runs.context_trim_json`；提示词正文、裁剪顺序与
+  `dropped` 计数不变。
+- **界面（`ChapterReviewPanel`）**：已裁剪且 `droppedItems` 至少有一类非空的运行在 `.review-run-time` 后渲染
+  `.review-run-trim-details`：`查看丢弃明细` / `收起明细` 切换按钮（`aria-expanded`、`aria-controls` 指向明细列表）与按
+  “摘要、伏笔、传闻、认知、事实、锚点”顺序仅列出非空类别的列表项 `类别：条目、条目`；既有 `.review-run-trim` 摘要文案不变；
+  无 `droppedItems` 的旧运行、仅省略文风档案的运行与未裁剪运行不显示按钮；章节/版本/刷新变化时收起明细。
+- **限制**：仅保存简短标识（不保存完整提示词或被丢弃条目的全部字段）；仅 L1 运行；粗略 token 估算不变。
+- **M37+ 推迟**：精确 tokenizer；其余同 §4.42 的 M36+ 列表中未在 M36 落地者。
 
 ---
 
