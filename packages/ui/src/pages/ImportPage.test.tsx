@@ -57,7 +57,7 @@ describe('ImportPage', () => {
     renderImport()
 
     expect(
-      screen.getByText('支持 Markdown、纯文本或 DOCX 手稿；选择文件夹时会按文件名顺序解析其中的章节文件。')
+      screen.getByText('支持 Markdown、纯文本或 DOCX 手稿；选择文件夹时按文件名中的数字排序，预览时可以调整章序。')
     ).toBeInTheDocument()
     expect(screen.getByLabelText('手稿文件或文件夹路径')).toHaveAttribute(
       'placeholder',
@@ -91,6 +91,22 @@ describe('ImportPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: '导入项目文件夹' }))
     expect(screen.getByLabelText('项目文件夹路径')).toHaveValue('D:/旧项目')
+  })
+
+  it('sends the confirmed chapter order and preview id for a folder', async () => {
+    const previewId = 'a'.repeat(64)
+    const importManuscript = vi.fn(async () => makeProject())
+    const previewManuscript = async () => makeManuscriptPreviewView({
+      sourceKind: 'folder', previewId,
+      chapters: [{ title: '甲', wordCount: 1 }, { title: '乙', wordCount: 2 }]
+    })
+    renderImport({ api: mockApi({ previewManuscript, importManuscript }) })
+    fireEvent.change(screen.getByLabelText('手稿文件或文件夹路径'), { target: { value: '/book' } })
+    fireEvent.click(screen.getByRole('button', { name: '解析手稿' }))
+    fireEvent.click(await screen.findByRole('button', { name: '上移第 2 章' }))
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('乙')
+    fireEvent.click(screen.getByRole('button', { name: '导入手稿' }))
+    expect(importManuscript).toHaveBeenCalledWith(expect.objectContaining({ order: [1, 0], previewId }))
   })
 
   it('validates a blank manuscript path without calling the preview API', () => {

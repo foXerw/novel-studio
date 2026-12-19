@@ -1088,6 +1088,15 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       })
     }),
 
+    [IpcChannels.blueprintResume]: handle(
+      VoidInput,
+      z.object({
+        seed: z.string(), attemptId: z.string().nullable(),
+        intake: BlueprintIntakeSchema.nullable(), directionId: z.string().nullable()
+      }).strict(),
+      () => getRuntime().repo.resume()
+    ),
+
     [IpcChannels.blueprintGet]: handle(VoidInput, NullableBlueprintSchema, () =>
       getRuntime().repo.get()
     ),
@@ -1175,12 +1184,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => getRuntime().chapterService.previewContext(input.chapterId, input.instruction)
     ),
 
-    [IpcChannels.chaptersGenerate]: handle(ChapterInstructionInput, JobRecordSchema, (input) =>
-      getRuntime().chapterJobs.startGenerate(
-        input.instruction === undefined
-          ? { chapterId: input.chapterId }
-          : { chapterId: input.chapterId, instruction: input.instruction }
-      )
+    [IpcChannels.chaptersGenerate]: handle(
+      ChapterInstructionInput.extend({ regenerateRevisionId: z.string().min(1).optional() }),
+      JobRecordSchema,
+      (input) => getRuntime().chapterJobs.startGenerate(input)
     ),
 
     [IpcChannels.chaptersUpdateDraft]: handle(

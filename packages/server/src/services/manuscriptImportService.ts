@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import {
@@ -69,9 +70,11 @@ function readManuscriptContent(filePath: string, kind: ParseManuscriptFile['kind
   return kind === 'docx' ? convertDocxToManuscriptText(buffer) : decodeUtf8Manuscript(buffer)
 }
 
+const fileCollator = new Intl.Collator('zh-CN', { numeric: true })
+
 /** Deterministic file ordering: zh-CN collation with a code-unit tie-break. */
 function compareFileNames(left: string, right: string): number {
-  const collated = left.localeCompare(right, 'zh-CN')
+  const collated = fileCollator.compare(left, right)
   if (collated !== 0) {
     return collated
   }
@@ -157,6 +160,9 @@ function parseSourcePreview(
   }
   return {
     preview: {
+      ...(sourceKind === 'folder'
+        ? { previewId: createHash('sha256').update(JSON.stringify(combined.chapters)).digest('hex') }
+        : {}),
       suggestedTitle: combined.suggestedTitle,
       chapters: combined.chapters.map(({ title, wordCount }) => ({ title, wordCount })),
       totalWords: combined.totalWords,
@@ -204,6 +210,18 @@ export class ManuscriptImportService {
     }
 
     const parsed = this.readParsedManuscript(input.path)
+    if (input.previewId !== undefined && input.previewId !== parsed.preview.previewId) {
+      throw new AppError('INVALID_INPUT', '手稿已变化，请重新解析后确认顺序')
+    }
+    if (input.order !== undefined) {
+      const { order } = input
+      const original = parsed.chapters
+      if (!input.previewId || order.length !== original.length || new Set(order).size !== order.length ||
+          order.some(i => !Number.isInteger(i) || i < 0 || i >= original.length)) {
+        throw new AppError('INVALID_INPUT', '章节顺序无效，请重新解析手稿')
+      }
+      parsed.chapters = order.map(i => original[i]!)
+    }
     const title = trimmedTitle || parsed.preview.suggestedTitle
     if (title.trim().length === 0) {
       throw new AppError('INVALID_INPUT', '项目标题不能为空')
@@ -263,7 +281,15 @@ export class ManuscriptImportService {
 
       db.close()
       db = null
-      return this.registry.syncProjectSummary(summary.id)
+      // The manuscript is committed. A failed cache update must never delete it.
+      try {
+        return this.registry.syncProjectSummary(summary.id)
+      } catch {
+        return {
+          ...summary, wordCount: parsed.preview.totalWords, chapterCount: parsed.chapters.length,
+          canonWordCount: parsed.preview.totalWords, canonChapterCount: parsed.chapters.length
+        }
+      }
     } catch (error) {
       if (db !== null) {
         try {

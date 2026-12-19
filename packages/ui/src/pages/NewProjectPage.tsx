@@ -1,6 +1,7 @@
 import {
   BlueprintIntakeSchema,
   BlueprintViewSchema,
+  type BlueprintResume,
   type BlueprintDirection,
   type BlueprintIntake
 } from '@novel-studio/core'
@@ -22,6 +23,7 @@ import { errorMessage } from '../lib/errors'
 export type NewProjectStep = 'seed' | 'understanding' | 'direction' | 'generating'
 
 export interface NewProjectPageProps {
+  resume?: (BlueprintResume & { id: string; title: string }) | null
   api: UiApi
   onCancel: () => void
   onComplete: () => void
@@ -110,6 +112,7 @@ function parseJson(json: string | undefined): unknown {
  * library would abandon the job (and R17 blocks project switches anyway).
  */
 export function NewProjectPage({
+  resume,
   api,
   onCancel,
   onComplete,
@@ -117,14 +120,25 @@ export function NewProjectPage({
 }: NewProjectPageProps) {
   const [settings, setSettings] = useState<SettingsState>({ status: 'loading' })
   const [settingsAttempt, setSettingsAttempt] = useState(0)
-  const [step, setStep] = useState<NewProjectStep>('seed')
-  const [initialDraft] = useState(readDraft)
+  const [step, setStep] = useState<NewProjectStep>(resume?.intake ? 'direction' : 'seed')
+  const [initialDraft] = useState(() => resume ?? readDraft())
   const [title, setTitle] = useState(initialDraft?.title ?? '')
   const [seed, setSeed] = useState(initialDraft?.seed ?? '')
-  const [projectId, setProjectId] = useState<string | null>(null)
+  const [projectId, setProjectId] = useState<string | null>(resume?.id ?? null)
+  const [attemptId, setAttemptId] = useState(resume?.attemptId ?? null)
+  const selectionKey = 'novel-studio:direction:' + projectId + ':' + attemptId
   const [jobId, setJobId] = useState<string | null>(null)
-  const [intake, setIntake] = useState<BlueprintIntake | null>(null)
-  const [direction, setDirection] = useState<BlueprintDirection | null>(null)
+  const [intake, setIntake] = useState<BlueprintIntake | null>(resume?.intake ?? null)
+  const [direction, setDirection] = useState<BlueprintDirection | null>(() => {
+    if (!resume?.intake) return null
+    let id = resume.directionId
+    try {
+      id = window.localStorage.getItem(selectionKey) ?? id
+    } catch {
+      // Submitted selections can still be restored from the project database.
+    }
+    return resume.intake.directions.find(item => item.id === id) ?? null
+  })
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [restarting, setRestarting] = useState(false)
@@ -147,9 +161,9 @@ export function NewProjectPage({
   // Autosave the seed step so navigating away or closing the app never drops
   // the author's input. Once intake starts the seed lives in project.seed_text.
   useEffect(() => {
-    if (step !== 'seed') return
+    if (step !== 'seed' || resume) return
     writeDraft({ title, seed })
-  }, [step, title, seed])
+  }, [step, title, seed, resume])
 
   useEffect(() => {
     let active = true
@@ -210,6 +224,7 @@ export function NewProjectPage({
         setFlowError('AI 返回的理解结果无法读取，请重试。')
         return
       }
+      setAttemptId(job.id)
       setIntake(parsed.data)
       setDirection(null)
       setFlowError(null)
@@ -295,7 +310,7 @@ export function NewProjectPage({
         const started = await api.blueprint.intake({ seed })
         // The server persists the seed when intake starts; the draft is no
         // longer the only copy.
-        clearDraft()
+        if (!resume) clearDraft()
         setFailedOperation(null)
         handledJobRef.current = null
         setJobId(started.id)
@@ -328,7 +343,7 @@ export function NewProjectPage({
 
     try {
       const started = await api.blueprint.intake({ seed })
-      clearDraft()
+      if (!resume) clearDraft()
       setFailedOperation(null)
       handledJobRef.current = null
       setJobId(started.id)
@@ -349,7 +364,9 @@ export function NewProjectPage({
     setCancelError(null)
 
     try {
-      const started = await api.blueprint.generate({ intake, direction })
+      const started = await api.blueprint.generate({
+        intake, direction, ...(resume ? { projectId: resume.id } : {})
+      })
 
       setFailedOperation(null)
       handledJobRef.current = null
@@ -545,6 +562,7 @@ export function NewProjectPage({
             </div>
           ) : null}
           <SeedForm
+            fixedTitle={!!resume}
             title={title}
             seed={seed}
             submitting={starting}
@@ -621,11 +639,24 @@ export function NewProjectPage({
             </div>
           ) : null}
 
+          {seed && (
+            <details>
+              <summary>查看故事种子</summary>
+              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{seed}</p>
+            </details>
+          )}
           <IntakeSummary intake={intake} />
           <DirectionPicker
             directions={intake.directions}
             selectedId={direction?.id ?? null}
-            onSelect={setDirection}
+            onSelect={(choice) => {
+              setDirection(choice)
+              try {
+                window.localStorage.setItem(selectionKey, choice.id)
+              } catch {
+                // The submitted choice will be persisted by the generation job.
+              }
+            }}
           />
 
           <div className="wizard-foot">
@@ -719,7 +750,14 @@ export function NewProjectPage({
       <div className="wizard-page">
         <header className="wizard-head">
           <p className="eyebrow">创作向导</p>
-          <h1 className="wizard-title">新建故事</h1>
+          <h1 className="wizard-title">{resume ? '继续创作《' + resume.title + '》' : '新建故事'}</h1>
+          {resume && (
+            <p className="wizard-note">
+              {intake ? '已恢复故事理解，请确认方向后生成蓝图。' :
+                '尚未生成蓝图，请核对故事种子后继续。找不到原文时可在此补填。'}
+              恢复不会自动调用 AI。
+            </p>
+          )}
           <p className="wizard-subtitle">从一句话开始，让 AI 陪你把它铺成蓝图纸。</p>
         </header>
 

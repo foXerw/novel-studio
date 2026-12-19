@@ -1365,7 +1365,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(103)
+    expect(channels).toHaveLength(104)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1915,6 +1915,24 @@ describe('createIpcHandlers', () => {
     expect(await fixture.handlers[IpcChannels.storyDoctorUndo]({ runId: 'run-1' })).toEqual(
       NO_ACTIVE_PROJECT
     )
+  })
+
+  it('recovers only the latest wizard attempt and falls back to the saved seed', async () => {
+    const resume = () => fixture.handlers[IpcChannels.blueprintResume](undefined)
+    const seed = '窗外的风'
+    const direction = { id: 'rain', title: '雨', tone: '轻松', summary: '一场雨' }
+    const intake = { premise: '雨夜', anchors: [], gaps: [], directions: [direction] }
+    fixture.activeDb.prepare('UPDATE project SET seed_text=?').run(seed)
+    expect(await resume()).toMatchObject({ ok: true, data: { seed, intake: null } })
+    const job = fixture.jobRepo.create({ type: 'blueprint', targetType: 'intake', inputJson: JSON.stringify({ seed }) })
+    fixture.jobRepo.update(job.id, { status: 'done', outputJson: JSON.stringify(intake) })
+    expect(await resume()).toMatchObject({ data: { seed, intake, directionId: null } })
+    const failed = fixture.jobRepo.create({ type: 'blueprint', targetType: 'generate', inputJson: JSON.stringify({ intake, direction }) })
+    fixture.jobRepo.update(failed.id, { status: 'error' })
+    expect(await resume()).toMatchObject({ data: { seed, intake, directionId: 'rain' } })
+    fixture.jobRepo.create({ type: 'blueprint', targetType: 'intake', inputJson: 'bad' })
+    expect(await resume()).toMatchObject({ data: { seed, intake: null } })
+    expect(countJobs(fixture.activeDb)).toBe(3)
   })
 
   it('returns the empty blueprint as null for a fresh project', async () => {

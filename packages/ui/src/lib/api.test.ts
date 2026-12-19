@@ -259,6 +259,12 @@ const INVOCATIONS: Invocation[] = [
     payload: { intake, direction }
   },
   {
+    name: 'blueprint.resume',
+    run: (api) => api.blueprint.resume(),
+    channel: 'blueprint:resume',
+    payload: undefined
+  },
+  {
     name: 'blueprint.get',
     run: (api) => api.blueprint.get(),
     channel: 'blueprint:get',

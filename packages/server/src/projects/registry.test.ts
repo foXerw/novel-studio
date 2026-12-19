@@ -1617,6 +1617,34 @@ describe('ProjectRegistry.importFolder', () => {
 })
 
 describe('ProjectRegistry.syncProjectSummary', () => {
+  it('keeps current and canon counts separate across revisions, failures and reopen', () => {
+    const fixture = createFixture()
+    try {
+      const { registry, library } = fixture
+      const created = registry.create(input())
+      registry.open(created.id)
+      const db = registry.getActive()!.db
+      insertChapter(db, { id: 'one', title: '甲', order: 1, content: '旧稿', wordCount: 2 })
+      insertChapter(db, { id: 'two', title: '乙', order: 2, status: 'drafting', wordCount: 5 })
+      db.exec("UPDATE chapters SET status='drafting', word_count=8 WHERE id='one'")
+      const counts = { chapterCount: 2, wordCount: 13, canonChapterCount: 1, canonWordCount: 2 }
+      expect(registry.list()[0]).toMatchObject(counts)
+      registry.close()
+      expect(registry.list()[0]).toMatchObject(counts)
+      library.exec('UPDATE projects SET word_count=0')
+      expect(registry.open(created.id)).toMatchObject(counts)
+      library.exec("CREATE TRIGGER fail_counts BEFORE UPDATE OF word_count ON projects BEGIN SELECT RAISE(FAIL, 'busy'); END")
+      const active = registry.getActive()!.db
+      active.exec("UPDATE chapters SET word_count=9 WHERE id='one'")
+      expect(registry.list()[0]?.wordCount).toBe(14)
+      expect(active.prepare("SELECT word_count FROM chapters WHERE id='one'").get()).toEqual({ word_count: 9 })
+      library.exec('DROP TRIGGER fail_counts')
+      expect(registry.list()[0]?.wordCount).toBe(14)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('updates counts and updated_at from the project database', () => {
     const fixture = createFixture()
     try {

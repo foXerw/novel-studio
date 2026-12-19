@@ -57,7 +57,16 @@ export class ChapterJobService {
       throw new AppError('INVALID_INPUT', '已定稿章节不能重新生成')
     }
 
-    const jobInput = instruction === undefined ? { chapterId } : { chapterId, instruction }
+    // A stale studio or a lost job response must not generate over a saved draft.
+    const draftId = view.revision?.status === 'draft' ? view.revision.id : undefined
+    if (input.regenerateRevisionId !== draftId) {
+      throw new AppError('INVALID_INPUT', '已有草稿，请打开草稿重新分析，无需再次生成正文')
+    }
+    if (this.jobs.hasLiveActive()) {
+      throw new AppError('JOB_RUNNING', '请等待当前任务完成')
+    }
+
+    const jobInput = { chapterId, instruction, regenerateRevisionId: draftId }
 
     return this.jobs.start(
       'generation',

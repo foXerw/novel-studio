@@ -1,5 +1,8 @@
 import {
   AppError,
+  BlueprintIntakeSchema,
+  BlueprintDirectionSchema,
+  type BlueprintResume,
   newId,
   nowIso,
   type AnchorHardness,
@@ -22,6 +25,7 @@ import {
   chapters,
   entities,
   entityAliases,
+  jobs,
   planItems,
   planRevisions,
   project as projectTable,
@@ -322,6 +326,38 @@ export class BlueprintRepository {
     })
 
     return this.requireView()
+  }
+
+  /** Read only the newest attempt. Never resurrect an earlier seed's directions. */
+  resume(): BlueprintResume {
+    const project = this.db.select({ seed: projectTable.seedText }).from(projectTable).get()
+    const seed = project?.seed ?? ''
+    const latest = this.db.select({
+      id: jobs.id, target: jobs.targetType, status: jobs.status,
+      input: jobs.inputJson, output: jobs.outputJson
+    }).from(jobs).where(eq(jobs.type, 'blueprint')).orderBy(sql`rowid DESC`).limit(1).get()
+    const fallback = { seed, attemptId: latest?.id ?? null, intake: null, directionId: null }
+    if (!latest) return fallback
+
+    // Legacy jobs may have missing or malformed payloads. The original seed
+    // remains usable even if we cannot validate an AI response.
+    try {
+      const input = JSON.parse(latest.input ?? 'null')
+      if (latest.target === 'intake' && latest.status === 'done' && input?.seed === seed) {
+        const intake = BlueprintIntakeSchema.parse(JSON.parse(latest.output ?? 'null'))
+        return { ...fallback, intake }
+      }
+      if (latest.target === 'generate') {
+        const intake = BlueprintIntakeSchema.parse(input?.intake)
+        const direction = BlueprintDirectionSchema.safeParse(input?.direction)
+        const directionId = direction.success && intake.directions.some(d => d.id === direction.data.id)
+          ? direction.data.id : null
+        return { ...fallback, intake, directionId }
+      }
+    } catch {
+      return fallback
+    }
+    return fallback
   }
 
   /**

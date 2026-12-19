@@ -869,7 +869,7 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
   it('revises chapter 1 through preview, impact repair, and downstream recommit', async () => {
     const flow = createM5Flow()
     try {
-      expect(flow.librarySchemaVersion()).toBe(5)
+      expect(flow.librarySchemaVersion()).toBe(6)
       expect(flow.projectSchemaVersion()).toBe(9)
       const ch1 = flow.chapterIds[0]!
       const ch2 = flow.chapterIds[1]!

@@ -573,6 +573,9 @@ describe('ChapterJobService', () => {
       expect(analysis?.status).toBe('error')
       expect(analysis?.candidates.total).toBe(0)
 
+      expect(() => fixture.jobs.startGenerate({ chapterId: fixture.chapterId })).toThrow('已有草稿')
+      expect(fixture.chapters.get(fixture.chapterId).revision?.id).toBe(view.revision?.id)
+
       // Only the provider call that completed recorded usage.
       const rows = fixture.usage.list()
       expect(rows).toHaveLength(1)

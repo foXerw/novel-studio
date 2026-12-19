@@ -6,6 +6,7 @@ import {
   makeChapter,
   makeChapterContextPreview,
   makeChapterDetail,
+  makeChapterRevision,
   makeChapterView,
   makeConsistencyOverview,
   makeImpactItemView,
@@ -199,7 +200,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
   const api = mockApi({
     chapters: {
       append: options.append,
-      list: async () => options.chapters ?? defaultChapters(),
+      list: async () => [...(options.chapters ?? defaultChapters())],
       get,
       previewContext:
         options.previewContext ??
@@ -499,6 +500,33 @@ describe('StudioPage', () => {
     )
   })
 
+  it('requires an explicit new generation for the displayed draft and warns about cost', async () => {
+    const chapterView = chapterViewFor('chapter-1')
+    chapterView.revision = makeChapterRevision({ id: 'saved' })
+    const { generate } = renderStudio({ chapterView })
+    fireEvent.click(await screen.findByText('重新生成正文'))
+    expect(screen.getByText(/可能产生额外费用/)).toBeInTheDocument()
+    expect(generate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '确认重新生成' }))
+    expect(generate).toHaveBeenCalledWith({ chapterId: 'chapter-1', regenerateRevisionId: 'saved' })
+  })
+
+  it('opens the persisted draft after analysis fails without offering a second generation', async () => {
+    const chapters = plannedChapters()
+    const { generate, onOpenChapter } = renderStudio({
+      chapters,
+      jobsGet: async () => {
+        chapters[0] = defaultChapters()[0]!
+        return makeJob({ id: 'job-1', type: 'generation', status: 'error', error: '抽取失败' })
+      }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开草稿' }))
+    expect(onOpenChapter).toHaveBeenCalledWith('chapter-1')
+    expect(screen.queryByRole('button', { name: '重试生成' })).toBeNull()
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the typed job error and retries without cancelling a terminal job', async () => {
     const generate = vi
       .fn<UiApi['chapters']['generate']>()
@@ -540,6 +568,22 @@ describe('StudioPage', () => {
     // A failed start for the new chapter is visible instead of masked by it.
     fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
     expect(await screen.findByText(/生成服务不可用/)).toBeInTheDocument()
+  })
+
+  it('does not restart generation after a failed poll if the draft was already persisted', async () => {
+    const chapters = plannedChapters()
+    const { generate } = renderStudio({
+      chapters,
+      jobsGet: async () => { throw new UiError('IPC_ERROR', '读取失败') },
+      cancel: async () => {
+        chapters[0] = defaultChapters()[0]!
+        return makeJob({ id: 'job-1', status: 'cancelled' })
+      }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    fireEvent.click(await screen.findByRole('button', { name: '重试生成' }))
+    expect(await screen.findByRole('button', { name: '打开草稿' })).toBeInTheDocument()
+    expect(generate).toHaveBeenCalledTimes(1)
   })
 
   it('cancels the old job before restarting after a poll failure', async () => {

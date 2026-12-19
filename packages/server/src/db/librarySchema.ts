@@ -36,6 +36,8 @@ export const projects = sqliteTable(
     coverPath: text('cover_path'),
     wordCount: integer('word_count').notNull().default(0),
     chapterCount: integer('chapter_count').notNull().default(0),
+    canonChapterCount: integer('canon_chapter_count'),
+    canonWordCount: integer('canon_word_count'),
     lastOpenedAt: text('last_opened_at'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),

@@ -22,10 +22,12 @@ import type {
   AppInfo,
   BackupListView,
   BlueprintDirection,
+  BlueprintResume,
   BlueprintIntake,
   BlueprintView,
   BudgetOverviewView,
   ChapterAnalysisView,
+  ChapterGenerateInput,
   ChapterContextPreview,
   ChapterFactsView,
   ChapterListItem,
@@ -136,6 +138,7 @@ export const IpcChannels = {
   styleSave: 'style:save',
   blueprintIntake: 'blueprint:intake',
   blueprintGenerate: 'blueprint:generate',
+  blueprintResume: 'blueprint:resume',
   blueprintGet: 'blueprint:get',
   blueprintApproveAnchor: 'blueprint:approveAnchor',
   blueprintUpdateAnchor: 'blueprint:updateAnchor',
@@ -248,6 +251,7 @@ export type IpcContract = {
     { intake: BlueprintIntake; direction: BlueprintDirection; projectId?: string },
     JobRecord
   >
+  [IpcChannels.blueprintResume]: IpcMethod<void, BlueprintResume>
   [IpcChannels.blueprintGet]: IpcMethod<void, BlueprintView | null>
   [IpcChannels.blueprintApproveAnchor]: IpcMethod<{ anchorId: string }, BlueprintView>
   [IpcChannels.blueprintUpdateAnchor]: IpcMethod<
@@ -296,10 +300,7 @@ export type IpcContract = {
     { chapterId: string; instruction?: string },
     ChapterContextPreview
   >
-  [IpcChannels.chaptersGenerate]: IpcMethod<
-    { chapterId: string; instruction?: string },
-    JobRecord
-  >
+  [IpcChannels.chaptersGenerate]: IpcMethod<ChapterGenerateInput, JobRecord>
   [IpcChannels.chaptersUpdateDraft]: IpcMethod<
     { chapterId: string; revisionId: string; content: string },
     ChapterView

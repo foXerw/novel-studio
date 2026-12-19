@@ -159,7 +159,7 @@ describe('App', () => {
     expect(await screen.findByRole('heading', { name: '章节工作室' })).toBeInTheDocument()
   })
 
-  it('opens a project through the API and shows the blueprint review', async () => {
+  it('opens an unfinished project in the wizard', async () => {
     const open = vi.fn(async () => makeProject())
 
     render(<App api={mockApi({ list: async () => [makeProject()], open })} />)
@@ -167,10 +167,10 @@ describe('App', () => {
     fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
 
     await waitFor(() => expect(open).toHaveBeenCalledWith({ projectId: 'p1' }))
-    expect(await screen.findByText('还没有蓝图')).toBeInTheDocument()
+    expect(await screen.findByText('继续创作《测试项目》')).toBeInTheDocument()
   })
 
-  it('opens an approved project in the studio and an unapproved one in blueprint review', async () => {
+  it('opens an approved project in the studio and an empty one in the wizard', async () => {
     const approved = render(
       <App
         api={mockApi({
@@ -198,7 +198,7 @@ describe('App', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: '打开《测试项目》' }))
-    expect(await screen.findByText('还没有蓝图')).toBeInTheDocument()
+    expect(await screen.findByText('继续创作《测试项目》')).toBeInTheDocument()
   })
 
   it('routes from blueprint approval to the studio and from a chapter back to the studio', async () => {

@@ -272,6 +272,8 @@ export const ProjectSummarySchema: z.ZodType<ProjectSummary> = z
     folderPath: z.string().min(1),
     wordCount: z.number().int().nonnegative(),
     chapterCount: z.number().int().nonnegative(),
+    canonChapterCount: z.number().int().nonnegative().optional(),
+    canonWordCount: z.number().int().nonnegative().optional(),
     lastOpenedAt: z.string().nullable(),
     createdAt: z.string(),
     pinned: z.boolean()
@@ -1521,6 +1523,7 @@ export const ManuscriptPreviewViewSchema: z.ZodType<ManuscriptPreviewView> = z
     suggestedTitle: z.string().min(1).max(100),
     chapters: z.array(ManuscriptChapterPreviewSchema),
     totalWords: z.number().int().nonnegative(),
+    previewId: z.string().length(64).optional(),
     sourceKind: z.enum(['file', 'folder'])
   })
   .strict()
@@ -1528,6 +1531,8 @@ export const ManuscriptPreviewViewSchema: z.ZodType<ManuscriptPreviewView> = z
 /** `title`/`genre` stay untrimmed here so the service can trim and validate them. */
 export const ImportManuscriptInputSchema: z.ZodType<ImportManuscriptInput> = z
   .object({
+    previewId: z.string().length(64).optional(),
+    order: z.array(z.number().int().nonnegative()).optional(),
     path: z.string().trim().min(1).max(4096),
     title: z.string().max(100).optional(),
     genre: z.string().max(50).nullable().optional()

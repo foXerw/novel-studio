@@ -4879,6 +4879,12 @@
   overflow-wrap: anywhere;
 }
 
+.import-order {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-1);
+}
+
 .import-chapter-words {
   flex: 0 0 auto;
   color: var(--ink-muted);

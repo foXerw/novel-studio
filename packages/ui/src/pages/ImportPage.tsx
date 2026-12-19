@@ -61,6 +61,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
   const [mode, setMode] = useState<ImportMode>('manuscript')
 
   const [manuscriptPath, setManuscriptPath] = useState('')
+  const [order, setOrder] = useState<number[]>([])
   const [preview, setPreview] = useState<ManuscriptPreviewView | null>(null)
   const [parsing, setParsing] = useState(false)
   const [pathHint, setPathHint] = useState<string | null>(null)
@@ -150,6 +151,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
     try {
       const result = await api.projects.previewManuscript({ path: trimmedPath })
       if (parseTokenRef.current !== token) return
+      setOrder(result.chapters.map((_, index) => index))
       setPreview(result)
       if (!titleEditedRef.current) {
         setTitle(clampSuggestedTitle(result.suggestedTitle))
@@ -162,6 +164,14 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
         setParsing(false)
       }
     }
+  }
+
+  function moveChapter(index: number, offset: number) {
+    setOrder(current => {
+      const next = [...current]
+      next.splice(index + offset, 0, ...next.splice(index, 1))
+      return next
+    })
   }
 
   async function handleImportManuscript() {
@@ -196,6 +206,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
     try {
       const summary = await api.projects.importManuscript({
         path: trimmedPath,
+        ...(preview.previewId ? { previewId: preview.previewId, order } : {}),
         ...(trimmedTitle !== '' ? { title: trimmedTitle } : {}),
         ...(trimmedGenre !== '' ? { genre: trimmedGenre } : {})
       })
@@ -403,7 +414,7 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                   </Button>
                 </div>
                 <p className="import-hint-text">
-                  支持 Markdown、纯文本或 DOCX 手稿；选择文件夹时会按文件名顺序解析其中的章节文件。
+                  支持 Markdown、纯文本或 DOCX 手稿；选择文件夹时按文件名中的数字排序，预览时可以调整章序。
                 </p>
                 {pathHint !== null ? (
                   <p className="import-hint-error" role="alert">
@@ -456,12 +467,23 @@ export function ImportPage({ api, onBack, onImported }: ImportPageProps) {
                     </p>
                   </div>
                   <ul className="import-chapter-list" aria-label="章节列表">
-                    {preview.chapters.map((chapter, index) => (
-                      <li className="import-chapter-item" key={`${index}-${chapter.title}`}>
-                        <span className="import-chapter-title">{chapter.title}</span>
-                        <span className="import-chapter-words">{`${chapter.wordCount} 字`}</span>
-                      </li>
-                    ))}
+                    {order.map((original, index) => {
+                      const chapter = preview.chapters[original]!
+                      return (
+                        <li className="import-chapter-item" key={original}>
+                          <span className="import-chapter-title">{chapter.title}</span>
+                          <span className="import-chapter-words">{`${chapter.wordCount} 字`}</span>
+                          {preview.previewId && order.length > 1 && (
+                            <span className="import-order">
+                              <Button size="sm" aria-label={`上移第 ${index + 1} 章`}
+                                disabled={importing || index === 0} onClick={() => moveChapter(index, -1)}>上移</Button>
+                              <Button size="sm" aria-label={`下移第 ${index + 1} 章`}
+                                disabled={importing || index === order.length - 1} onClick={() => moveChapter(index, 1)}>下移</Button>
+                            </span>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                 </section>
               ) : null}

@@ -11,6 +11,9 @@ const twoProjects = [
     id: 'p1',
     name: '长夜行',
     genre: '仙侠',
+    chapterCount: 8,
+    canonChapterCount: 3,
+    canonWordCount: 5678,
     wordCount: 12_345,
     lastOpenedAt: daysAgo(3)
   }),
@@ -62,6 +65,9 @@ describe('LibraryPage', () => {
     renderLibrary({ api: mockApi({ list: async () => twoProjects }) })
 
     expect(await screen.findByText('长夜行')).toBeInTheDocument()
+    expect(screen.getByText(/目录 8 章 · 当前稿（含草稿）/)).toBeInTheDocument()
+    expect(screen.getByText('已定稿 3 章 · 5678 字')).toBeInTheDocument()
+    expect(screen.getByText('打开项目后更新定稿统计')).toBeInTheDocument()
     expect(screen.getByText('春山慢')).toBeInTheDocument()
     expect(screen.getByText(/3 天前/)).toBeInTheDocument()
     expect(screen.getByText(/昨天/)).toBeInTheDocument()

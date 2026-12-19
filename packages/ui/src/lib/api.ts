@@ -117,6 +117,7 @@ export interface UiApi {
   blueprint: {
     intake(input: IpcInput<'blueprint:intake'>): Promise<IpcOutput<'blueprint:intake'>>
     generate(input: IpcInput<'blueprint:generate'>): Promise<IpcOutput<'blueprint:generate'>>
+    resume(): Promise<IpcOutput<'blueprint:resume'>>
     get(): Promise<IpcOutput<'blueprint:get'>>
     approveAnchor(
       input: IpcInput<'blueprint:approveAnchor'>
@@ -308,6 +309,7 @@ export function createUiApi(invoke: UiInvoke, saveBeforeUnload?: UiApi['saveBefo
     blueprint: {
       intake: (input) => call('blueprint:intake', input),
       generate: (input) => call('blueprint:generate', input),
+      resume: () => call('blueprint:resume', undefined),
       get: () => call('blueprint:get', undefined),
       approveAnchor: (input) => call('blueprint:approveAnchor', input),
       updateAnchor: (input) => call('blueprint:updateAnchor', input),

@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { Button } from './Button'
 
 export interface SeedFormProps {
+  fixedTitle?: boolean
   title: string
   seed: string
   submitting: boolean
@@ -12,6 +13,7 @@ export interface SeedFormProps {
 
 /** P02: the seed step. The story text is the only required input. */
 export function SeedForm({
+  fixedTitle,
   title,
   seed,
   submitting,
@@ -49,6 +51,7 @@ export function SeedForm({
           <input
             id={titleId}
             className="wizard-input"
+            readOnly={fixedTitle}
             value={title}
             placeholder="未命名故事"
             autoComplete="off"

@@ -77,6 +77,8 @@ export interface ProjectSummary {
   folderPath: string
   wordCount: number
   chapterCount: number
+  canonChapterCount?: number
+  canonWordCount?: number
   lastOpenedAt: string | null
   createdAt: string
   pinned: boolean
@@ -120,6 +122,14 @@ export interface BlueprintIntake {
   anchors: BlueprintAnchorInput[]
   gaps: string[]
   directions: BlueprintDirection[]
+}
+
+/** Persisted setup state for a project without a blueprint. */
+export interface BlueprintResume {
+  seed: string
+  attemptId: string | null
+  intake: BlueprintIntake | null
+  directionId: string | null
 }
 
 export interface DraftEntity {
@@ -338,6 +348,8 @@ export interface ChapterContextPreview {
 }
 
 export interface ChapterGenerateInput {
+  /** Explicit confirmation for a new generation when a draft already exists. */
+  regenerateRevisionId?: string
   chapterId: string
   instruction?: string
 }
@@ -1044,11 +1056,15 @@ export interface ManuscriptPreviewView {
   suggestedTitle: string
   chapters: ManuscriptChapterPreview[]
   totalWords: number
+  previewId?: string
   sourceKind: 'file' | 'folder'
 }
 
 /** Input for importing a manuscript file; `title`/`genre` are trimmed by the service. */
 export interface ImportManuscriptInput {
+  previewId?: string
+  /** Permutation of zero-based indices from the confirmed folder preview. */
+  order?: number[]
   path: string
   title?: string
   genre?: string | null

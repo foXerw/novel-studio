@@ -124,6 +124,14 @@ export class ChapterService {
       throw new AppError('AI_CANCELLED', 'AI 请求已取消')
     }
 
+    const current = this.chapters.get(input.chapterId)
+    if (current.chapter.status === 'canon') {
+      throw new AppError('INVALID_INPUT', '已定稿章节不能重新生成')
+    }
+    if (current.revision?.id !== view.revision?.id || current.revision?.content !== view.revision?.content) {
+      throw new AppError('INVALID_INPUT', '生成期间正文已变化，保留当前草稿')
+    }
+
     return this.chapters.createDraft(input.chapterId, draft, {
       model: input.model,
       promptVersionId: CHAPTER_PROMPT_VERSION_ID,

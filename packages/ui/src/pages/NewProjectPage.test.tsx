@@ -152,6 +152,36 @@ async function chooseColdDirectionAndGenerate() {
 }
 
 describe('NewProjectPage', () => {
+  it('resumes the same seed without creating or billing until explicitly submitted', async () => {
+    const create = vi.fn<UiApi['projects']['create']>()
+    const open = vi.fn(async () => makeProject())
+    const { intake, jobsGet } = runningIntakeApi()
+    const api = mockApi({ create, open, ai: { getSettings: async () => configuredSettings },
+      blueprint: { intake }, jobs: { get: jobsGet } })
+    const resume = { id: 'old', title: '原书', seed: '旧种子', attemptId: null, intake: null, directionId: null }
+    render(<NewProjectPage api={api} resume={resume} onCancel={vi.fn()} onComplete={vi.fn()} />)
+    expect(await screen.findByLabelText('你的故事')).toHaveValue('旧种子')
+    expect(intake).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '让 AI 理解我的故事' }))
+    await waitFor(() => expect(intake).toHaveBeenCalledWith({ seed: '旧种子' }))
+    expect(create).not.toHaveBeenCalled()
+    expect(open).toHaveBeenCalledWith({ projectId: 'old' })
+  })
+
+  it('restores submitted and locally selected directions without automatic requests', async () => {
+    const generate = vi.fn<UiApi['blueprint']['generate']>()
+    const api = mockApi({ ai: { getSettings: async () => configuredSettings }, blueprint: { generate } })
+    const resume = { id: 'old', title: '原书', seed: '旧种子', attemptId: 'a', intake: intakeFixture, directionId: 'dir-cold' }
+    const wizard = <NewProjectPage api={api} resume={resume} onCancel={vi.fn()} onComplete={vi.fn()} />
+    const first = render(wizard)
+    expect(await screen.findByLabelText('冷峻悬疑')).toBeChecked()
+    fireEvent.click(screen.getByLabelText('温柔奇幻'))
+    first.unmount()
+    render(wizard)
+    expect(await screen.findByLabelText('温柔奇幻')).toBeChecked()
+    expect(generate).not.toHaveBeenCalled()
+  })
+
   beforeEach(() => {
     window.localStorage.clear()
   })
@@ -290,9 +320,11 @@ describe('NewProjectPage', () => {
     }
 
     renderWizard({ intake, jobsGet })
-    await fillSeed('城市在午夜消失')
+    await fillSeed('午夜时，地图上的城市不见了。')
 
     expect(await screen.findByText('AI 的理解')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('查看故事种子'))
+    expect(screen.getByText('午夜时，地图上的城市不见了。')).toBeVisible()
     expect(screen.getByText(intakeFixture.premise)).toBeInTheDocument()
     expect(screen.getByText('城市在午夜消失')).toBeInTheDocument()
     expect(screen.getByText('守夜人为什么能记得？')).toBeInTheDocument()

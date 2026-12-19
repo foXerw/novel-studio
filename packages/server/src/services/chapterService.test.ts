@@ -521,6 +521,18 @@ describe('ChapterService', () => {
     expect(fixture.chapters.get(chapterId).revision).toBeNull()
   })
 
+  it('keeps a newer edit when a confirmed regeneration returns late', async () => {
+    const fixture = createServiceFixture()
+    const chapterId = fixture.chapterIds[0]!
+    const created = fixture.chapters.createDraft(chapterId, { content: '甲', summary: '起点' }, draftMeta)
+    const provider = new FakeAiProvider()
+    provider.enqueue(validDraftResponse)
+    const pending = fixture.service.generateDraft({ chapterId, provider, model: 'm' })
+    fixture.chapters.updateDraft(chapterId, created.revision!.id, '乙')
+    await expect(pending).rejects.toThrow('保留当前草稿')
+    expect(fixture.chapters.get(chapterId).revision?.content).toBe('乙')
+  })
+
   it('does not persist a draft when the signal aborts after the provider returns', async () => {
     const fixture = createServiceFixture()
     const chapterId = fixture.chapterIds[0]!

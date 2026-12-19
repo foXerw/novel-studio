@@ -978,6 +978,7 @@ export interface MockStyleOverrides {
 }
 
 export interface MockBlueprintOverrides {
+  resume?: UiApi['blueprint']['resume']
   intake?: UiApi['blueprint']['intake']
   generate?: UiApi['blueprint']['generate']
   get?: UiApi['blueprint']['get']
@@ -1277,6 +1278,9 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   }
 
   const blueprintApi: UiApi['blueprint'] = {
+    resume: blueprint.resume ?? (async () => ({
+      seed: '', attemptId: null, intake: null, directionId: null
+    })),
     intake: blueprint.intake ?? (async () => makeJob({ id: 'job-intake' })),
     generate: blueprint.generate ?? (async () => makeJob({ id: 'job-generate' })),
     get: blueprint.get ?? (async () => null),
