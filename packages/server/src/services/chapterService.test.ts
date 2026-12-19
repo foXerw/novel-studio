@@ -605,7 +605,7 @@ describe('ChapterService', () => {
       status: 'draft'
     })
     expect(updated.chapter.wordCount).toBe(countCharacters('修订后的正文。'))
-    expect(updated.summary).toBe('初稿摘要。')
+    expect(updated.summary).toBeNull()
   })
 
   it('delegates commits to the chapter repository', () => {
@@ -674,6 +674,7 @@ describe('ChapterService', () => {
       content: '第二版正文。'
     })
     markAnalysisReady(fixture.sqlite, chapterId, started.revision!.id)
+    fixture.sqlite.prepare("UPDATE summaries SET content = '第二稿摘要。' WHERE status='draft' AND content=''").run()
     const committed = fixture.service.commit({
       chapterId,
       revisionId: started.revision!.id

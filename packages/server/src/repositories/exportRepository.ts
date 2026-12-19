@@ -13,7 +13,7 @@ import {
   type PlanLevel,
   type TruthStatus
 } from '@novel-studio/core'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, or, sql } from 'drizzle-orm'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import {
   anchors,
@@ -285,7 +285,7 @@ export class ExportRepository {
           eq(summaries.scope, 'chapter'),
           eq(summaries.level, 1),
           eq(summaries.status, 'active'),
-          eq(chapters.status, 'canon')
+          isNotNull(chapters.canonRevisionId)
         )
       )
       .orderBy(asc(chapters.order), sql`summaries.rowid asc`)
@@ -301,14 +301,20 @@ export class ExportRepository {
         title: chapters.title,
         volumeId: chapters.volumeId,
         volumeTitle: volumes.title,
-        wordCount: chapters.wordCount,
+        wordCount: sql<number>`case when ${chapters.status} = 'canon'
+          then ${chapters.wordCount} else ${chapterRevisions.wordCount} end`,
         canonRevisionId: chapters.canonRevisionId,
         contentText: chapterRevisions.contentText
       })
       .from(chapters)
       .leftJoin(volumes, eq(volumes.id, chapters.volumeId))
-      .leftJoin(chapterRevisions, eq(chapterRevisions.id, chapters.canonRevisionId))
-      .where(eq(chapters.status, 'canon'))
+      .leftJoin(chapterRevisions, and(
+        eq(chapterRevisions.id, chapters.canonRevisionId),
+        eq(chapterRevisions.chapterId, chapters.id),
+        eq(chapterRevisions.status, 'canon')
+      ))
+      // A revision draft leaves the previous canon pointer valid until promotion.
+      .where(or(eq(chapters.status, 'canon'), isNotNull(chapters.canonRevisionId)))
       .orderBy(asc(chapters.order), sql`chapters.rowid asc`)
       .all()
 

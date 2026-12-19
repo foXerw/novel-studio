@@ -19,6 +19,7 @@ export class UiError extends Error {
  * `{ ok, data, error }` envelope or string channel names directly.
  */
 export interface UiApi {
+  saveBeforeUnload?: (input: IpcInput<'chapters:updateDraft'>) => boolean
   app: {
     getInfo(): Promise<IpcOutput<'app:getInfo'>>
     pickPath(input: IpcInput<'app:pickPath'>): Promise<IpcOutput<'app:pickPath'>>
@@ -148,6 +149,7 @@ export interface UiApi {
   }
   chapters: {
     list(): Promise<IpcOutput<'chapters:list'>>
+    append(input: IpcInput<'chapters:append'>): Promise<IpcOutput<'chapters:append'>>
     get(input: IpcInput<'chapters:get'>): Promise<IpcOutput<'chapters:get'>>
     previewContext(
       input: IpcInput<'chapters:previewContext'>
@@ -227,7 +229,7 @@ export interface UiApi {
  * Builds the UI API on top of a raw invoke function. Successful envelopes are
  * unwrapped; failed ones throw `UiError` carrying the application error code.
  */
-export function createUiApi(invoke: UiInvoke): UiApi {
+export function createUiApi(invoke: UiInvoke, saveBeforeUnload?: UiApi['saveBeforeUnload']): UiApi {
   async function call<K extends IpcChannel>(
     channel: K,
     payload: IpcInput<K>
@@ -240,6 +242,7 @@ export function createUiApi(invoke: UiInvoke): UiApi {
   }
 
   return {
+    saveBeforeUnload,
     app: {
       getInfo: () => call('app:getInfo', undefined),
       pickPath: (input) => call('app:pickPath', input)
@@ -319,6 +322,7 @@ export function createUiApi(invoke: UiInvoke): UiApi {
     },
     chapters: {
       list: () => call('chapters:list', undefined),
+      append: (input) => call('chapters:append', input),
       get: (input) => call('chapters:get', input),
       previewContext: (input) => call('chapters:previewContext', input),
       generate: (input) => call('chapters:generate', input),

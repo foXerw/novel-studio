@@ -1299,7 +1299,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
    * with the typed error and the body editable. Read-only/canon chapters
    * navigate directly, and the navigating guard prevents double navigation.
    */
-  async function handleBack() {
+  async function handleBack(leave = true) {
     if (navigatingRef.current || commitInFlightRef.current) return
     clearSaveTimer()
 
@@ -1309,7 +1309,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       (editableRevisionId() === null ||
         contentRef.current === lastSavedContentRef.current)
     ) {
-      onBack()
+      if (leave) onBack()
       return
     }
 
@@ -1325,7 +1325,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       const latest = contentRef.current
       const revisionId = editableRevisionId()
       if (revisionId === null || latest === lastSavedContentRef.current) {
-        onBack()
+        if (leave) onBack()
         return
       }
 
@@ -1355,7 +1355,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       }
 
       setSaveState('已保存')
-      onBack()
+      if (leave) onBack()
     } catch (error) {
       if (!mountedRef.current || activeChapterRef.current !== chapterId) return
       setSaveState('保存失败')
@@ -1368,6 +1368,35 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     }
   }
 
+  useEffect(() => {
+    function beforeUnload(event: BeforeUnloadEvent) {
+      const revisionId = editableRevisionId()
+      const latest = contentRef.current
+      if (!revisionId || (!savingRef.current && latest === lastSavedContentRef.current)) return
+      try {
+        if (api.saveBeforeUnload?.({ chapterId, revisionId, content: latest })) return
+      } catch {
+        // A lost IPC connection must not silently discard the last edit.
+      }
+      event.preventDefault()
+      event.returnValue = false
+      setSaveState('保存失败')
+      setActionError({ title: '关闭前保存失败', message: '请保留窗口并重试保存，或先复制正文。' })
+    }
+    function saveShortcut(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (!event.repeat && editableRevisionId()) void handleBack(false)
+      }
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    window.addEventListener('keydown', saveShortcut)
+    return () => {
+      window.removeEventListener('beforeunload', beforeUnload)
+      window.removeEventListener('keydown', saveShortcut)
+    }
+  }, [api, chapterId])
+
   const editorHint = committing
     ? '正在定稿，请稍候…'
     : isCanon
@@ -1378,7 +1407,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
           ? '当前版本不是草稿，只能阅读。'
           : count === 0
             ? '正文为空，不能定稿；先写一点正文。'
-            : '停笔 600 毫秒后自动保存；修改正文后需要重新分析才能定稿。'
+            : '停笔 600 毫秒后自动保存，也可按 Ctrl+S 或 ⌘S 保存。修改后请重新分析，更新摘要和事实再定稿。'
 
   return (
     <AppShell

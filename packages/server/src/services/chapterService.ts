@@ -67,6 +67,12 @@ export class ChapterService {
     return this.chapters.list()
   }
 
+  append(title: string, summary: string): ChapterListItem[] {
+    this.chapters.materializeFromPlan()
+    this.chapters.appendChapter(title, summary)
+    return this.chapters.list()
+  }
+
   get(chapterId: string): ChapterView {
     return this.chapters.get(chapterId)
   }

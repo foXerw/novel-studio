@@ -10,7 +10,7 @@ import {
   type ExtractionCandidate
 } from '@novel-studio/core'
 import { z } from 'zod'
-import { EXTRACTION_SYSTEM, buildExtractionPrompt } from '../ai/prompts'
+import { EXTRACTION_SYSTEM, SUMMARY_EXTRACTION_SYSTEM, buildExtractionPrompt } from '../ai/prompts'
 import { generateStructured } from '../ai/structured'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
 import type { BlueprintRepository } from '../repositories/blueprintRepository'
@@ -23,6 +23,7 @@ export interface ExtractionStats {
 
 /** Validated extraction plus the candidate wrappers Task 5 persists. */
 export interface ExtractionResult {
+  summary?: string
   extraction: ChapterExtraction
   candidates: ExtractionCandidate[]
   stats: ExtractionStats
@@ -39,6 +40,7 @@ export interface PriorStoryTime {
 }
 
 export interface ExtractionInput {
+  refreshSummary?: boolean
   chapter: ChapterView
   /** The exact revision text the extraction must quote from. */
   content: string
@@ -109,8 +111,14 @@ function isKnowledgeValid(knowledge: ExtractedKnowledge, context: ValidationCont
  * still-invalid result becomes a typed `AI_INVALID_OUTPUT`, never a silent
  * clamp or a provider-scale mismatch.
  */
-function chapterExtractionSchema(priorEndTick: number | null): z.ZodType<ChapterExtraction> {
-  return ChapterExtractionSchema.superRefine((value, ctx) => {
+function chapterExtractionSchema(
+  priorEndTick: number | null,
+  refreshSummary: boolean
+): z.ZodType<ChapterExtraction & { summary?: string }> {
+  const schema = refreshSummary
+    ? ChapterExtractionSchema.extend({ summary: z.string().trim().min(1).max(1000) })
+    : ChapterExtractionSchema
+  return schema.superRefine((value, ctx) => {
     const { startTick, endTick } = value.chapterTime
     if (startTick !== null && endTick !== null && startTick > endTick) {
       ctx.addIssue({
@@ -211,8 +219,8 @@ export class ExtractionService {
     const raw = await generateStructured({
       provider: input.provider,
       model: input.model,
-      schema: chapterExtractionSchema(priorStoryTime?.endTick ?? null),
-      system: EXTRACTION_SYSTEM,
+      schema: chapterExtractionSchema(priorStoryTime?.endTick ?? null, !!input.refreshSummary),
+      system: input.refreshSummary ? SUMMARY_EXTRACTION_SYSTEM : EXTRACTION_SYSTEM,
       prompt,
       label: '章节抽取',
       maxTokens: 6000,
@@ -227,6 +235,8 @@ export class ExtractionService {
     }
 
     const entityIds = new Set(blueprint.entities.map((entity) => entity.id))
-    return validateExtraction(raw, input.content, entityIds)
+    const result = validateExtraction(raw, input.content, entityIds)
+    if (raw.summary) result.summary = raw.summary
+    return result
   }
 }

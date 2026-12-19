@@ -281,6 +281,12 @@ ${EXTRACTION_ENUM_LINES}
 - event 的 participantIds 可以为空数组；locationId 未知时用 null。
 - 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值，不要翻译。`
 
+export const SUMMARY_EXTRACTION_VERSION_ID = 'chapter.extract.with-summary.v1'
+export const SUMMARY_EXTRACTION_SYSTEM = EXTRACTION_SYSTEM.replace(
+  '  "facts": [',
+  '  "summary": "只根据本次正文重写 150–250 字中文摘要，保留关键转折和结尾状态",\n  "facts": ['
+)
+
 /** User prompt for seed intake. The seed is included verbatim. */
 export function buildIntakePrompt(seed: string): string {
   return `故事种子：

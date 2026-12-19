@@ -70,6 +70,7 @@ const EXPECTED_CHANNELS = [
   'blueprint:reparentPlanItem',
   'blueprint:approve',
   'chapters:list',
+  'chapters:append',
   'chapters:get',
   'chapters:previewContext',
   'chapters:generate',
@@ -129,9 +130,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 102-channel contract', () => {
-    expect(values).toHaveLength(102)
-    expect(EXPECTED_CHANNELS).toHaveLength(102)
+  it('exposes exactly the 103-channel contract', () => {
+    expect(values).toHaveLength(103)
+    expect(EXPECTED_CHANNELS).toHaveLength(103)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

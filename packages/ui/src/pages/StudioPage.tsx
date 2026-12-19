@@ -141,6 +141,9 @@ export function StudioPage({
   onBudget
 }: StudioPageProps) {
   const [chaptersState, setChaptersState] = useState<ChaptersState>({ status: 'loading' })
+  const [adding, setAdding] = useState(false)
+  const [appending, setAppending] = useState(false)
+  const [appendError, setAppendError] = useState<string | null>(null)
   const [chaptersAttempt, setChaptersAttempt] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [previewState, setPreviewState] = useState<PreviewState>({ status: 'loading' })
@@ -369,6 +372,48 @@ export function StudioPage({
     setCancelError(null)
   }
 
+  async function appendChapter(form: HTMLFormElement) {
+    if (appending || jobIsLive || starting) return
+    const data = new FormData(form)
+    const title = String(data.get('title') ?? '').trim()
+    const summary = String(data.get('summary') ?? '').trim()
+    if (!title) return setAppendError('请填写章节标题')
+    setAppending(true)
+    setAppendError(null)
+    try {
+      const chapters = await api.chapters.append({ title, summary })
+      if (!mountedRef.current) return
+      const last = chapters.at(-1)
+      if (!last) throw new Error('未读取到新章节，请重新打开项目。')
+      setChaptersState({ status: 'ready', chapters })
+      setInstruction('')
+      selectChapter(last.id)
+      setAdding(false)
+    } catch (error) {
+      setAppendError(errorMessage(error))
+    } finally {
+      setAppending(false)
+    }
+  }
+
+  const appendControl = adding ? (
+    <form className="studio-plan" onSubmit={(event) => {
+      event.preventDefault()
+      void appendChapter(event.currentTarget)
+    }}>
+      <p>追加到全书末尾，保留已有章节和顺序。批准后即可生成正文。</p>
+      <label>章节标题<input className="wizard-input" name="title" required maxLength={200} disabled={appending} /></label>
+      <label>本章计划（可选）<textarea className="wizard-textarea" name="summary" rows={3} maxLength={2000} disabled={appending} /></label>
+      {appendError && <p role="alert">{appendError}</p>}
+      <Button type="submit" variant="primary" disabled={appending || jobIsLive || starting}>批准并追加</Button>
+      <Button disabled={appending} onClick={() => setAdding(false)}>取消</Button>
+    </form>
+  ) : (
+    <Button disabled={jobIsLive || starting} onClick={() => { setAppendError(null); setAdding(true) }}>
+      追加章节
+    </Button>
+  )
+
   async function startGeneration() {
     if (selectedChapter === null || starting || restarting || cancelling) return
     if (selectedChapter.status === 'canon') return
@@ -526,12 +571,8 @@ export function StudioPage({
       {chaptersState.status === 'empty' ? (
         <EmptyState
           title="这份蓝图还没有可写的章节"
-          description="批准蓝图里的卷章规划后，章节会出现在这里。"
-          action={
-            <Button variant="primary" onClick={onBlueprint}>
-              去审阅蓝图
-            </Button>
-          }
+          description="可以直接追加第一章，或返回蓝图查看规划。"
+          action={<div>{appendControl}<Button onClick={onBlueprint}>去审阅蓝图</Button></div>}
         />
       ) : null}
 
@@ -547,6 +588,7 @@ export function StudioPage({
             </div>
           </header>
 
+          {appendControl}
           <div className="studio-layout">
             <nav className="studio-chapters" aria-label="章节列表">
               {groups.map((group) => (

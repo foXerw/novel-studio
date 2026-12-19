@@ -952,7 +952,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
       })
       expect(edited.revision).toMatchObject({ id: revisionId, analysisStatus: 'stale' })
 
-      flow.provider.enqueue(reanalyzedExtraction(flow.ids), {
+      flow.provider.enqueue({ ...reanalyzedExtraction(flow.ids), summary: '重新分析后的摘要。' }, {
         inputTokens: 22,
         outputTokens: 11
       })

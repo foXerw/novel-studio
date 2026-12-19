@@ -8,6 +8,17 @@ import { ipcMain } from 'electron'
  * service errors.
  */
 export function registerIpcHandlers(handlers: IpcHandlers): void {
+  ipcMain.on(IpcChannels.chaptersUpdateDraft, (event, payload: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame) {
+      event.returnValue = false
+      return
+    }
+    void handlers[IpcChannels.chaptersUpdateDraft](payload).then(
+      (result) => { event.returnValue = result.ok },
+      () => { event.returnValue = false }
+    )
+  })
+
   for (const channel of Object.values(IpcChannels)) {
     ipcMain.handle(channel, (_event, payload: unknown) => handlers[channel](payload))
   }

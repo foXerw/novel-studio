@@ -1343,16 +1343,16 @@ describe('ChapterRepository.updateDraft', () => {
       expect(view.revision?.content).toBe('人工改过的正文。')
       expect(view.revision?.wordCount).toBe(8)
       expect(view.chapter.wordCount).toBe(8)
-      // Autosave refreshes the body only; the draft summary is not regenerated.
-      expect(view.summary).toBe('第一章摘要。')
+      expect(view.summary).toBeNull()
 
       const missing = captureAppError(() =>
         fixture.chapters.updateDraft(fixture.chapterId, 'missing', 'x')
       )
       expect(missing.code).toBe('NOT_FOUND')
 
-      // The autosave above made analysis stale; re-analysis precedes commit.
       makeAnalysisReady(fixture.sqlite, fixture.chapterId, fixture.revisionId)
+      expect(() => fixture.chapters.commit(fixture.chapterId, fixture.revisionId)).toThrow('缺少本章摘要')
+      fixture.sqlite.prepare("UPDATE summaries SET content = '新摘要' WHERE status = 'draft'").run()
       fixture.chapters.commit(fixture.chapterId, fixture.revisionId)
       expect(() =>
         fixture.chapters.updateDraft(fixture.chapterId, fixture.revisionId, '迟到的自动保存')
@@ -1509,6 +1509,7 @@ describe('ChapterRepository.startRevision', () => {
       })
       fixture.chapters.updateDraft(chapterId, secondRevisionId, '第二稿正文。')
       makeAnalysisReady(fixture.sqlite, chapterId, secondRevisionId)
+      fixture.sqlite.prepare("UPDATE summaries SET content = '第二稿摘要。' WHERE status='draft' AND content=''").run()
       const committed = fixture.chapters.commit(chapterId, secondRevisionId)
       expect(committed.revision).toMatchObject({
         id: secondRevisionId,
@@ -1525,7 +1526,7 @@ describe('ChapterRepository.startRevision', () => {
         rootRevisionId: first.revision!.id,
         content: '第二稿正文。'
       })
-      expect(view.summary).toBe('第一稿摘要。')
+      expect(view.summary).toBe('第二稿摘要。')
     } finally {
       dispose(fixture)
     }
@@ -1713,7 +1714,7 @@ describe('ChapterRepository.startRevision', () => {
         canonRevisionId: fixture.canonRevisionId,
         wordCount: countCharacters('作者改过的正文。')
       })
-      expect(updated.summary).toBe(fixture.canonSummary)
+      expect(updated.summary).toBeNull()
 
       const canonRow = readChapterRevisionRows(fixture.sqlite, fixture.chapterId).find(
         (row) => row.id === fixture.canonRevisionId

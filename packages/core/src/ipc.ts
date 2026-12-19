@@ -148,6 +148,7 @@ export const IpcChannels = {
   blueprintReparentPlanItem: 'blueprint:reparentPlanItem',
   blueprintApprove: 'blueprint:approve',
   chaptersList: 'chapters:list',
+  chaptersAppend: 'chapters:append',
   chaptersGet: 'chapters:get',
   chaptersPreviewContext: 'chapters:previewContext',
   chaptersGenerate: 'chapters:generate',
@@ -289,6 +290,7 @@ export type IpcContract = {
   >
   [IpcChannels.blueprintApprove]: IpcMethod<void, BlueprintView>
   [IpcChannels.chaptersList]: IpcMethod<void, ChapterListItem[]>
+  [IpcChannels.chaptersAppend]: IpcMethod<{ title: string; summary: string }, ChapterListItem[]>
   [IpcChannels.chaptersGet]: IpcMethod<{ chapterId: string }, ChapterView>
   [IpcChannels.chaptersPreviewContext]: IpcMethod<
     { chapterId: string; instruction?: string },

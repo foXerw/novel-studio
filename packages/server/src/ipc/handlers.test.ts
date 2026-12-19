@@ -1365,7 +1365,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(102)
+    expect(channels).toHaveLength(103)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -2178,6 +2178,28 @@ describe('createIpcHandlers', () => {
     expect(fixture.registry.activeProject?.summary.id).toBe(fixture.project.id)
   })
 
+  it('appends to an approved empty volume without reopening or renumbering earlier chapters', async () => {
+    const append = fixture.handlers[IpcChannels.chaptersAppend]
+    const input = { title: ' 第一章 ', summary: '钥匙' }
+    expect(await append(input)).toMatchObject({ ok: false, error: { code: 'BLUEPRINT_NOT_READY' } })
+    const repo = new BlueprintRepository(fixture.activeDb)
+    const view = repo.saveDraft(CHAPTER_BLUEPRINT)
+    repo.approveAnchor(view.anchors[0]!.id)
+    repo.approve()
+    expect(await append({ ...input, title: '  ' })).toEqual(INVALID_INPUT)
+    const first = await append(input)
+    expect(first).toMatchObject({ ok: true, data: [{ title: '第一章', order: 1 }] })
+    const chapters = new ChapterRepository(fixture.activeDb)
+    const original = chapters.list()[0]!
+    expect(chapters.get(original.id).plan.summary).toBe('钥匙')
+    expect(await append({ ...input, title: '第二章' })).toMatchObject({
+      ok: true, data: [original, { title: '第二章', order: 2, volumeId: original.volumeId }]
+    })
+    expect(repo.get()?.approved).toBe(true)
+    expect(chapters.materializeFromPlan()).toBe(0)
+    expect(chapters.list()).toHaveLength(2)
+  })
+
   it('materializes approved chapters lazily through chapters:list', async () => {
     fixture.seedChapterPlan('p1')
     const chapterRepo = new ChapterRepository(fixture.activeDb)
@@ -2565,6 +2587,7 @@ describe('createIpcHandlers', () => {
       }
     })
     // The autosave made analysis stale; commit requires a ready analysis.
+    fixture.activeDb.prepare("UPDATE summaries SET content = '第二稿摘要。' WHERE status='draft' AND content=''").run()
     markAnalysisReady(fixture.activeDb, 'p1', revisionId)
 
     const committed = await fixture.handlers[IpcChannels.chaptersCommit]({
@@ -4786,6 +4809,7 @@ describe('createIpcHandlers', () => {
     const secondDraftId = started.revision!.id
     chapters.updateDraft('c1', secondDraftId, '第二版正文。')
     markAnalysisReady(fixture.activeDb, 'c1', secondDraftId)
+    fixture.activeDb.prepare("UPDATE summaries SET content = '第二稿摘要。' WHERE status='draft' AND content=''").run()
     const committed = chapters.commit('c1', secondDraftId)
     const secondRevisionId = committed.revision!.id
 

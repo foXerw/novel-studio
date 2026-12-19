@@ -334,6 +334,12 @@ const INVOCATIONS: Invocation[] = [
     payload: undefined
   },
   {
+    name: 'chapters.append',
+    run: (api) => api.chapters.append({ title: '归来', summary: '' }),
+    channel: 'chapters:append',
+    payload: { title: '归来', summary: '' }
+  },
+  {
     name: 'chapters.get',
     run: (api) => api.chapters.get({ chapterId: 'c1' }),
     channel: 'chapters:get',

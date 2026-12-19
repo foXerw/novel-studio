@@ -151,6 +151,7 @@ function chapterViewFor(chapterId: string): ChapterView {
 }
 
 interface RenderStudioOptions {
+  append?: UiApi['chapters']['append']
   chapters?: ChapterListItem[]
   preview?: ChapterContextPreview
   previewError?: string
@@ -197,6 +198,7 @@ function renderStudio(options: RenderStudioOptions = {}) {
 
   const api = mockApi({
     chapters: {
+      append: options.append,
       list: async () => options.chapters ?? defaultChapters(),
       get,
       previewContext:
@@ -231,6 +233,16 @@ function renderStudio(options: RenderStudioOptions = {}) {
 }
 
 describe('StudioPage', () => {
+  it('can add the first chapter even if the approved plan only has a volume', async () => {
+    const append = vi.fn(async () => plannedChapters().slice(0, 1))
+    renderStudio({ chapters: [], append })
+    fireEvent.click(await screen.findByRole('button', { name: '追加章节' }))
+    fireEvent.change(screen.getByLabelText('章节标题'), { target: { value: '第一章 雨夜' } })
+    fireEvent.click(screen.getByRole('button', { name: '批准并追加' }))
+    expect(append).toHaveBeenCalledWith({ title: '第一章 雨夜', summary: '' })
+    expect(await screen.findByRole('button', { name: '生成本章' })).toBeInTheDocument()
+  })
+
   it('loads chapters, shows the approved beats, and opens a chapter', async () => {
     const { onOpenChapter } = renderStudio()
 

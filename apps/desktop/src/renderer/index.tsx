@@ -8,7 +8,7 @@ if (!container) {
   throw new Error('Renderer root element #root was not found')
 }
 
-const api = createUiApi(window.novelStudio.invoke)
+const api = createUiApi(window.novelStudio.invoke, window.novelStudio.saveBeforeUnload)
 
 createRoot(container).render(
   <StrictMode>

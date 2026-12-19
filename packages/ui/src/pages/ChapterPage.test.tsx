@@ -636,6 +636,30 @@ describe('ChapterPage', () => {
     expect(screen.getByLabelText('正文')).toHaveValue('第二次修改。')
   })
 
+  it('flushes the last keystroke on unload and prevents closing on a rejected write', async () => {
+    const { api } = renderEditor()
+    const editor = await screen.findByLabelText('正文')
+    const save = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    api.saveBeforeUnload = save
+    const unload = () => fireEvent(window, new Event('beforeunload', { cancelable: true }))
+    expect(unload()).toBe(true)
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.change(editor, { target: { value: '最后一个字' } })
+    expect(unload()).toBe(false)
+    expect(save).toHaveBeenCalledWith({ chapterId: 'chapter-1', revisionId: 'rev-1', content: '最后一个字' })
+    expect(editor).toHaveValue('最后一个字')
+    expect(unload()).toBe(true)
+  })
+
+  it('saves immediately with Ctrl+S without leaving the chapter', async () => {
+    const { updateDraft, onBack } = renderEditor()
+    fireEvent.change(await screen.findByLabelText('正文'), { target: { value: '手动保存' } })
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    expect(updateDraft).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('已保存')).toBeInTheDocument()
+    expect(onBack).not.toHaveBeenCalled()
+  })
+
   it('flushes pending edits before returning to the studio', async () => {
     const { updateDraft, onBack } = renderEditor()
 

@@ -1009,6 +1009,7 @@ export interface MockStoryDoctorOverrides {
 }
 
 export interface MockChaptersOverrides {
+  append?: UiApi['chapters']['append']
   list?: UiApi['chapters']['list']
   get?: UiApi['chapters']['get']
   previewContext?: UiApi['chapters']['previewContext']
@@ -1292,6 +1293,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   }
 
   const chaptersApi: UiApi['chapters'] = {
+    append: chapters.append ?? (async () => []),
     list: chapters.list ?? (async () => []),
     // Defaults stay mutually consistent: this chapter has revision `rev-1`,
     // matching the default analysis view, so tests can exercise real paths.

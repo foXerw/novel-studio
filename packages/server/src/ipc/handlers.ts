@@ -1150,6 +1150,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       getRuntime().repo.approve()
     ),
 
+    [IpcChannels.chaptersAppend]: handle(
+      z.object({ title: z.string().trim().min(1).max(200), summary: z.string().trim().max(2000) }).strict(),
+      ChapterListOutput,
+      ({ title, summary }) => {
+        assertNoActiveJob()
+        const { repo, chapterService } = getRuntime()
+        if (!repo.get()?.approved) throw new AppError('BLUEPRINT_NOT_READY', '请先批准蓝图')
+        return chapterService.append(title, summary)
+      }
+    ),
+
     [IpcChannels.chaptersList]: handle(VoidInput, ChapterListOutput, () =>
       getRuntime().chapterService.list()
     ),

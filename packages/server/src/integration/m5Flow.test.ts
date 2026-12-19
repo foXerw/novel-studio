@@ -992,7 +992,7 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
         content: CH1_REVISED_CONTENT,
         analysisStatus: 'stale'
       })
-      flow.provider.enqueue(ch1RevisedExtraction(flow.ids), {
+      flow.provider.enqueue({ ...ch1RevisedExtraction(flow.ids), summary: '更新后的摘要。' }, {
         inputTokens: 40,
         outputTokens: 12
       })
@@ -1073,7 +1073,10 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
         status: 'canon',
         content: CH1_REVISED_CONTENT
       })
-      expect(committed.summary).toBe(CH1_SUMMARY)
+      expect(committed.summary).toBe('更新后的摘要。')
+      const next = flow.chapterService.previewContext(ch2)
+      expect(next.sections.find(section => section.id === `summary:${ch1}`)?.content)
+        .toBe('更新后的摘要。')
       expect(flow.ledgerVersion()).toBe(3)
 
       const factsAfterRev = readFacts(flow.db)
@@ -1181,7 +1184,7 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
       const activeCh1Summary = ch1SummariesAfterCommit.find(
         (summary) => summary.status === 'active'
       )!
-      expect(activeCh1Summary).toMatchObject({ content: CH1_SUMMARY, version: 2 })
+      expect(activeCh1Summary).toMatchObject({ content: '更新后的摘要。', version: 2 })
       expect(JSON.parse(activeCh1Summary.sourceRevisionIdsJson ?? 'null')).toEqual([
         revisionId
       ])
@@ -1987,7 +1990,7 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
         content: analysisContent
       })
       expect(edited.revision).toMatchObject({ id: revisionId, analysisStatus: 'stale' })
-      flow.provider.enqueue(ch1SuppressedReemitExtraction(flow.ids), {
+      flow.provider.enqueue({ ...ch1SuppressedReemitExtraction(flow.ids), summary: '更新后的摘要。' }, {
         inputTokens: 30,
         outputTokens: 10
       })
@@ -2314,7 +2317,7 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
         revisionId: secondRevisionId,
         content: `${BLOCKER_CONTENT}\n\n${FILLER.repeat(4)}`
       })
-      flow.provider.enqueue(blockerExtraction(flow.ids), {
+      flow.provider.enqueue({ ...blockerExtraction(flow.ids), summary: '更新后的摘要。' }, {
         inputTokens: 45,
         outputTokens: 18
       })
@@ -2399,7 +2402,7 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
         revisionId: revision1,
         content: `${BLOCKER_CONTENT}\n\n${FILLER.repeat(4)}`
       })
-      flow.provider.enqueue(blockerExtraction(flow.ids), {
+      flow.provider.enqueue({ ...blockerExtraction(flow.ids), summary: '更新后的摘要。' }, {
         inputTokens: 45,
         outputTokens: 18
       })

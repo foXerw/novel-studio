@@ -723,7 +723,7 @@ export const ExtractedForeshadowSchema: z.ZodType<ExtractedForeshadow> = z
   .strict()
 
 /** Strict structured-output contract for one chapter extraction call. */
-export const ChapterExtractionSchema: z.ZodType<ChapterExtraction> = z
+export const ChapterExtractionSchema = z
   .object({
     facts: z.array(ExtractedFactSchema),
     events: z.array(ExtractedEventSchema),
@@ -731,7 +731,7 @@ export const ChapterExtractionSchema: z.ZodType<ChapterExtraction> = z
     foreshadows: z.array(ExtractedForeshadowSchema),
     chapterTime: ChapterTimeSchema
   })
-  .strict()
+  .strict() satisfies z.ZodType<ChapterExtraction>
 
 /** Persisted candidate: the `kind` discriminator selects the payload schema. */
 export const ExtractionCandidateSchema: z.ZodType<ExtractionCandidate> = z.discriminatedUnion(

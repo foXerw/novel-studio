@@ -1,5 +1,5 @@
 import { AppError, type ChapterAnalysisView } from '@novel-studio/core'
-import { EXTRACTION_PROMPT_VERSION_ID } from '../ai/prompts'
+import { EXTRACTION_PROMPT_VERSION_ID, SUMMARY_EXTRACTION_VERSION_ID } from '../ai/prompts'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
 import type { BlueprintRepository } from '../repositories/blueprintRepository'
 import type { ChapterRepository } from '../repositories/chapterRepository'
@@ -78,6 +78,7 @@ export class ChapterAnalysisService {
     // `expectedContent` pins the exact text extraction quoted; a concurrent
     // autosave changes `content_text` and makes `completeAnalysis` reject.
     const expectedContent = revision.content
+    const refreshSummary = !view.summary?.trim() || revision.analysisStatus === 'stale'
     this.consistency.setAnalysisStatus(chapterId, revisionId, 'running')
 
     let runId: string | null = null
@@ -93,7 +94,7 @@ export class ChapterAnalysisService {
         chapterId,
         revisionId,
         model: input.model,
-        promptVersionId: EXTRACTION_PROMPT_VERSION_ID
+        promptVersionId: refreshSummary ? SUMMARY_EXTRACTION_VERSION_ID : EXTRACTION_PROMPT_VERSION_ID
       })
 
       // Anchor this chapter's ticks to the previous canon chapter's committed
@@ -101,6 +102,7 @@ export class ChapterAnalysisService {
       const priorStoryTime = this.chapters.getPreviousCanonStoryTime(view.chapter.order)
       const extracted = await this.extraction.extract({
         chapter: view,
+        refreshSummary,
         content: expectedContent,
         provider: input.provider,
         model: input.model,
@@ -131,6 +133,7 @@ export class ChapterAnalysisService {
         chapterId,
         revisionId,
         expectedContent,
+        ...(extracted.summary ? { summary: extracted.summary, summaryModel: input.model } : {}),
         candidates,
         issues,
         stats: {

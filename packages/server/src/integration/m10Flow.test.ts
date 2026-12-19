@@ -246,9 +246,9 @@ describe('M10 PDF export flow', () => {
       expect(normalized).toContain('星海')
       expect(normalized).toContain('第1章雨夜')
       expect(normalized).toContain(normalize(CH1_CONTENT))
-      expect(normalized).not.toContain('归途')
-      expect(normalized).not.toContain('第2章')
-      expect(normalized).not.toContain(normalize(CH2_CONTENT))
+      expect(normalized).toContain('归途')
+      expect(normalized).toContain('第2章')
+      expect(normalized).toContain(normalize(CH2_CONTENT))
       expect(normalized).not.toContain('DRAFT_MARKER')
       expect(normalized).not.toContain(normalize(DRAFT_MARKER))
 

@@ -807,16 +807,17 @@ describe('ManuscriptImportService.importManuscript', () => {
     const fixture = useFixture()
     const path = writeSource(
       fixture,
-      `${'长'.repeat(105)}.md`,
+      // 105 characters, under the 255-byte UTF-8 filename limit on Linux.
+      `${'长a'.repeat(52)}尾.md`,
       '# 第一章 起点\n正文'
     )
 
     const preview = fixture.service.previewManuscript(path)
-    expect(preview.suggestedTitle).toBe('长'.repeat(100))
+    expect(preview.suggestedTitle).toBe('长a'.repeat(50))
     expect(preview.suggestedTitle.length).toBe(100)
 
     const summary = fixture.service.importManuscript({ path })
-    expect(summary.name).toBe('长'.repeat(100))
+    expect(summary.name).toBe('长a'.repeat(50))
     expect(fixture.registry.list()).toHaveLength(1)
   })
 

@@ -832,6 +832,20 @@ function seedFullDataset(sqlite: SqliteDatabase): void {
 }
 
 describe('ExportRepository', () => {
+  it('exports the last approved body, count and summary while a revision is open', () => {
+    const { sqlite, repo } = createFixture()
+    seedFullDataset(sqlite)
+    sqlite.prepare("UPDATE chapters SET status='drafting', word_count=8 WHERE id='chapter-1'").run()
+    insertRevision(sqlite, {
+      id: 'work', chapterId: 'chapter-1', revisionNo: 3, contentText: '尚未定稿', wordCount: 8
+    })
+    const snapshot = repo.collectSnapshot()
+    expect(snapshot.chapters.map(row => row.order)).toEqual([1, 2, 4])
+    expect(snapshot.chapters[0]).toMatchObject({
+      content: '  雨夜降临。\n\n影子开口了。  \n', wordCount: 99, summary: '第一章摘要：雨夜相遇。'
+    })
+  })
+
   it('collects the full deterministic snapshot of project data', () => {
     const fixture = createFixture()
     seedFullDataset(fixture.sqlite)

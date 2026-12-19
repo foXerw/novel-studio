@@ -31,6 +31,7 @@ import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { alias } from 'drizzle-orm/sqlite-core'
 import {
   chapters,
+  summaries,
   chapterRevisions,
   consistencyExceptions,
   extractionRuns,
@@ -71,6 +72,8 @@ export interface ExtractionRunStats {
  * extraction run, and the revision's `ready` status all commit together.
  */
 export interface CompleteAnalysisInput {
+  summary?: string
+  summaryModel?: string
   runId: string
   chapterId: string
   revisionId: string
@@ -651,6 +654,19 @@ export class ConsistencyRepository {
         run.status !== 'running'
       ) {
         throw new AppError('INVALID_INPUT', '分析任务状态已变化，请重新分析')
+      }
+
+      if (input.summary !== undefined) {
+        const changed = tx.update(summaries)
+          .set({ content: input.summary, model: input.summaryModel ?? null, updatedAt: now })
+          .where(and(
+            eq(summaries.scope, 'chapter'),
+            eq(summaries.level, 1),
+            eq(summaries.targetId, input.chapterId),
+            eq(summaries.status, 'draft'),
+            eq(summaries.sourceRevisionIdsJson, [input.revisionId])
+          )).run()
+        if (changed.changes !== 1) throw new AppError('INVALID_INPUT', '草稿摘要已变化，请重新分析')
       }
 
       this.writeCandidates(
