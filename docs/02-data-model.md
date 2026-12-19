@@ -2969,7 +2969,30 @@ M31 不新增表、不改变 schema 版本（`project.db` v8、`library.db` v5�
 - **限制**：仅按月（UTC）项目级汇总，与金额预算共用 `warn`/`block`；不支持按功能/服务商上限、调用前预估、多币种、
   告警或报表；不中断进行中的调用。
 - **M32+ 推迟**：调用前成本预估、多币种/汇率、按功能或按服务商 Token 上限、成本告警/报表；其余同 §4.37 的 M31+
-  列表中未在 M31 落地者。
+  列表中未在 M31 落地者（L1 裁剪明细持久化与展示已在 M32 落地，见 §4.39）。
+
+### 4.39 M32 L1 裁剪明细持久化与展示（droppedFor）
+
+M32 涉及 `project.db` v8 → v9 迁移（新增 `009_review_context_trim.sql`），不改变 `library.db`（保持 v5）、不新增依赖，IPC 保持 99。
+
+- **迁移（forward-only）**：`ALTER TABLE review_runs ADD COLUMN context_trim_json TEXT`；不新增表或索引；L0/L2/L3 运行与
+  升级前旧行为 NULL。Drizzle 镜像 `projectSchema.reviewRuns` 新增 `contextTrimJson: text('context_trim_json')`。
+- **契约（core）**：`L1ContextTrimDropped { recentSummaries, foreshadows, claims, knowledge, worldFacts, anchors: number;
+  styleProfile: boolean }`；`L1ContextTrimView { budgetTokens: number; estimatedTokens: number; trimmed: boolean;
+  dropped: L1ContextTrimDropped }`；`ReviewRunView.contextTrim: L1ContextTrimView | null`；严格 schema
+  `L1ContextTrimDroppedSchema`、`L1ContextTrimViewSchema` 与 `ReviewRunViewSchema.contextTrim`（token 与计数为非负整数）。
+- **仓储（`ConsistencyRepository`）**：`StartL1ReviewRunInput.contextTrim?: L1ContextTrimView`；`startL1Run` 写入
+  `context_trim_json`（未提供为 NULL）；`listReviewRuns` 选出该列并防御性解析（JSON 损坏或 `L1ContextTrimViewSchema`
+  校验失败 → `contextTrim: null`）。
+- **服务（`ChapterReviewService`）**：保留 `buildBudgetedL1ReviewPrompt` 完整结果，计算
+  `trimmed = dropped.styleProfile || 任一类丢弃数 > 0`，将 `{ budgetTokens, estimatedTokens, trimmed, dropped }` 传入
+  `startL1Run`，无论评审成功、失败或取消均随运行记录保存。
+- **界面（`ChapterReviewPanel`）**：审阅记录的运行项在 `contextTrim !== null` 时显示 `.review-run-trim` 摘要：
+  未裁剪 `上下文未裁剪（估算 X / 预算 Y tokens）`；已裁剪 `上下文已裁剪（估算 X / 预算 Y tokens）：…`，按
+  “摘要、伏笔、传闻、认知、事实、锚点”顺序仅列出被丢弃项，文风档案被省略时追加 `文风已省略`。
+- **限制**：仅持久化计数（不保存被丢弃条目本身）；不展示 L1 请求的完整提示词或 `droppedFor` 列表；预算仍靠构造注入；
+  L0/L2/L3 与旧运行无裁剪摘要。
+- **M33+ 推迟**：L1 被丢弃条目明细展示、L1 上下文预算设置项、精确 tokenizer；其余同 §4.38 的 M32+ 列表中未在 M32 落地者。
 
 ---
 

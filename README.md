@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M31 月度 Token 上限**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M32 L1 裁剪明细持久化与展示（droppedFor）**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -142,13 +142,20 @@ PDF 导出 manifest 与版式偏好返回值始终包含生效纸张（缺省/�
 （`BUDGET_EXCEEDED`，`本月 AI Token 已用尽（已用 X / 上限 Y tokens），本次调用已阻止`），提醒模式永不阻断，
 未定价调用的 Token 仍计入上限；设置页“全局预算”新增 `全局月度 Token 上限（tokens）`，成本与预算页显示
 `本月 Token 使用` / `有效 Token 上限` 与合并状态（`已超出预算`、`已超出 Token 上限`、`已超出预算，已超出 Token 上限`，
-阻断模式追加 `，新的 AI 调用将被阻止`），项目预算卡片新增 `项目月度 Token 上限（tokens）` 并与预算金额一并保存。
+阻断模式追加 `，新的 AI 调用将被阻止`），项目预算卡片新增 `项目月度 Token 上限（tokens）` 并与预算金额一并保存，
+M32 再加入 L1 裁剪明细持久化与展示：`project.db` 从 v8 升至 v9（`009_review_context_trim.sql` 仅新增可空列
+`review_runs.context_trim_json`），`ReviewRunView` 新增 `contextTrim: L1ContextTrimView | null`
+（`{ budgetTokens, estimatedTokens, trimmed, dropped: { recentSummaries, foreshadows, claims, knowledge, worldFacts, anchors, styleProfile } }`）；
+`ConsistencyRepository.startL1Run` 记录 `ChapterReviewService` 的 M21 预算化结果（`trimmed` 表示任一类被丢弃或文风档案被省略），
+`listReviewRuns` 防御性解析该 JSON（缺失/损坏/非法为 null，L0 与旧运行均为 null）；审阅面板“审阅记录”对有裁剪
+数据的运行显示 `上下文未裁剪（估算 X / 预算 Y tokens）` 或 `上下文已裁剪（估算 X / 预算 Y tokens）：摘要 n、伏笔 n、
+传闻 n、认知 n、事实 n、锚点 n、文风已省略`（仅列出被丢弃项）。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、userData 路径迁移/清理留待 M32+。
+打开的后台定时备份、userData 路径迁移/清理留待 M33+。
 
 ## 环境要求
 
@@ -579,7 +586,13 @@ npm run typecheck && npm test && npm run lint && npm run build
     概览的有效 Token 上限刷新为 `5,000`；把项目 Token 上限清空并保存，确认恢复跟随全局的 `1,000`；累计本月
     Token 达到或超过上限后，在阻断模式下发起一次 AI 生成，确认任务以
     `本月 AI Token 已用尽（已用 X / 上限 Y tokens），本次调用已阻止` 失败且未调用模型，提醒模式下允许调用。
-58. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+58. M32 L1 裁剪明细持久化与展示：打开有已定稿章节的项目，在章节页审阅面板运行一次章级审阅后切到“成本”标签，
+    确认“审阅记录”里该 L1 运行显示 `上下文未裁剪（估算 X / 预算 16,000 tokens）`（默认 16,000 预算通常不裁剪）；
+    在上下文极小或注入较小 `l1ContextBudgetTokens` 的测试场景下确认显示
+    `上下文已裁剪（估算 X / 预算 Y tokens）：摘要 …、伏笔 …、…` 且仅列出被丢弃项（含 `文风已省略` 时表示文风档案被省略）；
+    打开升级后的旧项目（v8 → v9）确认旧 L1/L0 运行不显示裁剪文案且项目正常打开；用 SQLite 查看
+    `review_runs.context_trim_json` 为对应 JSON，L0 行为 NULL。
+59. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2411,7 +2424,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   跨父节点移动/拖拽排序、结构编辑撤销/重做、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；
   按功能选择不同服务商、自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；
   L1/LLM 评测与评测报告持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、
-  恢复失败尝试审计、恢复后撤销；L1 裁剪明细持久化与展示（`droppedFor`）、预算配置项、精确 tokenizer；导入时
+  恢复失败尝试审计、恢复后撤销；L1 裁剪明细持久化与展示（已在 M32 落地，见下节）、预算配置项、精确 tokenizer；导入时
   AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；
   横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/
   目录页/书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、
@@ -2420,8 +2433,48 @@ npm run typecheck && npm test && npm run lint && npm run build
   （不启动 Electron 且无真实 provider/key），M31 行为由 `budget.test.ts`、`budgetGuard.test.ts`、`handlers.test.ts`、
   `SettingsPage.test.tsx`、`BudgetPage.test.tsx`、`api.test.ts` 与构建覆盖。
 
+## M32 范围与限制
+
+- **已实现（M32）**：L1 裁剪明细持久化与展示（`project.db` v8 → v9，IPC 保持 99，无新依赖）。
+  - **迁移（`009_review_context_trim.sql`，forward-only）**：仅执行 `ALTER TABLE review_runs ADD COLUMN context_trim_json TEXT`，
+    不新增表或索引；L0/L2/L3 运行与升级前的旧行该列为 NULL；Drizzle `reviewRuns` 镜像新增 `contextTrimJson`。
+  - **契约（core）**：新增 `L1ContextTrimDropped { recentSummaries, foreshadows, claims, knowledge, worldFacts, anchors: number; styleProfile: boolean }`
+    与 `L1ContextTrimView { budgetTokens: number; estimatedTokens: number; trimmed: boolean; dropped: L1ContextTrimDropped }`；
+    `ReviewRunView` 新增 `contextTrim: L1ContextTrimView | null`；严格 schema `L1ContextTrimDroppedSchema`、
+    `L1ContextTrimViewSchema`（计数非负整数、tokens 非负整数、布尔字段）与 `ReviewRunViewSchema.contextTrim`。
+  - **仓储（`ConsistencyRepository`）**：`StartL1ReviewRunInput` 新增可选 `contextTrim`，`startL1Run` 将其 JSON 写入
+    `context_trim_json`（缺省/未提供为 NULL）；`listReviewRuns` 选出该列并通过 `L1ContextTrimViewSchema` 防御性解析，
+    缺失、损坏 JSON 或形状非法时返回 `contextTrim: null`。
+  - **服务（`ChapterReviewService`）**：一次性构建 M21 预算化提示词并保留 `L1ReviewBudgetResult`，计算
+    `trimmed = dropped.styleProfile || 任一类丢弃数 > 0`，随 `startL1Run` 持久化 `{ budgetTokens, estimatedTokens, trimmed, dropped }`。
+  - **界面（`ChapterReviewPanel`“成本”标签的“审阅记录”）**：仅当运行的 `contextTrim !== null` 时新增 `.review-run-trim` 摘要：
+    未裁剪显示 `上下文未裁剪（估算 X / 预算 Y tokens）`；已裁剪显示 `上下文已裁剪（估算 X / 预算 Y tokens）：...`，
+    按“摘要、伏笔、传闻、认知、事实、锚点”顺序仅列出丢弃数 > 0 的项，文风档案被省略时追加 `文风已省略`；数字使用
+    `formatTokens` 千分位；L0/旧运行不显示额外文案，其余运行信息不变。
+- **测试**：core `schemas.test.ts` `validReviewRunView` 新增 `contextTrim: null`，并新增合法裁剪视图/非法形状（负值、小数、
+  缺字段、错误类型、额外字段）断言；server `projectMigrations.test.ts` 断言迁移 9 内容/列顺序/迁移行/`PROJECT_MIGRATIONS`
+  长度与 `context_trim_json` 列，v1/v2/v3/v5/v7 升级链与 `future` 拒绝（版本 10）同步更新；`m4Flow`–`m9Flow`、
+  `registry.test.ts`、`handlers.test.ts` 的 `project.db` 版本/备份 `schema_version` 期望 8 → 9；`chapterReviewService.test.ts`
+  +1 并扩展小预算用例（未裁剪默认运行持久化与 `context_trim_json` 一致、小预算裁剪计数与持久化、损坏/旧值为 null）；
+  UI `ChapterReviewPanel.test.tsx` +1（已裁剪、未裁剪与旧 L0 运行摘要渲染）及 `mockApi.ts` `makeReviewRunView` 默认 `contextTrim: null`。
+- **限制与边界**：仅持久化展示 L1 上下文预算的丢弃计数，不保存被丢弃的具体条目，也不在“上下文快照”检查器展示 L1 请求的
+  完整提示词或 `droppedFor` 列表；`estimatedTokens` 为提示词字符数粗略估算；预算仍只能通过构造注入配置；L0/L2/L3 运行
+  没有裁剪字段；旧 L1 运行需重新审阅后才有摘要。
+- **M33+ 推迟**：L1 被丢弃条目明细展示、L1 上下文预算设置项、精确 tokenizer；遗留未在 M32 落地的调用前成本预估、
+  多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按服务商 Token 上限；跨父节点移动/拖拽排序、结构编辑
+  撤销/重做、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、自动模型
+  路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/导出/
+  历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；导入时 AI 抽取/
+  Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；横向/自定义纸张、
+  按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/目录页/书签/页眉页脚/
+  PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；自动 L2 触发；
+  新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M32，可选）**：见上方“手动冒烟（Electron）”步骤 58；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M32 行为由 `projectMigrations.test.ts`、`chapterReviewService.test.ts`、
+  `ChapterReviewPanel.test.tsx`、`schemas.test.ts` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M31 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M32 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。
