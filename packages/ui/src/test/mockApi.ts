@@ -953,6 +953,8 @@ export interface MockAiOverrides {
   setProjectFeatureModel?: UiApi['ai']['setProjectFeatureModel']
   getRetryPolicy?: UiApi['ai']['getRetryPolicy']
   setRetryPolicy?: UiApi['ai']['setRetryPolicy']
+  getL1ContextBudget?: UiApi['ai']['getL1ContextBudget']
+  setL1ContextBudget?: UiApi['ai']['setL1ContextBudget']
   getProjectProvider?: UiApi['ai']['getProjectProvider']
   setProjectProvider?: UiApi['ai']['setProjectProvider']
 }
@@ -1195,6 +1197,9 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
         })),
     getRetryPolicy: ai.getRetryPolicy ?? (async () => ({ maxRetries: 0 })),
     setRetryPolicy: ai.setRetryPolicy ?? (async (input) => ({ maxRetries: input.maxRetries })),
+    getL1ContextBudget: ai.getL1ContextBudget ?? (async () => ({ budgetTokens: 16000 })),
+    setL1ContextBudget:
+      ai.setL1ContextBudget ?? (async (input) => ({ budgetTokens: input.budgetTokens })),
     getProjectProvider:
       ai.getProjectProvider ?? (async () => ({ projectProviderId: null, effectiveProviderId: null })),
     setProjectProvider:

@@ -89,6 +89,10 @@ export interface UiApi {
     setRetryPolicy(
       input: IpcInput<'ai:setRetryPolicy'>
     ): Promise<IpcOutput<'ai:setRetryPolicy'>>
+    getL1ContextBudget(): Promise<IpcOutput<'ai:getL1ContextBudget'>>
+    setL1ContextBudget(
+      input: IpcInput<'ai:setL1ContextBudget'>
+    ): Promise<IpcOutput<'ai:setL1ContextBudget'>>
     getProjectProvider(): Promise<IpcOutput<'ai:getProjectProvider'>>
     setProjectProvider(
       input: IpcInput<'ai:setProjectProvider'>
@@ -278,6 +282,8 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       setProjectFeatureModel: (input) => call('ai:setProjectFeatureModel', input),
       getRetryPolicy: () => call('ai:getRetryPolicy', undefined),
       setRetryPolicy: (input) => call('ai:setRetryPolicy', input),
+      getL1ContextBudget: () => call('ai:getL1ContextBudget', undefined),
+      setL1ContextBudget: (input) => call('ai:setL1ContextBudget', input),
       getProjectProvider: () => call('ai:getProjectProvider', undefined),
       setProjectProvider: (input) => call('ai:setProjectProvider', input)
     },

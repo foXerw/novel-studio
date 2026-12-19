@@ -45,6 +45,8 @@ interface RenderSettingsOptions {
   setGlobal?: UiApi['budget']['setGlobal']
   getRetryPolicy?: UiApi['ai']['getRetryPolicy']
   setRetryPolicy?: UiApi['ai']['setRetryPolicy']
+  getL1ContextBudget?: UiApi['ai']['getL1ContextBudget']
+  setL1ContextBudget?: UiApi['ai']['setL1ContextBudget']
 }
 
 function renderSettings(options: RenderSettingsOptions = {}) {
@@ -60,7 +62,9 @@ function renderSettings(options: RenderSettingsOptions = {}) {
       getFeatureModels: options.getFeatureModels,
       setFeatureModel: options.setFeatureModel,
       getRetryPolicy: options.getRetryPolicy,
-      setRetryPolicy: options.setRetryPolicy
+      setRetryPolicy: options.setRetryPolicy,
+      getL1ContextBudget: options.getL1ContextBudget,
+      setL1ContextBudget: options.setL1ContextBudget
     },
     cost: {
       getPricing: options.getPricing,
@@ -1133,5 +1137,66 @@ describe('SettingsPage M19 AI retry policy', () => {
     expect(alert).toHaveTextContent('存储不可写')
     expect(screen.getByRole('button', { name: '保存重试策略' })).toBeEnabled()
     expect(screen.getByLabelText('失败重试次数')).toHaveValue('1')
+  })
+})
+
+describe('SettingsPage M35 L1 context budget', () => {
+  it('loads the L1 context budget, validates locally, and saves a valid budget', async () => {
+    let resolveSave!: (value: { budgetTokens: number }) => void
+    const pending = new Promise<{ budgetTokens: number }>((resolve) => {
+      resolveSave = resolve
+    })
+    const getL1ContextBudget = vi.fn<UiApi['ai']['getL1ContextBudget']>(async () => ({
+      budgetTokens: 24000
+    }))
+    const setL1ContextBudget = vi.fn<UiApi['ai']['setL1ContextBudget']>(() => pending)
+    renderSettings({ getL1ContextBudget, setL1ContextBudget })
+
+    expect(await screen.findByRole('heading', { name: 'L1 审阅上下文预算' })).toBeInTheDocument()
+    const input = screen.getByLabelText('L1 上下文预算（tokens）')
+    expect(input).toHaveValue('24000')
+    const saveButton = screen.getByRole('button', { name: '保存上下文预算' })
+
+    for (const invalid of ['999', '100001', '1.5', 'abc', '']) {
+      fireEvent.change(input, { target: { value: invalid } })
+      fireEvent.click(saveButton)
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          'L1 上下文预算必须是 1000 到 100000 之间的整数'
+        )
+      )
+    }
+    expect(setL1ContextBudget).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: ' 32000 ' } })
+    fireEvent.click(saveButton)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '保存中…' })).toBeDisabled()
+    )
+    expect(setL1ContextBudget).toHaveBeenCalledWith({ budgetTokens: 32000 })
+
+    resolveSave({ budgetTokens: 32000 })
+    expect(await screen.findByText('L1 上下文预算已保存')).toBeInTheDocument()
+    expect(input).toHaveValue('32000')
+    expect(screen.getByRole('button', { name: '保存上下文预算' })).toBeEnabled()
+    expect(getL1ContextBudget).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows L1 context budget save errors through the shared alert', async () => {
+    const setL1ContextBudget = vi.fn<UiApi['ai']['setL1ContextBudget']>(async () => {
+      throw new UiError('INTERNAL', '存储不可写')
+    })
+    renderSettings({ setL1ContextBudget })
+    await screen.findByRole('heading', { name: 'L1 审阅上下文预算' })
+    fireEvent.change(screen.getByLabelText('L1 上下文预算（tokens）'), {
+      target: { value: '20000' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存上下文预算' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('保存失败')
+    expect(alert).toHaveTextContent('存储不可写')
+    expect(screen.getByRole('button', { name: '保存上下文预算' })).toBeEnabled()
+    expect(screen.getByLabelText('L1 上下文预算（tokens）')).toHaveValue('20000')
   })
 })

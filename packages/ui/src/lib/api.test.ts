@@ -633,6 +633,18 @@ const INVOCATIONS: Invocation[] = [
     payload: { maxRetries: 3 }
   },
   {
+    name: 'ai.getL1ContextBudget',
+    run: (api) => api.ai.getL1ContextBudget(),
+    channel: 'ai:getL1ContextBudget',
+    payload: undefined
+  },
+  {
+    name: 'ai.setL1ContextBudget',
+    run: (api) => api.ai.setL1ContextBudget({ budgetTokens: 24000 }),
+    channel: 'ai:setL1ContextBudget',
+    payload: { budgetTokens: 24000 }
+  },
+  {
     name: 'ai.getProjectProvider',
     run: (api) => api.ai.getProjectProvider(),
     channel: 'ai:getProjectProvider',

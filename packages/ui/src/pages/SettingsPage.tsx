@@ -8,6 +8,7 @@ import {
   type AiSettingsInput,
   type AiSettingsView,
   type BudgetEnforcement,
+  type L1ContextBudgetView,
   type GlobalBudgetView,
   type ModelPriceView
 } from '@novel-studio/core'
@@ -42,6 +43,7 @@ type SettingsLoad =
       globalBudget: GlobalBudgetView
       featureModels: AiFeatureModelView[]
       retryPolicy: AiRetryPolicyView
+      l1ContextBudget: L1ContextBudgetView
     }
 
 type ReadyLoad = Extract<SettingsLoad, { status: 'ready' }>
@@ -74,6 +76,9 @@ const BUDGET_INVALID_MESSAGE = '预算金额必须是 0 到 1000000000 之间的
 const MAX_TOKEN_LIMIT = 1_000_000_000
 const TOKEN_LIMIT_INVALID_MESSAGE = 'Token 上限必须是 0 到 1000000000 之间的整数'
 const RETRY_INPUT_INVALID_MESSAGE = '请输入 0 到 5 之间的整数'
+const L1_BUDGET_INVALID_MESSAGE = 'L1 上下文预算必须是 1000 到 100000 之间的整数'
+const L1_BUDGET_MIN = 1000
+const L1_BUDGET_MAX = 100_000
 const PROTOCOL_LABELS: Record<AiProtocol, string> = {
   openai_compatible: 'OpenAI 兼容',
   anthropic: 'Anthropic'
@@ -233,6 +238,9 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const [retryInput, setRetryInput] = useState('')
   const [retrySaving, setRetrySaving] = useState(false)
 
+  const [l1BudgetInput, setL1BudgetInput] = useState('')
+  const [l1BudgetSaving, setL1BudgetSaving] = useState(false)
+
   useEffect(() => {
     let active = true
     setLoad({ status: 'loading' })
@@ -242,9 +250,10 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       api.cost.getPricing(),
       api.budget.getGlobal(),
       api.ai.getFeatureModels(),
-      api.ai.getRetryPolicy()
+      api.ai.getRetryPolicy(),
+      api.ai.getL1ContextBudget()
     ])
-      .then(([settings, prices, globalBudget, featureModels, retryPolicy]) => {
+      .then(([settings, prices, globalBudget, featureModels, retryPolicy, l1ContextBudget]) => {
         if (!active) return
         const picked = pickProvider(settings)
         setForm(picked ? formFromProvider(picked) : createDefaultForm())
@@ -268,7 +277,16 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
         )
         setGlobalEnforcement(globalBudget.enforcement)
         setRetryInput(String(retryPolicy.maxRetries))
-        setLoad({ status: 'ready', settings, prices, globalBudget, featureModels, retryPolicy })
+        setL1BudgetInput(String(l1ContextBudget.budgetTokens))
+        setLoad({
+          status: 'ready',
+          settings,
+          prices,
+          globalBudget,
+          featureModels,
+          retryPolicy,
+          l1ContextBudget
+        })
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -784,6 +802,38 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       })
   }
 
+  function handleSaveL1ContextBudget() {
+    if (load.status !== 'ready' || l1BudgetSaving) return
+    const trimmed = l1BudgetInput.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      setSuccess(null)
+      setActionError({ title: '保存失败', message: L1_BUDGET_INVALID_MESSAGE })
+      return
+    }
+    const value = Number.parseInt(trimmed, 10)
+    if (!Number.isInteger(value) || value < L1_BUDGET_MIN || value > L1_BUDGET_MAX) {
+      setSuccess(null)
+      setActionError({ title: '保存失败', message: L1_BUDGET_INVALID_MESSAGE })
+      return
+    }
+    setSuccess(null)
+    setActionError(null)
+    setL1BudgetSaving(true)
+    api.ai
+      .setL1ContextBudget({ budgetTokens: value })
+      .then((nextBudget) => {
+        updateReady((current) => ({ ...current, l1ContextBudget: nextBudget }))
+        setL1BudgetInput(String(nextBudget.budgetTokens))
+        setSuccess('L1 上下文预算已保存')
+      })
+      .catch((error: unknown) => {
+        setActionError({ title: '保存失败', message: errorMessage(error) })
+      })
+      .finally(() => {
+        setL1BudgetSaving(false)
+      })
+  }
+
   const isEmpty = settings !== null && settings.providers.length === 0
   const defaultProvider =
     settings === null
@@ -805,6 +855,8 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const globalEnforcementId = `${baseId}-global-enforcement`
   const retryTitleId = `${baseId}-retry`
   const retryInputId = `${baseId}-retry-input`
+  const l1BudgetTitleId = `${baseId}-l1-budget`
+  const l1BudgetInputId = `${baseId}-l1-budget-input`
 
   return (
     <AppShell
@@ -1372,6 +1424,43 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
                   disabled={retrySaving}
                 >
                   {retrySaving ? '保存中…' : '保存重试策略'}
+                </Button>
+              </div>
+            </section>
+
+            <section className="settings-card" aria-labelledby={l1BudgetTitleId}>
+              <h2 id={l1BudgetTitleId} className="settings-card-title">
+                L1 审阅上下文预算
+              </h2>
+              <p className="settings-hint">
+                章级（L1）审阅提示词允许的估算 token 预算（1000–100000，默认 16000）。超出预算时按固定顺序裁剪可选上下文（摘要、伏笔、传闻、认知、文风、世界事实、锚点），章节正文与本章规划始终保留。
+              </p>
+              <div className="settings-fields">
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor={l1BudgetInputId}>
+                    L1 上下文预算（tokens）
+                  </label>
+                  <input
+                    id={l1BudgetInputId}
+                    className="settings-input"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={l1BudgetInput}
+                    onChange={(event) => {
+                      setL1BudgetInput(event.target.value)
+                      setSuccess(null)
+                      setActionError(null)
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="settings-actions">
+                <Button
+                  variant="primary"
+                  onClick={handleSaveL1ContextBudget}
+                  disabled={l1BudgetSaving}
+                >
+                  {l1BudgetSaving ? '保存中…' : '保存上下文预算'}
                 </Button>
               </div>
             </section>
