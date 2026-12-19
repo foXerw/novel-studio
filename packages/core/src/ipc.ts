@@ -141,6 +141,7 @@ export const IpcChannels = {
   blueprintAddPlanItem: 'blueprint:addPlanItem',
   blueprintDeletePlanItem: 'blueprint:deletePlanItem',
   blueprintMovePlanItem: 'blueprint:movePlanItem',
+  blueprintReparentPlanItem: 'blueprint:reparentPlanItem',
   blueprintApprove: 'blueprint:approve',
   chaptersList: 'chapters:list',
   chaptersGet: 'chapters:get',
@@ -274,6 +275,10 @@ export type IpcContract = {
   [IpcChannels.blueprintDeletePlanItem]: IpcMethod<{ id: string }, BlueprintView>
   [IpcChannels.blueprintMovePlanItem]: IpcMethod<
     { id: string; direction: 'up' | 'down' },
+    BlueprintView
+  >
+  [IpcChannels.blueprintReparentPlanItem]: IpcMethod<
+    { id: string; parentId: string | null },
     BlueprintView
   >
   [IpcChannels.blueprintApprove]: IpcMethod<void, BlueprintView>
