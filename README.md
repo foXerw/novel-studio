@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M32 L1 裁剪明细持久化与展示（droppedFor）**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M33 规划跨父节点移动**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -149,7 +149,15 @@ M32 再加入 L1 裁剪明细持久化与展示：`project.db` 从 v8 升至 v9�
 `ConsistencyRepository.startL1Run` 记录 `ChapterReviewService` 的 M21 预算化结果（`trimmed` 表示任一类被丢弃或文风档案被省略），
 `listReviewRuns` 防御性解析该 JSON（缺失/损坏/非法为 null，L0 与旧运行均为 null）；审阅面板“审阅记录”对有裁剪
 数据的运行显示 `上下文未裁剪（估算 X / 预算 Y tokens）` 或 `上下文已裁剪（估算 X / 预算 Y tokens）：摘要 n、伏笔 n、
-传闻 n、认知 n、事实 n、锚点 n、文风已省略`（仅列出被丢弃项）。
+传闻 n、认知 n、事实 n、锚点 n、文风已省略`（仅列出被丢弃项），M33 再加入规划跨父节点移动：新增
+`blueprint:reparentPlanItem` 通道（输入 `{ id: string; parentId: string | null }`，IPC 99 → 100），
+`BlueprintRepository.reparentPlanItem` 在物化锁定守卫下把弧/章节移动到新的合法父节点（沿用“根→卷、卷→弧或章节、
+弧→章节”层级规则，非法层级返回 `INVALID_INPUT('规划层级无效')`，目标不存在返回 `NOT_FOUND('父规划项不存在')`，
+移动到当前父节点为无操作，移动到自身或子节点下返回 `INVALID_INPUT('不能移动到自身或子节点下')`），单事务内把
+节点追加到目标同级末尾（`max order + 1`）并把原同级重排为 `0..n-1`，子树随节点迁移；蓝图纸规划区对存在可选新
+父节点的弧/章节新增 `移动` 按钮（`aria-label` `移动规划：<title>`）与内联 `移动规划` 表单（`新的父节点` 下拉
+按规划树顺序列出其它合法父节点，弧仅可选其它卷、章节可选其它卷或任意弧），未选择显示 `请选择新的父节点`、Esc
+取消、失败保留表单并显示 `移动规划失败：…`，批准后禁用。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
@@ -592,7 +600,12 @@ npm run typecheck && npm test && npm run lint && npm run build
     `上下文已裁剪（估算 X / 预算 Y tokens）：摘要 …、伏笔 …、…` 且仅列出被丢弃项（含 `文风已省略` 时表示文风档案被省略）；
     打开升级后的旧项目（v8 → v9）确认旧 L1/L0 运行不显示裁剪文案且项目正常打开；用 SQLite 查看
     `review_runs.context_trim_json` 为对应 JSON，L0 行为 NULL。
-59. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+59. M33 规划跨父节点移动：打开尚未批准且未生成章节、至少有两个卷（或一个弧）的项目蓝图纸，确认存在其它合法父节点的
+    弧/章节节点出现“移动”按钮（当前父节点与自身不会出现在选项中）；点击“移动”打开“移动规划”表单，“新的父节点”
+    下拉按规划树顺序列出其它合法父节点（弧仅可选其它卷，章节可选其它卷或弧）；不选择直接“保存”确认显示
+    `请选择新的父节点` 且不发起请求；选择一个新父节点并“保存”，确认节点（弧会带着其章节子树）移动到新父节点末尾、
+    原同级顺序紧凑；按 Esc 可取消；批准蓝图后确认“移动”按钮禁用；已生成章节的项目确认该操作被拒绝。
+60. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2461,7 +2474,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   完整提示词或 `droppedFor` 列表；`estimatedTokens` 为提示词字符数粗略估算；预算仍只能通过构造注入配置；L0/L2/L3 运行
   没有裁剪字段；旧 L1 运行需重新审阅后才有摘要。
 - **M33+ 推迟**：L1 被丢弃条目明细展示、L1 上下文预算设置项、精确 tokenizer；遗留未在 M32 落地的调用前成本预估、
-  多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按服务商 Token 上限；跨父节点移动/拖拽排序、结构编辑
+  多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按服务商 Token 上限；拖拽排序（跨父节点移动已在 M33 落地，见下节）、结构编辑
   撤销/重做、规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、自动模型
   路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/导出/
   历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；导入时 AI 抽取/
@@ -2473,8 +2486,47 @@ npm run typecheck && npm test && npm run lint && npm run build
   （不启动 Electron 且无真实 provider/key），M32 行为由 `projectMigrations.test.ts`、`chapterReviewService.test.ts`、
   `ChapterReviewPanel.test.tsx`、`schemas.test.ts` 与构建覆盖。
 
+## M33 范围与限制
+
+- **已实现（M33）**：规划跨父节点移动（IPC 99 → 100，无 schema 迁移/新依赖）。
+  - **契约（core）**：新增通道 `blueprint:reparentPlanItem`（输入 `{ id: string; parentId: string | null }` → 输出 `BlueprintView`）。
+  - **仓储（`BlueprintRepository.reparentPlanItem`）**：先经 `assertPlanEditable`（物化后返回
+    `INVALID_INPUT('章节已开始生成，不能直接修改规划')`）；未知节点 `NOT_FOUND('规划项不存在')`；`parentId` 与当前父节点相同
+    直接返回当前视图（无操作、无写入）；目标父节点不存在 `NOT_FOUND('父规划项不存在')`；层级校验沿用
+    `isValidPlanChild(parentLevel, node.level)`，非法返回 `INVALID_INPUT('规划层级无效')`（例如卷不能移动、弧/章节不能移到根、
+    章节不能移到章节下、弧不能移到弧下）；目标为自身或其后代返回 `INVALID_INPUT('不能移动到自身或子节点下')`；
+    合法时在单个事务内更新该节点 `parent_id`、`order = 目标同级最大 order + 1`（无同级为 0）、`updated_at = now`，并将
+    原同级按 `(order, created_at, rowid)` 重排为 `0..n-1`；节点标题、摘要、beats、状态、`approvedAt` 与子树不变。
+  - **IPC 处理器**：严格 Zod `{ id: string().min(1); parentId: string().min(1).nullable() }`，畸形载荷返回
+    `INVALID_INPUT('输入参数无效')`；项目级通道（无活动项目 → `NO_ACTIVE_PROJECT`）；通道计数 99 → 100。
+  - **界面（`PlanTree` / `BlueprintPage`）**：仅弧/章节节点且存在可选新父节点时显示 `移动` 按钮（`aria-label`
+    `移动规划：<title>`）；候选父节点按规划树 DFS 顺序计算（弧→其它卷；章节→其它卷或任意弧；排除当前父节点与自身）；
+    点击后以 `移动规划` 表单替换卡片内容，含 `新的父节点` 下拉（占位项 `请选择新的父节点`）、`保存`/`取消`；
+    未选择时本地显示 `请选择新的父节点` 且不调用 API；Esc 取消；调用 `blueprint.reparentPlanItem` 成功后以服务端视图刷新并
+    关闭表单，失败保留表单并由 `BlueprintPage` 显示 `移动规划失败：…`；批准蓝图或忙碌时禁用；与编辑/添加/删除互斥切换。
+- **测试**：core `ipc.test.ts` 通道计数 99 → 100；`blueprintRepository.test.ts` +6（跨卷移动并追加到目标非紧凑 order 之后、
+  章节移到弧下且弧子树随动、非法层级/缺失节点/缺失父节点不改写、同父无操作、缺陷数据环检测、物化锁定）；
+  `handlers.test.ts` 通道计数更新并 +1（章节/弧跨父节点往返、畸形载荷、层级/缺失错误映射、无活动项目）；UI
+  `api.test.ts` +1、`BlueprintPage.test.tsx` +3（章节跨卷移动含空选择校验与 DOM 归属刷新、章节与弧的候选父节点集合、
+  失败保留表单与 Esc 取消）及 `mockApi.ts` 默认实现/覆盖类型。
+- **限制与边界**：仅支持选择新父节点移动，不支持拖拽排序；卷始终在根层不可移动；只能通过界面提供的合法父节点选择
+  （服务端同样强制层级规则）；移动保留节点状态与子树；无批量移动；批准锁定仍仅在界面层（物化后服务端拒绝）；并发写入
+  以最后一次为准。
+- **M34+ 推迟**：拖拽排序、结构编辑撤销/重做、节点复制与批量操作、规划修订历史可视化；遗留未落地的 L1 被丢弃条目明细展示、
+  L1 上下文预算设置项、精确 tokenizer、调用前成本预估、多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按
+  服务商 Token 上限；规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、
+  自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告
+  持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；
+  导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf` 转换；ZIP 加密/分卷/其它压缩算法；
+  横向/自定义纸张、按项目保存版式偏好、恢复默认版式按钮、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/目录页/
+  书签/页眉页脚/PDF 加密；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；
+  自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M33，可选）**：见上方“手动冒烟（Electron）”步骤 59；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M33 行为由 `blueprintRepository.test.ts`、`handlers.test.ts`、
+  `BlueprintPage.test.tsx`、`api.test.ts` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M32 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M33 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

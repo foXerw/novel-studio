@@ -2992,7 +2992,27 @@ M32 涉及 `project.db` v8 → v9 迁移（新增 `009_review_context_trim.sql`�
   “摘要、伏笔、传闻、认知、事实、锚点”顺序仅列出被丢弃项，文风档案被省略时追加 `文风已省略`。
 - **限制**：仅持久化计数（不保存被丢弃条目本身）；不展示 L1 请求的完整提示词或 `droppedFor` 列表；预算仍靠构造注入；
   L0/L2/L3 与旧运行无裁剪摘要。
-- **M33+ 推迟**：L1 被丢弃条目明细展示、L1 上下文预算设置项、精确 tokenizer；其余同 §4.38 的 M32+ 列表中未在 M32 落地者。
+- **M33+ 推迟**：L1 被丢弃条目明细展示、L1 上下文预算设置项、精确 tokenizer；其余同 §4.38 的 M32+ 列表中未在 M32 落地者
+  （跨父节点移动已在 M33 落地，见 §4.40）。
+
+### 4.40 M33 规划跨父节点移动
+
+M33 不新增表、不改变 schema 版本（`project.db` v9、`library.db` v5）、不新增依赖，IPC 99 → 100。
+
+- **契约（core）**：通道 `blueprint:reparentPlanItem`，输入 `{ id: string; parentId: string | null }`，输出 `BlueprintView`。
+- **仓储（`BlueprintRepository.reparentPlanItem(id, parentId)`）**：先经物化守卫（`INVALID_INPUT('章节已开始生成，不能直接修改规划')`）；
+  未知节点 `NOT_FOUND('规划项不存在')`；`parentId === node.parentId` 返回当前视图（无写入）；非空目标不存在
+  `NOT_FOUND('父规划项不存在')`；`isValidPlanChild(parentLevel, node.level)` 不通过 → `INVALID_INPUT('规划层级无效')`；
+  目标为自身或后代（沿 `parent_id` 链上溯检测）→ `INVALID_INPUT('不能移动到自身或子节点下')`；合法时单事务更新
+  `parent_id`、`order = 目标同级最大 order + 1`（无同级为 0）、`updated_at`，并将剩余原同级重排为 `0..n-1`；节点自身字段与
+  子树保持。
+- **IPC 处理器**：严格 Zod `{ id: string().min(1), parentId: string().min(1).nullable() }`；畸形载荷
+  `INVALID_INPUT('输入参数无效')`；项目级通道（无活动项目 → `NO_ACTIVE_PROJECT`）。
+- **界面（`PlanTree` / `BlueprintPage`）**：对存在候选父节点的弧/章节显示 `移动`（`aria-label` `移动规划：<title>`）；候选按规划树
+  DFS 顺序（弧→其它卷；章节→其它卷或弧；排除自身与当前父节点）；`移动规划` 表单含 `新的父节点` 下拉（占位 `请选择新的父节点`）、
+  `保存`/`取消`；空选择本地报 `请选择新的父节点`；Esc 取消；失败保留表单并显示 `移动规划失败：…`；批准/忙碌时禁用。
+- **限制**：无拖拽排序、无批量移动；卷不可移动；批准锁定仅界面层（物化后服务端拒绝）。
+- **M34+ 推迟**：拖拽排序、撤销/重做、复制与批量操作；其余同 §4.39 的 M33+ 列表中未在 M33 落地者。
 
 ---
 
