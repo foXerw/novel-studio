@@ -6,6 +6,10 @@
 
 [项目进度](ROADMAP.md) · [批次目录](docs/batches/) · [试写与回归检查](docs/testing.md) · [架构](docs/architecture.md) · [开发协作](AGENTS.md)
 
+[读三章试写《一盘雨》](docs/batches/B03-story.md) · [看原稿和改稿](docs/batches/B03-comparison.md) · [查看耗时和费用](docs/batches/B03.md)
+
+这次用了本地小模型，三章均经过大幅编辑。改稿后请特别检查下一章里谁拿着关键物件。试写中，第一章的交接动作保留在正文里，分析完成后却没有一条可供确认的交接记录。
+
 ## 从源码启动
 
 建议使用 Node.js 24 和 npm 11。仓库声明的最低版本为 Node.js 20.19 和 npm 10。
