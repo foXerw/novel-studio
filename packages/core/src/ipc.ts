@@ -59,8 +59,10 @@ import type {
   SaveModelPriceInput,
   SaveProjectBudgetInput,
   AiRetryPolicyView,
+  L1ContextBudgetView,
   SetAiFeatureModelInput,
   SetAiRetryPolicyInput,
+  SetL1ContextBudgetInput,
   BackupAutoBackupView,
   ExportSnapshotInput,
   RestoreAuditView,
@@ -117,6 +119,8 @@ export const IpcChannels = {
   aiSetFeatureModel: 'ai:setFeatureModel',
   aiGetRetryPolicy: 'ai:getRetryPolicy',
   aiSetRetryPolicy: 'ai:setRetryPolicy',
+  aiGetL1ContextBudget: 'ai:getL1ContextBudget',
+  aiSetL1ContextBudget: 'ai:setL1ContextBudget',
   aiGetProjectFeatureModels: 'ai:getProjectFeatureModels',
   aiSetProjectFeatureModel: 'ai:setProjectFeatureModel',
   aiGetProjectProvider: 'ai:getProjectProvider',
@@ -227,6 +231,8 @@ export type IpcContract = {
   [IpcChannels.aiSetProjectProvider]: IpcMethod<SetProjectProviderInput, ProjectProviderView>
   [IpcChannels.aiGetRetryPolicy]: IpcMethod<void, AiRetryPolicyView>
   [IpcChannels.aiSetRetryPolicy]: IpcMethod<SetAiRetryPolicyInput, AiRetryPolicyView>
+  [IpcChannels.aiGetL1ContextBudget]: IpcMethod<void, L1ContextBudgetView>
+  [IpcChannels.aiSetL1ContextBudget]: IpcMethod<SetL1ContextBudgetInput, L1ContextBudgetView>
   [IpcChannels.costGetPricing]: IpcMethod<void, ModelPriceView[]>
   [IpcChannels.costSavePrice]: IpcMethod<SaveModelPriceInput, ModelPriceView[]>
   [IpcChannels.costDeletePrice]: IpcMethod<DeleteModelPriceInput, ModelPriceView[]>

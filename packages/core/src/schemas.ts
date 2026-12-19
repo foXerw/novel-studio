@@ -88,8 +88,10 @@ import type {
   SaveModelPriceInput,
   SaveProjectBudgetInput,
   AiRetryPolicyView,
+  L1ContextBudgetView,
   SetAiFeatureModelInput,
   SetAiRetryPolicyInput,
+  SetL1ContextBudgetInput,
   AnchorRow,
   BackupListView,
   BackupView,
@@ -1729,6 +1731,20 @@ export const AiRetryPolicyViewSchema: z.ZodType<AiRetryPolicyView> = z
 export const SetAiRetryPolicyInputSchema: z.ZodType<SetAiRetryPolicyInput> = z
   .object({
     maxRetries: RetryCountSchema
+  })
+  .strict()
+
+const L1ContextBudgetTokensSchema = z.number().int().min(1000).max(100_000)
+
+export const L1ContextBudgetViewSchema: z.ZodType<L1ContextBudgetView> = z
+  .object({
+    budgetTokens: L1ContextBudgetTokensSchema
+  })
+  .strict()
+
+export const SetL1ContextBudgetInputSchema: z.ZodType<SetL1ContextBudgetInput> = z
+  .object({
+    budgetTokens: L1ContextBudgetTokensSchema
   })
   .strict()
 

@@ -1237,6 +1237,16 @@ export interface SetAiRetryPolicyInput {
   maxRetries: number
 }
 
+/** Stored L1 review context budget (estimated prompt tokens). */
+export interface L1ContextBudgetView {
+  budgetTokens: number
+}
+
+/** Input for updating the L1 review context budget (integer 1000–100000). */
+export interface SetL1ContextBudgetInput {
+  budgetTokens: number
+}
+
 /** Input for bulk-dismissing open inbox issues with one shared reason. */
 export interface DismissInboxManyInput {
   issueIds: string[]

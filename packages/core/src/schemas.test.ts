@@ -69,8 +69,10 @@ import type {
   SaveModelPriceInput,
   SaveProjectBudgetInput,
   AiRetryPolicyView,
+  L1ContextBudgetView,
   SetAiFeatureModelInput,
   SetAiRetryPolicyInput,
+  SetL1ContextBudgetInput,
   BackupAutoBackupView,
   SetBackupAutoBackupInput,
   SetBackupPinnedInput,
@@ -93,8 +95,10 @@ import {
   AiRoutingFeatureSchema,
   AiSetProviderEnabledInputSchema,
   AiRetryPolicyViewSchema,
+  L1ContextBudgetViewSchema,
   SetAiFeatureModelInputSchema,
   SetAiRetryPolicyInputSchema,
+  SetL1ContextBudgetInputSchema,
   AiSettingsInputSchema,
   BackupListViewSchema,
   BackupViewSchema,
@@ -3382,6 +3386,39 @@ describe('AiRetryPolicyViewSchema / SetAiRetryPolicyInputSchema (M19)', () => {
     for (const shape of [{}, { maxRetries: 1, extra: true }, null, []]) {
       expect(AiRetryPolicyViewSchema.safeParse(shape).success).toBe(false)
       expect(SetAiRetryPolicyInputSchema.safeParse(shape).success).toBe(false)
+    }
+  })
+})
+
+describe('L1ContextBudgetViewSchema / SetL1ContextBudgetInputSchema (M35)', () => {
+  it('accepts integer budgets from 1000 to 100000', () => {
+    const view: L1ContextBudgetView = { budgetTokens: 16000 }
+    expect(L1ContextBudgetViewSchema.parse(view)).toEqual(view)
+    const input: SetL1ContextBudgetInput = { budgetTokens: 24000 }
+    expect(SetL1ContextBudgetInputSchema.parse(input)).toEqual(input)
+    for (const budgetTokens of [1000, 100000]) {
+      expect(SetL1ContextBudgetInputSchema.parse({ budgetTokens })).toEqual({ budgetTokens })
+    }
+  })
+
+  it('rejects out-of-range, fractional, mistyped, missing, and extra fields', () => {
+    for (const value of [
+      999,
+      100001,
+      0,
+      -1,
+      1500.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      '2000',
+      null
+    ]) {
+      expect(L1ContextBudgetViewSchema.safeParse({ budgetTokens: value }).success).toBe(false)
+      expect(SetL1ContextBudgetInputSchema.safeParse({ budgetTokens: value }).success).toBe(false)
+    }
+    for (const shape of [{}, { budgetTokens: 2000, extra: true }, null, []]) {
+      expect(L1ContextBudgetViewSchema.safeParse(shape).success).toBe(false)
+      expect(SetL1ContextBudgetInputSchema.safeParse(shape).success).toBe(false)
     }
   })
 })
