@@ -533,6 +533,23 @@ export class BlueprintRepository {
     return this.requireView()
   }
 
+  addEntity(input: { type: 'character' | 'item'; name: string; summary: string }): BlueprintView {
+    const view = this.requireView()
+    if (view.approved) throw new AppError('INVALID_INPUT', '蓝图已批准，不能直接新增角色或物件')
+    this.assertPlanEditable()
+    const name = input.name.trim()
+    if (!name || view.entities.some((entity) =>
+      [entity.name, ...entity.aliases].some((value) => value.trim() === name))) {
+      throw new AppError('INVALID_INPUT', '名称不能为空，也不能与已有名称或别名重复')
+    }
+    const now = nowIso()
+    this.db.insert(entities).values({
+      id: newId(), type: input.type, name, summary: input.summary.trim(),
+      aliasesJson: [], status: 'active', mergedIntoId: null, createdAt: now, updatedAt: now
+    }).run()
+    return this.requireView()
+  }
+
   updateEntity(id: string, patch: BlueprintEntityPatch): BlueprintView {
     const values: Partial<typeof entities.$inferInsert> = { updatedAt: nowIso() }
     if (patch.name !== undefined) values.name = patch.name

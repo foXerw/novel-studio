@@ -374,6 +374,7 @@ export function reviseBlueprintView(
   changes: BlueprintViewOverrides
 ): BlueprintView {
   return makeBlueprintView({
+    seed: view.seed,
     premise: view.premise,
     storyContract: view.storyContract,
     entities: view.entities,
@@ -985,6 +986,7 @@ export interface MockBlueprintOverrides {
   get?: UiApi['blueprint']['get']
   approveAnchor?: UiApi['blueprint']['approveAnchor']
   updateAnchor?: UiApi['blueprint']['updateAnchor']
+  addEntity?: UiApi['blueprint']['addEntity']
   updateEntity?: UiApi['blueprint']['updateEntity']
   updateBibleEntry?: UiApi['blueprint']['updateBibleEntry']
   updatePlanItem?: UiApi['blueprint']['updatePlanItem']
@@ -1292,6 +1294,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     get: blueprint.get ?? (async () => null),
     approveAnchor: blueprint.approveAnchor ?? (async () => makeBlueprintView()),
     updateAnchor: blueprint.updateAnchor ?? (async () => makeBlueprintView()),
+    addEntity: blueprint.addEntity ?? (async () => makeBlueprintView()),
     updateEntity: blueprint.updateEntity ?? (async () => makeBlueprintView()),
     updateBibleEntry: blueprint.updateBibleEntry ?? (async () => makeBlueprintView()),
     updatePlanItem: blueprint.updatePlanItem ?? (async () => makeBlueprintView()),

@@ -2203,6 +2203,20 @@
   font-size: var(--text-lg);
 }
 
+.blueprint-extra {
+  display: grid;
+  grid-template-columns: minmax(5rem, 1fr) minmax(0, 3fr);
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.blueprint-extra textarea {
+  grid-column: 1 / -1;
+}
+
+.blueprint-extra input,
+.blueprint-extra select,
+.blueprint-extra textarea,
 .summary-correction textarea {
   width: 100%;
   resize: vertical;

@@ -232,6 +232,24 @@ describe('OpenAiCompatibleProvider', () => {
     expect(result.usage).toEqual({ inputTokens: 11, outputTokens: 7 })
   })
 
+  it('identifies missing blueprint children without echoing manuscript text or losing usage', async () => {
+    const draft = {
+      premise: '不在报错中展示的手稿',
+      storyContract: { genre: '现实', tone: '沉静', themes: [], audience: '', endingDirection: '' },
+      entities: [], bibleEntries: [], anchors: [],
+      plan: [{ key: 'v1', level: 'volume', title: '末场', summary: '内容', beats: [] }]
+    }
+    installFetch(() => openAiCompletion(JSON.stringify(draft)))
+    const provider = createAiProvider(OPENAI_CONFIG, 'test')
+    await expect(provider.generateObject({
+      schema: BlueprintDraftSchema, system: 's', prompt: 'p', model: 'gpt-test'
+    })).rejects.toMatchObject({
+      code: 'AI_INVALID_OUTPUT',
+      message: '蓝图第 1 项的章节列表缺失或无效（plan.0.children）',
+      details: { usage: { inputTokens: 22, outputTokens: 14 } }
+    })
+  })
+
   it('keeps the summed usage when the text fallback output is also invalid', async () => {
     installFetch(() => openAiCompletion('这不是 JSON'))
     const provider = createAiProvider(OPENAI_CONFIG, 'sk-test-key')

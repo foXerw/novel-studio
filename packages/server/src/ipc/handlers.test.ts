@@ -1365,7 +1365,7 @@ describe('createIpcHandlers', () => {
 
   it('registers every contracted channel exactly once', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(105)
+    expect(channels).toHaveLength(107)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1459,6 +1459,22 @@ describe('createIpcHandlers', () => {
       providers: Array<{ hasKey: boolean; keyMask: string | null }>
     }
     expect(view.providers[0]).toMatchObject({ hasKey: true, keyMask: 'sk-…3456' })
+  })
+
+  it('adds a missing character once without replacing the existing blueprint', async () => {
+    const repo = new BlueprintRepository(fixture.activeDb)
+    const plan = repo.saveDraft(CHAPTER_BLUEPRINT)
+    const add = fixture.handlers[IpcChannels.blueprintAddEntity]
+    const actor = { name: '父亲', type: 'character' as const, summary: '失明的放映员' }
+    expect(await add(actor)).toMatchObject({ ok: true, data: { entities: [actor] } })
+    const id = repo.get()!.entities[0]!.id
+    expect(await add({ ...actor, name: ' 父亲 ' })).toMatchObject({ ok: false })
+    expect(await add({ ...actor, type: 'item', name: '铜钥匙' })).toMatchObject({ ok: true })
+    expect(repo.get()!.entities.map((item) => item.id)).toContain(id)
+    expect(repo.get()!.planItems).toEqual(plan.planItems)
+    repo.approveAnchor(plan.anchors[0]!.id)
+    repo.approve()
+    expect(await add({ ...actor, name: '阿棠' })).toMatchObject({ ok: false })
   })
 
   it('maps BLUEPRINT_NOT_READY from the blueprint service', async () => {

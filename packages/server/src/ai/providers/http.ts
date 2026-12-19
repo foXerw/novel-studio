@@ -54,6 +54,25 @@ export function isAbortError(error: unknown): boolean {
   return errorName(error) === 'AbortError'
 }
 
+// Limit diagnostics to schema paths. SDK errors can contain full manuscript data.
+export function blueprintStructureError(error: unknown): string | null {
+  let current = error
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
+    if ('issues' in current && Array.isArray(current.issues)) {
+      for (const issue of current.issues) {
+        const path: unknown = issue?.path
+        if (!Array.isArray(path) || path[0] !== 'plan' ||
+          typeof path[1] !== 'number' || path.at(-1) !== 'children') continue
+        if (path.slice(1).every((part) => part === 'children' || typeof part === 'number')) {
+          return '蓝图第 ' + (path[1] + 1) + ' 项的章节列表缺失或无效（' + path.join('.') + '）'
+        }
+      }
+    }
+    current = 'cause' in current ? current.cause : undefined
+  }
+  return null
+}
+
 export function isTimeoutError(error: unknown): boolean {
   // Node fetch and the AI SDK wrap undici timeouts in TypeError/APICallError.
   let current: unknown = error
@@ -176,12 +195,12 @@ export function mapGenerationError(error: unknown, signal?: AbortSignal): AppErr
     const usage = error.usage === undefined ? undefined : mapUsage(error.usage)
     return new AppError(
       'AI_INVALID_OUTPUT',
-      'AI 返回内容不是有效的 JSON 或不符合结构要求',
+      blueprintStructureError(error) ?? 'AI 返回内容不是有效的 JSON 或不符合结构要求',
       usage === undefined ? undefined : { usage }
     )
   }
   if (TypeValidationError.isInstance(error) || JSONParseError.isInstance(error)) {
-    return new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不是有效的 JSON 或不符合结构要求')
+    return new AppError('AI_INVALID_OUTPUT', blueprintStructureError(error) ?? 'AI 返回内容不是有效的 JSON 或不符合结构要求')
   }
   return new AppError('INTERNAL', `AI 调用失败：${errorMessage(error)}`)
 }

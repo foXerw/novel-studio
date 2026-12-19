@@ -149,6 +149,7 @@ export const IpcChannels = {
   blueprintGet: 'blueprint:get',
   blueprintApproveAnchor: 'blueprint:approveAnchor',
   blueprintUpdateAnchor: 'blueprint:updateAnchor',
+  blueprintAddEntity: 'blueprint:addEntity',
   blueprintUpdateEntity: 'blueprint:updateEntity',
   blueprintUpdateBibleEntry: 'blueprint:updateBibleEntry',
   blueprintUpdatePlanItem: 'blueprint:updatePlanItem',
@@ -268,6 +269,10 @@ export type IpcContract = {
   [IpcChannels.blueprintApproveAnchor]: IpcMethod<{ anchorId: string }, BlueprintView>
   [IpcChannels.blueprintUpdateAnchor]: IpcMethod<
     { id: string; patch: AnchorWindow & { title?: string; description?: string; hardness?: AnchorHardness } },
+    BlueprintView
+  >
+  [IpcChannels.blueprintAddEntity]: IpcMethod<
+    { type: 'character' | 'item'; name: string; summary: string },
     BlueprintView
   >
   [IpcChannels.blueprintUpdateEntity]: IpcMethod<

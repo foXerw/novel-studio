@@ -126,6 +126,7 @@ export interface UiApi {
     updateAnchor(
       input: IpcInput<'blueprint:updateAnchor'>
     ): Promise<IpcOutput<'blueprint:updateAnchor'>>
+    addEntity(input: IpcInput<'blueprint:addEntity'>): Promise<IpcOutput<'blueprint:addEntity'>>
     updateEntity(
       input: IpcInput<'blueprint:updateEntity'>
     ): Promise<IpcOutput<'blueprint:updateEntity'>>
@@ -316,6 +317,7 @@ export function createUiApi(invoke: UiInvoke, saveBeforeUnload?: UiApi['saveBefo
       get: () => call('blueprint:get', undefined),
       approveAnchor: (input) => call('blueprint:approveAnchor', input),
       updateAnchor: (input) => call('blueprint:updateAnchor', input),
+      addEntity: (input) => call('blueprint:addEntity', input),
       updateEntity: (input) => call('blueprint:updateEntity', input),
       updateBibleEntry: (input) => call('blueprint:updateBibleEntry', input),
       updatePlanItem: (input) => call('blueprint:updatePlanItem', input),

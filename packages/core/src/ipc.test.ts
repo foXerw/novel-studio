@@ -63,6 +63,7 @@ const EXPECTED_CHANNELS = [
   'blueprint:get',
   'blueprint:approveAnchor',
   'blueprint:updateAnchor',
+  'blueprint:addEntity',
   'blueprint:updateEntity',
   'blueprint:updateBibleEntry',
   'blueprint:updatePlanItem',
@@ -76,6 +77,7 @@ const EXPECTED_CHANNELS = [
   'chapters:get',
   'chapters:previewContext',
   'chapters:generate',
+  'chapters:updateSummary',
   'chapters:updateDraft',
   'chapters:commit',
   'chapters:analysis',
@@ -132,9 +134,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 105-channel contract', () => {
-    expect(values).toHaveLength(105)
-    expect(EXPECTED_CHANNELS).toHaveLength(105)
+  it('exposes exactly the 107-channel contract', () => {
+    expect(values).toHaveLength(107)
+    expect(EXPECTED_CHANNELS).toHaveLength(107)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

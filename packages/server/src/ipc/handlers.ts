@@ -1141,6 +1141,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => getRuntime().repo.updateAnchor(input.id, input.patch)
     ),
 
+    [IpcChannels.blueprintAddEntity]: handle(
+      z.object({
+        type: z.enum(['character', 'item']),
+        name: z.string().trim().min(1).max(100),
+        summary: z.string().trim().max(2000)
+      }).strict(),
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.addEntity(input)
+    ),
+
     [IpcChannels.blueprintUpdateEntity]: handle(
       UpdateEntityInput,
       BlueprintViewSchema,

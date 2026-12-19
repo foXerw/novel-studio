@@ -81,6 +81,27 @@ function renderPage(options: RenderOptions = {}) {
 }
 
 describe('BlueprintPage', () => {
+  it('requires the author to review a scope mismatch and allows adding a missing character', async () => {
+    const original = baseView()
+    const view = reviseBlueprintView(original, {
+      seed: '《一盘雨》，一卷三章。父亲要听雨。',
+      anchors: original.anchors.map((row) => ({ ...row, approvedAt: '2026-01-01T00:00:00Z' }))
+    })
+    const addEntity = vi.fn(async () => reviseBlueprintView(view, {
+      entities: [...view.entities, makeEntity({ id: 'dad', name: '父亲' })]
+    }))
+    renderPage({ api: mockApi({ blueprint: { get: async () => view, addEntity } }) })
+    expect(await screen.findByText(/目标 1 卷 3 章/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '批准蓝图' })).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('我已核对篇幅，采用当前规划'))
+    expect(screen.getByRole('button', { name: '批准蓝图' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '补充角色或物件' }))
+    fireEvent.change(screen.getByLabelText('新增名称'), { target: { value: '父亲' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认添加' }))
+    await waitFor(() => expect(addEntity).toHaveBeenCalledWith({ name: '父亲', type: 'character', summary: '' }))
+    expect(await screen.findByText('父亲')).toBeInTheDocument()
+  })
+
   it('renders premise, story contract, entities, Bible entries, anchors, and the plan tree', async () => {
     renderPage({ api: mockApi({ blueprint: { get: async () => baseView() } }) })
 

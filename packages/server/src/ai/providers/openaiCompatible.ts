@@ -9,6 +9,7 @@ import type {
   AiProviderConfig
 } from '../types'
 import {
+  blueprintStructureError,
   checkModelsEndpoint,
   extractJson,
   mapGenerationError,
@@ -122,7 +123,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
     try {
       const parsed = req.schema.safeParse(extractJson(text))
       if (!parsed.success) {
-        throw new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不符合预期结构')
+        throw new AppError('AI_INVALID_OUTPUT', blueprintStructureError(parsed.error) ?? 'AI 返回内容不符合预期结构')
       }
       return { object: parsed.data, usage: mergedUsage ?? fallbackUsage }
     } catch (error) {

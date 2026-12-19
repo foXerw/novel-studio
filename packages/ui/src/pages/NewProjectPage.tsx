@@ -632,6 +632,7 @@ export function NewProjectPage({
               <div className="alert-body">
                 <strong>生成蓝图失败</strong>
                 <p>{startError}</p>
+                <p>重试将重新请求完整蓝图，可能再次计费。已保存的故事理解和方向会保留。</p>
               </div>
               <Button onClick={handleRetry} disabled={starting}>
                 重试
@@ -661,7 +662,7 @@ export function NewProjectPage({
 
           <div className="wizard-foot">
             <p className="wizard-note">
-              先选方向再写蓝图，比直接生成更不容易跑偏；仍然只花一次蓝图的钱。
+              生成蓝图可能触发格式回退和结构修复，每次请求都可能计费。可在成本页核对请求明细和预估费用。
             </p>
             <Button
               variant="primary"

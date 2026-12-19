@@ -25,7 +25,7 @@ import type { StoryDoctorContext } from '../services/storyDoctorContext'
  * Prompt versions recorded with generated artifacts. Bump a version whenever
  * the corresponding system/user prompt changes so old outputs can be traced.
  */
-export const PROMPT_VERSIONS = { intake: 1, blueprint: 2 } as const
+export const PROMPT_VERSIONS = { intake: 1, blueprint: 3 } as const
 
 /** Prompt version recorded on every AI-generated chapter draft. */
 export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v2'
@@ -153,7 +153,8 @@ JSON 必须严格符合以下结构：
 - bibleEntries 数量为 5–15 条；entityKey 必须引用已存在的 entities.key，或为 null。
 - anchors 的 hardness 同时包含 must 与 should。延迟揭晓的剧情必须填写 targetChapterStart 与 targetChapterEnd，使用全书从 1 开始的章序，起止章都包含在内。
 - 严格保留原始种子中的“必留”条目，写进 constraint 类型的设定。秘密只写在对应锚点中，故事核心、人物简介、通用设定和前期计划中仅写可见线索。
-- plan 为 1–3 卷；每卷的 children 中放 3–8 章；每章 children 为空数组，beats 为 1–4 条。
+- 优先遵守作者原始种子中明确的卷数与章数。未指定篇幅时建议 1–3 卷、每卷 3–8 章。卷内章节必须放进 children，每章 children 为空数组。
+- 每章用 1–4 条 beats 列出必须发生的动作，核对谁做了什么、物件名称、主要角色和秘密的首次揭晓章。所有参与关键动作的人物与物件都要列入 entities。
 - 计划项使用稳定 key：卷为 v1、v2…，章为 v1c1、v1c2…（父级 key + c + 序号）；使用嵌套 children 表达层级。
 - 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值（例如 must、should、event、character、trait、volume、chapter），不要翻译这些值。`
 
