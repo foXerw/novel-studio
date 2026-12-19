@@ -648,6 +648,87 @@ export class BlueprintRepository {
     return this.requireView()
   }
 
+  /**
+   * Moves a plan node (and its subtree) under another valid parent, appending
+   * it after the target siblings and renumbering the remaining old siblings
+   * densely. Moving to the current parent is a no-op.
+   */
+  reparentPlanItem(id: string, parentId: string | null): BlueprintView {
+    this.assertPlanEditable()
+
+    const node = this.db
+      .select({ id: planItems.id, parentId: planItems.parentId, level: planItems.level })
+      .from(planItems)
+      .where(eq(planItems.id, id))
+      .get()
+    if (node === undefined) {
+      throw new AppError('NOT_FOUND', '规划项不存在')
+    }
+    if (node.parentId === parentId) {
+      return this.requireView()
+    }
+
+    let parentLevel: PlanLevel | null = null
+    if (parentId !== null) {
+      const parent = this.db
+        .select({ id: planItems.id, level: planItems.level })
+        .from(planItems)
+        .where(eq(planItems.id, parentId))
+        .get()
+      if (parent === undefined) {
+        throw new AppError('NOT_FOUND', '父规划项不存在')
+      }
+      parentLevel = parent.level
+    }
+    if (!isValidPlanChild(parentLevel, node.level)) {
+      throw new AppError('INVALID_INPUT', '规划层级无效')
+    }
+    if (parentId !== null && this.isSelfOrDescendant(parentId, id)) {
+      throw new AppError('INVALID_INPUT', '不能移动到自身或子节点下')
+    }
+
+    const oldSiblings = this.planSiblings(node.parentId).filter((sibling) => sibling.id !== id)
+    const targetSiblings = this.planSiblings(parentId)
+    const nextOrder = targetSiblings.reduce((max, sibling) => Math.max(max, sibling.order), -1) + 1
+    const now = nowIso()
+    this.db.transaction((tx) => {
+      tx.update(planItems)
+        .set({ parentId, order: nextOrder, updatedAt: now })
+        .where(eq(planItems.id, id))
+        .run()
+      oldSiblings.forEach((sibling, index) => {
+        if (sibling.order !== index) {
+          tx.update(planItems).set({ order: index }).where(eq(planItems.id, sibling.id)).run()
+        }
+      })
+    })
+    return this.requireView()
+  }
+
+  /** True when `candidateId` equals `nodeId` or sits below it in the plan tree. */
+  private isSelfOrDescendant(candidateId: string, nodeId: string): boolean {
+    if (candidateId === nodeId) {
+      return true
+    }
+    const parentById = new Map<string, string | null>()
+    for (const row of this.db
+      .select({ id: planItems.id, parentId: planItems.parentId })
+      .from(planItems)
+      .all()) {
+      parentById.set(row.id, row.parentId)
+    }
+    const visited = new Set<string>()
+    let current: string | null | undefined = parentById.get(candidateId)
+    while (current !== null && current !== undefined && !visited.has(current)) {
+      if (current === nodeId) {
+        return true
+      }
+      visited.add(current)
+      current = parentById.get(current)
+    }
+    return false
+  }
+
   private assertPlanEditable(): void {
     if (this.hasMaterializedPlan()) {
       throw new AppError('INVALID_INPUT', '章节已开始生成，不能直接修改规划')

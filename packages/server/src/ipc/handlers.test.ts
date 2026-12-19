@@ -1349,7 +1349,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(99)
+    expect(channels).toHaveLength(100)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1628,6 +1628,123 @@ describe('createIpcHandlers', () => {
     ).toEqual(NO_ACTIVE_PROJECT)
     expect(
       await fixture.handlers[IpcChannels.blueprintMovePlanItem]({ id: volume.id, direction: 'up' })
+    ).toEqual(NO_ACTIVE_PROJECT)
+  })
+
+  it('reparents plan nodes through IPC and validates payloads and hierarchy errors', async () => {
+    ensureApprovedBlueprint(fixture)
+    const initial = await fixture.handlers[IpcChannels.blueprintGet](undefined)
+    if (!initial.ok) throw new Error('expected blueprint')
+    const volume = (initial.data as BlueprintView).planItems.find(
+      (item) => item.level === 'volume'
+    )!
+
+    const addedVolume = await fixture.handlers[IpcChannels.blueprintAddPlanItem]({
+      parentId: null,
+      level: 'volume',
+      title: '第二卷 新篇'
+    })
+    if (!addedVolume.ok) throw new Error('expected volume add to succeed')
+    const secondVolume = (addedVolume.data as BlueprintView).planItems.find(
+      (item) => item.title === '第二卷 新篇'
+    )!
+    const addedChapter = await fixture.handlers[IpcChannels.blueprintAddPlanItem]({
+      parentId: volume.id,
+      level: 'chapter',
+      title: '移动章节'
+    })
+    if (!addedChapter.ok) throw new Error('expected chapter add to succeed')
+    const chapter = (addedChapter.data as BlueprintView).planItems.find(
+      (item) => item.title === '移动章节'
+    )!
+    const addedArc = await fixture.handlers[IpcChannels.blueprintAddPlanItem]({
+      parentId: volume.id,
+      level: 'arc',
+      title: '移动弧线'
+    })
+    if (!addedArc.ok) throw new Error('expected arc add to succeed')
+    const arc = (addedArc.data as BlueprintView).planItems.find(
+      (item) => item.title === '移动弧线'
+    )!
+
+    const movedChapter = await fixture.handlers[IpcChannels.blueprintReparentPlanItem]({
+      id: chapter.id,
+      parentId: secondVolume.id
+    })
+    expect(movedChapter).toMatchObject({
+      ok: true,
+      data: {
+        planItems: expect.arrayContaining([
+          expect.objectContaining({
+            id: chapter.id,
+            parentId: secondVolume.id,
+            level: 'chapter',
+            order: 0
+          })
+        ])
+      }
+    })
+    const movedArc = await fixture.handlers[IpcChannels.blueprintReparentPlanItem]({
+      id: arc.id,
+      parentId: secondVolume.id
+    })
+    expect(movedArc).toMatchObject({
+      ok: true,
+      data: {
+        planItems: expect.arrayContaining([
+          expect.objectContaining({
+            id: arc.id,
+            parentId: secondVolume.id,
+            level: 'arc',
+            order: 1
+          })
+        ])
+      }
+    })
+
+    for (const payload of [
+      {},
+      { id: '', parentId: volume.id },
+      { id: chapter.id },
+      { id: chapter.id, parentId: 42 },
+      { id: chapter.id, parentId: null, extra: true }
+    ]) {
+      expect(await fixture.handlers[IpcChannels.blueprintReparentPlanItem](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+
+    expect(
+      await fixture.handlers[IpcChannels.blueprintReparentPlanItem]({
+        id: volume.id,
+        parentId: secondVolume.id
+      })
+    ).toEqual({ ok: false, error: { code: 'INVALID_INPUT', message: '规划层级无效' } })
+    expect(
+      await fixture.handlers[IpcChannels.blueprintReparentPlanItem]({
+        id: chapter.id,
+        parentId: null
+      })
+    ).toEqual({ ok: false, error: { code: 'INVALID_INPUT', message: '规划层级无效' } })
+    expect(
+      await fixture.handlers[IpcChannels.blueprintReparentPlanItem]({
+        id: 'missing',
+        parentId: null
+      })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '规划项不存在' } })
+    expect(
+      await fixture.handlers[IpcChannels.blueprintReparentPlanItem]({
+        id: chapter.id,
+        parentId: 'missing'
+      })
+    ).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: '父规划项不存在' } })
+
+    fixture.registry.activeProject = null
+    expect(
+      await fixture.handlers[IpcChannels.blueprintReparentPlanItem]({
+        id: chapter.id,
+        parentId: secondVolume.id
+      })
     ).toEqual(NO_ACTIVE_PROJECT)
   })
 

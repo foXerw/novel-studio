@@ -282,6 +282,9 @@ const DeletePlanItemInput = z.object({ id: z.string().min(1) }).strict()
 const MovePlanItemInput = z
   .object({ id: z.string().min(1), direction: z.enum(['up', 'down']) })
   .strict()
+const ReparentPlanItemInput = z
+  .object({ id: z.string().min(1), parentId: z.string().min(1).nullable() })
+  .strict()
 const UpdateAnchorInput = z
   .object({ id: z.string().min(1), patch: AnchorPatchSchema })
   .strict()
@@ -1117,6 +1120,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       MovePlanItemInput,
       BlueprintViewSchema,
       (input) => getRuntime().repo.movePlanItem(input.id, input.direction)
+    ),
+
+    [IpcChannels.blueprintReparentPlanItem]: handle(
+      ReparentPlanItemInput,
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.reparentPlanItem(input.id, input.parentId)
     ),
 
     [IpcChannels.blueprintApprove]: handle(VoidInput, BlueprintViewSchema, () =>
