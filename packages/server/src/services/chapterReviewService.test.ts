@@ -1782,4 +1782,42 @@ describe('ChapterReviewService L1 context budget', () => {
       dispose(fixture)
     }
   })
+
+  it('reads the context budget dynamically from the settings getter on every run', async () => {
+    const fixture = createFixture()
+    try {
+      let budget = L1_REVIEW_CONTEXT_BUDGET_TOKENS
+      const service = new ChapterReviewService({
+        projectId: fixture.projectId,
+        chapters: fixture.chapters,
+        blueprints: fixture.blueprints,
+        consistency: fixture.consistency,
+        usage: fixture.usage,
+        getL1ContextBudgetTokens: () => budget
+      })
+
+      const first = await service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: makeProvider([]),
+        model: 'review-model'
+      })
+      expect(first.runs[0]?.contextTrim).toMatchObject({
+        budgetTokens: L1_REVIEW_CONTEXT_BUDGET_TOKENS,
+        trimmed: false
+      })
+
+      budget = 1
+      const second = await service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider: makeProvider([]),
+        model: 'review-model'
+      })
+      expect(second.runs[0]?.contextTrim).toMatchObject({ budgetTokens: 1, trimmed: true })
+      expect(second.runs[0]?.contextTrim?.estimatedTokens).toBeGreaterThan(1)
+    } finally {
+      dispose(fixture)
+    }
+  })
 })

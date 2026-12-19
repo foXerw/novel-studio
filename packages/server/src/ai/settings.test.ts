@@ -1100,6 +1100,85 @@ describe('AiSettingsService retry policy', () => {
   })
 })
 
+describe('AiSettingsService L1 context budget', () => {
+  let fixture: SettingsFixture
+
+  beforeEach(() => {
+    fixture = createFixture()
+  })
+
+  afterEach(() => {
+    dispose(fixture)
+  })
+
+  it('defaults to 16000 tokens and persists an integer budget in app_settings', () => {
+    expect(fixture.service.getL1ContextBudget()).toEqual({ budgetTokens: 16000 })
+    expect(fixture.service.getL1ContextBudgetTokens()).toBe(16000)
+
+    expect(fixture.service.setL1ContextBudget({ budgetTokens: 24000 })).toEqual({
+      budgetTokens: 24000
+    })
+    expect(fixture.service.getL1ContextBudget()).toEqual({ budgetTokens: 24000 })
+    expect(fixture.service.getL1ContextBudgetTokens()).toBe(24000)
+    expect(
+      fixture.library
+        .prepare<[], { value_json: string }>(
+          "SELECT value_json FROM app_settings WHERE key = 'ai.l1ContextBudgetTokens'"
+        )
+        .get()
+    ).toEqual({ value_json: '{"budgetTokens":24000}' })
+
+    const fresh = new AiSettingsService({
+      library: fixture.library,
+      secretStore: fixture.secrets
+    })
+    expect(fresh.getL1ContextBudget()).toEqual({ budgetTokens: 24000 })
+
+    expect(fixture.service.setL1ContextBudget({ budgetTokens: 1000 })).toEqual({
+      budgetTokens: 1000
+    })
+    expect(fixture.service.setL1ContextBudget({ budgetTokens: 100000 })).toEqual({
+      budgetTokens: 100000
+    })
+  })
+
+  it('rejects non-integer or out-of-range budgets with a typed error', () => {
+    for (const invalid of [999, 100001, 0, -1, 1500.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      let error: unknown
+      try {
+        fixture.service.setL1ContextBudget({ budgetTokens: invalid })
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(AppError)
+      expect((error as AppError).code).toBe('INVALID_INPUT')
+      expect((error as AppError).message).toBe('L1 上下文预算必须是 1000 到 100000 之间的整数')
+    }
+    expect(fixture.service.getL1ContextBudget()).toEqual({ budgetTokens: 16000 })
+  })
+
+  it('falls back to the default when the stored value is malformed', () => {
+    for (const raw of [
+      '"oops"',
+      '{"budgetTokens":-1}',
+      '{"budgetTokens":100001}',
+      '{"budgetTokens":1500.5}',
+      '{"budgetTokens":"2000"}',
+      'null',
+      '{}'
+    ]) {
+      fixture.library
+        .prepare<[string]>(
+          `INSERT INTO app_settings (key, value_json, updated_at) VALUES ('ai.l1ContextBudgetTokens', ?, '2026-12-18T00:00:00.000Z')
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+        )
+        .run(raw)
+      expect(fixture.service.getL1ContextBudget()).toEqual({ budgetTokens: 16000 })
+      expect(fixture.service.getL1ContextBudgetTokens()).toBe(16000)
+    }
+  })
+})
+
 describe('AiSettingsService project provider selection', () => {
   let fixture: SettingsFixture
   let projectDb: SqliteDatabase

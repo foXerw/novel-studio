@@ -43,6 +43,7 @@ import {
   type ImpactPreview,
   type IpcChannel,
   type JobRecord,
+  type L1ContextBudgetView,
   type L1IssuePayload,
   type LongReviewIssuePayload,
   type PickPathInput,
@@ -487,6 +488,21 @@ class StubAiSettings implements AiSettingsLike {
 
   getMaxRetries(): number {
     return this.retryPolicy.maxRetries
+  }
+
+  l1ContextBudget: L1ContextBudgetView = { budgetTokens: 16000 }
+
+  getL1ContextBudget(): L1ContextBudgetView {
+    return this.l1ContextBudget
+  }
+
+  setL1ContextBudget(input: { budgetTokens: number }): L1ContextBudgetView {
+    this.l1ContextBudget = { budgetTokens: input.budgetTokens }
+    return this.l1ContextBudget
+  }
+
+  getL1ContextBudgetTokens(): number {
+    return this.l1ContextBudget.budgetTokens
   }
 
   async getFeatureModels(): Promise<AiFeatureModelView[]> {
@@ -1349,7 +1365,7 @@ describe('createIpcHandlers', () => {
 
   it('registers exactly the 85 contracted channels', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(100)
+    expect(channels).toHaveLength(102)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1746,6 +1762,81 @@ describe('createIpcHandlers', () => {
         parentId: secondVolume.id
       })
     ).toEqual(NO_ACTIVE_PROJECT)
+  })
+
+  it('reads and writes the L1 context budget through IPC with validation', async () => {
+    expect(await fixture.handlers[IpcChannels.aiGetL1ContextBudget](undefined)).toEqual({
+      ok: true,
+      data: { budgetTokens: 16000 }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.aiSetL1ContextBudget]({ budgetTokens: 24000 })
+    ).toEqual({ ok: true, data: { budgetTokens: 24000 } })
+    expect(await fixture.handlers[IpcChannels.aiGetL1ContextBudget](undefined)).toEqual({
+      ok: true,
+      data: { budgetTokens: 24000 }
+    })
+
+    for (const payload of [
+      {},
+      { budgetTokens: 999 },
+      { budgetTokens: 100001 },
+      { budgetTokens: 1500.5 },
+      { budgetTokens: '2000' },
+      { budgetTokens: 2000, extra: true },
+      null,
+      undefined
+    ]) {
+      expect(await fixture.handlers[IpcChannels.aiSetL1ContextBudget](payload)).toEqual(
+        INVALID_INPUT
+      )
+    }
+    expect(await fixture.handlers[IpcChannels.aiGetL1ContextBudget]({ extra: true })).toEqual(
+      INVALID_INPUT
+    )
+    expect(await fixture.handlers[IpcChannels.aiGetL1ContextBudget](undefined)).toEqual({
+      ok: true,
+      data: { budgetTokens: 24000 }
+    })
+
+    // The setting is library-level and works without an active project.
+    fixture.registry.activeProject = null
+    expect(await fixture.handlers[IpcChannels.aiGetL1ContextBudget](undefined)).toEqual({
+      ok: true,
+      data: { budgetTokens: 24000 }
+    })
+    expect(
+      await fixture.handlers[IpcChannels.aiSetL1ContextBudget]({ budgetTokens: 1000 })
+    ).toEqual({ ok: true, data: { budgetTokens: 1000 } })
+  })
+
+  it('applies an updated L1 context budget to review jobs on the open runtime', async () => {
+    const provider = new FakeAiProvider()
+    provider.enqueue({ issues: [] }, { inputTokens: 10, outputTokens: 5 })
+    replaceFixture({ aiSettings: new StubAiSettings(provider) })
+    seedReviewDraft(fixture)
+
+    const first = await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1' })
+    if (!first.ok) throw new Error('expected review job to start')
+    await waitForJob(fixture.jobRepo, (first.data as JobRecord).id, 'done')
+    const firstView = await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })
+    if (!firstView.ok) throw new Error('expected review view')
+    const firstRun = (firstView.data as ChapterReviewView).runs[0]!
+    expect(firstRun.contextTrim).toMatchObject({ budgetTokens: 16000, trimmed: false })
+
+    expect(
+      await fixture.handlers[IpcChannels.aiSetL1ContextBudget]({ budgetTokens: 1000 })
+    ).toEqual({ ok: true, data: { budgetTokens: 1000 } })
+
+    provider.enqueue({ issues: [] }, { inputTokens: 10, outputTokens: 5 })
+    const second = await fixture.handlers[IpcChannels.chaptersRunReview]({ chapterId: 'p1' })
+    if (!second.ok) throw new Error('expected review job to start')
+    await waitForJob(fixture.jobRepo, (second.data as JobRecord).id, 'done')
+    const secondView = await fixture.handlers[IpcChannels.chaptersReview]({ chapterId: 'p1' })
+    if (!secondView.ok) throw new Error('expected review view')
+    const secondRun = (secondView.data as ChapterReviewView).runs[0]!
+    expect(secondRun.id).not.toBe(firstRun.id)
+    expect(secondRun.contextTrim).toMatchObject({ budgetTokens: 1000 })
   })
 
   it('returns NO_ACTIVE_PROJECT for project-scoped channels', async () => {

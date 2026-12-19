@@ -13,11 +13,14 @@ import {
   type SetAiFeatureModelInput,
   type AiRetryPolicyView,
   type SetAiRetryPolicyInput,
+  type L1ContextBudgetView,
+  type SetL1ContextBudgetInput,
   type ProjectProviderView,
   type SetProjectProviderInput
 } from '@novel-studio/core'
 import type { SqliteDatabase } from '../db/sqlite'
 import type { SecretStore } from '../secrets/secretStore'
+import { L1_REVIEW_CONTEXT_BUDGET_TOKENS } from './prompts'
 import { createAiProvider } from './providers/factory'
 import { errorMessage } from './providers/http'
 import {
@@ -32,6 +35,10 @@ export const FEATURE_MODELS_SETTING_KEY = 'ai.featureModels'
 export const FEATURE_MODEL_INVALID_MESSAGE = '模型名称不能为空且不超过 100 字'
 export const FEATURE_INVALID_MESSAGE = 'AI 功能无效'
 export const PROJECT_PROVIDER_INVALID_MESSAGE = 'AI 服务商无效'
+export const L1_CONTEXT_BUDGET_SETTING_KEY = 'ai.l1ContextBudgetTokens'
+export const L1_CONTEXT_BUDGET_MIN = 1000
+export const L1_CONTEXT_BUDGET_MAX = 100_000
+export const L1_CONTEXT_BUDGET_INVALID_MESSAGE = 'L1 上下文预算必须是 1000 到 100000 之间的整数'
 
 interface ProviderRow {
   id: string
@@ -659,6 +666,63 @@ export class AiSettingsService {
       )
       .run(RETRY_POLICY_SETTING_KEY, JSON.stringify(policy), nowIso())
     return policy
+  }
+
+  /**
+   * Reads the L1 review context budget. Missing or malformed stored values
+   * fall back to the M21 default (16,000 estimated tokens).
+   */
+  getL1ContextBudget(): L1ContextBudgetView {
+    const row = this.library
+      .prepare<[string], SettingRow>('SELECT value_json FROM app_settings WHERE key = ?')
+      .get(L1_CONTEXT_BUDGET_SETTING_KEY)
+    if (row !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(row.value_json)
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+          const value = (parsed as { budgetTokens?: unknown }).budgetTokens
+          if (
+            typeof value === 'number' &&
+            Number.isInteger(value) &&
+            value >= L1_CONTEXT_BUDGET_MIN &&
+            value <= L1_CONTEXT_BUDGET_MAX
+          ) {
+            return { budgetTokens: value }
+          }
+        }
+      } catch {
+        // Fall through to the default for malformed stored values.
+      }
+    }
+    return { budgetTokens: L1_REVIEW_CONTEXT_BUDGET_TOKENS }
+  }
+
+  /** Convenience accessor used by the L1 review service on every run. */
+  getL1ContextBudgetTokens(): number {
+    return this.getL1ContextBudget().budgetTokens
+  }
+
+  /** Validates and persists the L1 review context budget (integer 1000–100000). */
+  setL1ContextBudget(input: SetL1ContextBudgetInput): L1ContextBudgetView {
+    const value = input.budgetTokens
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < L1_CONTEXT_BUDGET_MIN ||
+      value > L1_CONTEXT_BUDGET_MAX
+    ) {
+      throw new AppError('INVALID_INPUT', L1_CONTEXT_BUDGET_INVALID_MESSAGE)
+    }
+    const budget: L1ContextBudgetView = { budgetTokens: value }
+    this.library
+      .prepare<[string, string, string]>(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(L1_CONTEXT_BUDGET_SETTING_KEY, JSON.stringify(budget), nowIso())
+    return budget
   }
 
   private writeDefaultProviderId(providerId: string, updatedAt: string): void {

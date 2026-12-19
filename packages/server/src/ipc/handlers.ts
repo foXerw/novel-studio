@@ -52,6 +52,8 @@ import {
   SaveProjectBudgetInputSchema,
   AiRetryPolicyViewSchema,
   SetAiRetryPolicyInputSchema,
+  L1ContextBudgetViewSchema,
+  SetL1ContextBudgetInputSchema,
   RestoreAuditViewSchema,
   BackupAutoBackupViewSchema,
   SetBackupAutoBackupInputSchema,
@@ -65,6 +67,8 @@ import {
   type AiConnectionTestResult,
   type AiFeatureModelView,
   type AiRetryPolicyView,
+  type L1ContextBudgetView,
+  type SetL1ContextBudgetInput,
   type AiRoutingFeature,
   type AiSettingsInput,
   type AiSettingsView,
@@ -192,6 +196,9 @@ export interface AiSettingsLike {
   getRetryPolicy(): AiRetryPolicyView
   setRetryPolicy(input: SetAiRetryPolicyInput): AiRetryPolicyView
   getMaxRetries(): number
+  getL1ContextBudget(): L1ContextBudgetView
+  setL1ContextBudget(input: SetL1ContextBudgetInput): L1ContextBudgetView
+  getL1ContextBudgetTokens(): number
   resolve(providerId?: string, modelOverride?: string): Promise<AiResolvedProvider>
   resolveForFeature(
     feature: AiRoutingFeature,
@@ -626,7 +633,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       blueprints: repo,
       consistency,
       usage: deps.usage,
-      styleProfiles
+      styleProfiles,
+      getL1ContextBudgetTokens: () => deps.aiSettings.getL1ContextBudgetTokens()
     })
     const reviewJobs = new ChapterReviewJobService({
       projectId: active.summary.id,
@@ -1000,6 +1008,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       SetAiRetryPolicyInputSchema,
       AiRetryPolicyViewSchema,
       (input) => deps.aiSettings.setRetryPolicy(input)
+    ),
+
+    [IpcChannels.aiGetL1ContextBudget]: handle(VoidInput, L1ContextBudgetViewSchema, () =>
+      deps.aiSettings.getL1ContextBudget()
+    ),
+
+    [IpcChannels.aiSetL1ContextBudget]: handle(
+      SetL1ContextBudgetInputSchema,
+      L1ContextBudgetViewSchema,
+      (input) => deps.aiSettings.setL1ContextBudget(input)
     ),
 
     [IpcChannels.costGetPricing]: handle(VoidInput, ModelPriceListOutput, () =>

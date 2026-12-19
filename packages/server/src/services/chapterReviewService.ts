@@ -50,6 +50,8 @@ export interface ChapterReviewServiceDeps {
   styleProfiles?: StyleProfileRepository
   /** Optional L1 prompt token budget override (defaults to 16,000). */
   l1ContextBudgetTokens?: number
+  /** Dynamic budget source (settings-backed) resolved on every run when present. */
+  getL1ContextBudgetTokens?: () => number
 }
 
 function errorMessage(error: unknown): string {
@@ -100,6 +102,7 @@ export class ChapterReviewService {
   private readonly usage: UsageRepository
   private readonly styleProfiles: StyleProfileRepository | undefined
   private readonly l1ContextBudgetTokens: number | undefined
+  private readonly getL1ContextBudgetTokens: (() => number) | undefined
 
   constructor(deps: ChapterReviewServiceDeps) {
     this.projectId = deps.projectId
@@ -109,6 +112,7 @@ export class ChapterReviewService {
     this.usage = deps.usage
     this.styleProfiles = deps.styleProfiles
     this.l1ContextBudgetTokens = deps.l1ContextBudgetTokens
+    this.getL1ContextBudgetTokens = deps.getL1ContextBudgetTokens
   }
 
   async run(input: ChapterReviewRunInput): Promise<ChapterReviewView> {
@@ -153,7 +157,7 @@ export class ChapterReviewService {
         rubric: L1_REVIEW_RUBRIC,
         styleProfile: this.styleProfiles?.get() ?? null
       },
-      this.l1ContextBudgetTokens
+      this.getL1ContextBudgetTokens?.() ?? this.l1ContextBudgetTokens
     )
     const prompt = budgeted.prompt
     const contextTrim: L1ContextTrimView = {
