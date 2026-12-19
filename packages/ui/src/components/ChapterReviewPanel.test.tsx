@@ -811,6 +811,154 @@ describe('ChapterReviewPanel', () => {
     expect(within(runSection).getAllByText(/^上下文/)).toHaveLength(2)
   })
 
+  it('expands and collapses dropped context item details for a trimmed run', async () => {
+    await renderPanel({
+      view: makeChapterReviewView({
+        runs: [
+          makeReviewRunView({
+            id: 'run-trimmed-details',
+            contextTrim: {
+              budgetTokens: 16_000,
+              estimatedTokens: 18_500,
+              trimmed: true,
+              dropped: {
+                recentSummaries: 1,
+                foreshadows: 1,
+                claims: 0,
+                knowledge: 0,
+                worldFacts: 1,
+                anchors: 0,
+                styleProfile: false
+              },
+              droppedItems: {
+                recentSummaries: ['第 2 章《第二章 无光之城》'],
+                foreshadows: ['青铜钥匙的秘密'],
+                claims: [],
+                knowledge: [],
+                worldFacts: ['主体：林昼（entity-1）；谓词：has_ability；对象：无；值：看见灵视'],
+                anchors: []
+              }
+            }
+          })
+        ]
+      })
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '成本' }))
+
+    const toggle = screen.getByRole('button', { name: '查看丢弃明细' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('摘要：第 2 章《第二章 无光之城》')).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(screen.getByRole('button', { name: '收起明细' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+    expect(screen.getByText('摘要：第 2 章《第二章 无光之城》')).toBeInTheDocument()
+    expect(screen.getByText('伏笔：青铜钥匙的秘密')).toBeInTheDocument()
+    expect(
+      screen.getByText('事实：主体：林昼（entity-1）；谓词：has_ability；对象：无；值：看见灵视')
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/^传闻：/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^认知：/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^锚点：/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起明细' }))
+    expect(screen.getByRole('button', { name: '查看丢弃明细' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    )
+    expect(screen.queryByText('摘要：第 2 章《第二章 无光之城》')).not.toBeInTheDocument()
+  })
+
+  it('shows no details toggle for legacy trims, style-only trims, or untrimmed runs', async () => {
+    await renderPanel({
+      view: makeChapterReviewView({
+        runs: [
+          makeReviewRunView({
+            id: 'run-legacy-trim',
+            contextTrim: {
+              budgetTokens: 16_000,
+              estimatedTokens: 18_500,
+              trimmed: true,
+              dropped: {
+                recentSummaries: 2,
+                foreshadows: 0,
+                claims: 0,
+                knowledge: 0,
+                worldFacts: 0,
+                anchors: 0,
+                styleProfile: false
+              }
+            }
+          }),
+          makeReviewRunView({
+            id: 'run-style-only',
+            contextTrim: {
+              budgetTokens: 16_000,
+              estimatedTokens: 17_000,
+              trimmed: true,
+              dropped: {
+                recentSummaries: 0,
+                foreshadows: 0,
+                claims: 0,
+                knowledge: 0,
+                worldFacts: 0,
+                anchors: 0,
+                styleProfile: true
+              },
+              droppedItems: {
+                recentSummaries: [],
+                foreshadows: [],
+                claims: [],
+                knowledge: [],
+                worldFacts: [],
+                anchors: []
+              }
+            }
+          }),
+          makeReviewRunView({
+            id: 'run-clean-with-empty-items',
+            contextTrim: {
+              budgetTokens: 16_000,
+              estimatedTokens: 12_000,
+              trimmed: false,
+              dropped: {
+                recentSummaries: 0,
+                foreshadows: 0,
+                claims: 0,
+                knowledge: 0,
+                worldFacts: 0,
+                anchors: 0,
+                styleProfile: false
+              },
+              droppedItems: {
+                recentSummaries: [],
+                foreshadows: [],
+                claims: [],
+                knowledge: [],
+                worldFacts: [],
+                anchors: []
+              }
+            }
+          })
+        ]
+      })
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '成本' }))
+
+    expect(screen.queryByRole('button', { name: '查看丢弃明细' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '收起明细' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText('上下文已裁剪（估算 18,500 / 预算 16,000 tokens）：摘要 2')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('上下文已裁剪（估算 17,000 / 预算 16,000 tokens）：文风已省略')
+    ).toBeInTheDocument()
+  })
+
   it('runs a chapter review, polls to done, and reloads the review view once', async () => {
     const review = vi.fn<UiApi['chapters']['review']>(async () =>
       makeChapterReviewView({

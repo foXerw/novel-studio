@@ -2754,6 +2754,41 @@
   line-height: 1.7;
 }
 
+.review-run-trim-details {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.review-run-trim-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.review-run-trim-toggle:hover {
+  color: var(--ink);
+}
+
+.review-run-trim-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
 .review-run-model,
 .review-run-time {
   color: var(--ink-muted);

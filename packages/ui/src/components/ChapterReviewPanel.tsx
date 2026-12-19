@@ -6,6 +6,7 @@ import type {
   ChapterStatus,
   ConsistencyExceptionScope,
   JobStatus,
+  L1ContextTrimDroppedItems,
   L1ContextTrimView,
   ReviewIssueCategory,
   ReviewIssueLayer,
@@ -220,6 +221,36 @@ function contextTrimSummary(trim: L1ContextTrimView): string {
   return parts.length > 0 ? `${base}：${parts.join('、')}` : base
 }
 
+const TRIM_DETAIL_GROUPS: ReadonlyArray<{
+  key: keyof L1ContextTrimDroppedItems
+  label: string
+}> = [
+  { key: 'recentSummaries', label: '摘要' },
+  { key: 'foreshadows', label: '伏笔' },
+  { key: 'claims', label: '传闻' },
+  { key: 'knowledge', label: '认知' },
+  { key: 'worldFacts', label: '事实' },
+  { key: 'anchors', label: '锚点' }
+]
+
+interface TrimDetailGroup {
+  key: keyof L1ContextTrimDroppedItems
+  label: string
+  items: string[]
+}
+
+/** Non-empty dropped-item groups in display order; legacy trims have none. */
+function contextTrimDetails(trim: L1ContextTrimView): TrimDetailGroup[] {
+  const droppedItems = trim.droppedItems
+  if (droppedItems === undefined) {
+    return []
+  }
+  return TRIM_DETAIL_GROUPS.flatMap(({ key, label }) => {
+    const items = droppedItems[key]
+    return items.length > 0 ? [{ key, label, items }] : []
+  })
+}
+
 export function ChapterReviewPanel({
   api,
   chapterId,
@@ -249,6 +280,7 @@ export function ChapterReviewPanel({
   const [reviewJobId, setReviewJobId] = useState<string | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
   const [runNote, setRunNote] = useState<string | null>(null)
+  const [expandedTrimRunIds, setExpandedTrimRunIds] = useState<string[]>([])
 
   const titleId = useId()
   const idPrefix = useId()
@@ -285,6 +317,7 @@ export function ChapterReviewPanel({
     setDismissBlank(false)
     setExceptionDrafts({})
     setExceptionBlankId(null)
+    setExpandedTrimRunIds([])
 
     api.chapters
       .review({ chapterId })
@@ -375,6 +408,12 @@ export function ChapterReviewPanel({
     } finally {
       if (mountedRef.current) setStartingReview(false)
     }
+  }
+
+  function toggleTrimDetails(runId: string) {
+    setExpandedTrimRunIds((ids) =>
+      ids.includes(runId) ? ids.filter((id) => id !== runId) : [...ids, runId]
+    )
   }
 
   function beginDismiss(issueId: string) {
@@ -934,23 +973,51 @@ export function ChapterReviewPanel({
             <p className="editor-hint">暂无审阅运行记录。</p>
           ) : (
             <ul className="review-list">
-              {current.runs.map((run) => (
-                <li key={run.id} className="review-run">
-                  <Badge tone="neutral">{run.layer}</Badge>
-                  <Badge tone={RUN_STATUS_TONES[run.status]}>
-                    {RUN_STATUS_LABELS[run.status]}
-                  </Badge>
-                  <span className="review-run-model">{run.model ?? '未记录模型'}</span>
-                  <span>
-                    输入 {formatTokens(run.inputTokens)} · 输出{' '}
-                    {formatTokens(run.outputTokens)} tokens
-                  </span>
-                  {run.contextTrim !== null ? (
-                    <span className="review-run-trim">{contextTrimSummary(run.contextTrim)}</span>
-                  ) : null}
-                  <span className="review-run-time">{run.createdAt}</span>
-                </li>
-              ))}
+              {current.runs.map((run) => {
+                const trimDetails =
+                  run.contextTrim !== null ? contextTrimDetails(run.contextTrim) : []
+                const trimExpanded = expandedTrimRunIds.includes(run.id)
+                const trimListId = `${idPrefix}-trim-${run.id}`
+                return (
+                  <li key={run.id} className="review-run">
+                    <Badge tone="neutral">{run.layer}</Badge>
+                    <Badge tone={RUN_STATUS_TONES[run.status]}>
+                      {RUN_STATUS_LABELS[run.status]}
+                    </Badge>
+                    <span className="review-run-model">{run.model ?? '未记录模型'}</span>
+                    <span>
+                      输入 {formatTokens(run.inputTokens)} · 输出{' '}
+                      {formatTokens(run.outputTokens)} tokens
+                    </span>
+                    {run.contextTrim !== null ? (
+                      <span className="review-run-trim">{contextTrimSummary(run.contextTrim)}</span>
+                    ) : null}
+                    <span className="review-run-time">{run.createdAt}</span>
+                    {trimDetails.length > 0 ? (
+                      <div className="review-run-trim-details">
+                        <button
+                          type="button"
+                          className="review-run-trim-toggle"
+                          aria-expanded={trimExpanded}
+                          aria-controls={trimListId}
+                          onClick={() => toggleTrimDetails(run.id)}
+                        >
+                          {trimExpanded ? '收起明细' : '查看丢弃明细'}
+                        </button>
+                        {trimExpanded ? (
+                          <ul id={trimListId} className="review-run-trim-list">
+                            {trimDetails.map((group) => (
+                              <li key={group.key}>
+                                {`${group.label}：${group.items.join('、')}`}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </section>
