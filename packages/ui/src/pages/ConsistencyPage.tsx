@@ -10,6 +10,7 @@ import type {
   ImpactSeverity,
   ImpactStatus,
   JobStatus,
+  PdfOrientation,
   PdfPaper,
   StaleChapterView
 } from '@novel-studio/core'
@@ -138,6 +139,7 @@ const PDF_LAYOUT_INVALID_COPY =
 
 interface ParsedPdfLayout {
   paper: PdfPaper
+  orientation: PdfOrientation
   bodyFontSize: number
   marginX: number
   marginY: number
@@ -154,6 +156,7 @@ function parsePdfLayoutInteger(raw: string, min: number, max: number): number | 
 
 function parsePdfLayoutInput(
   paper: PdfPaper,
+  orientation: PdfOrientation,
   bodyFontSize: string,
   marginX: string,
   marginY: string
@@ -164,7 +167,7 @@ function parsePdfLayoutInput(
   if (size === null || horizontal === null || vertical === null) {
     return null
   }
-  return { paper, bodyFontSize: size, marginX: horizontal, marginY: vertical }
+  return { paper, orientation, bodyFontSize: size, marginX: horizontal, marginY: vertical }
 }
 
 const REPAIR_LIVE_STATUSES: ReadonlySet<JobStatus> = new Set(['queued', 'running', 'paused'])
@@ -248,6 +251,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const [exportResult, setExportResult] = useState<ExportResultView | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const [pdfPaper, setPdfPaper] = useState<PdfPaper>('A4')
+  const [pdfOrientation, setPdfOrientation] = useState<PdfOrientation>('portrait')
   const [pdfBodyFontSize, setPdfBodyFontSize] = useState('12')
   const [pdfMarginX, setPdfMarginX] = useState('64')
   const [pdfMarginY, setPdfMarginY] = useState('72')
@@ -273,6 +277,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
   const pdfMarginXId = useId()
   const pdfMarginYId = useId()
   const pdfPaperId = useId()
+  const pdfOrientationId = useId()
 
   useEffect(() => {
     let active = true
@@ -281,6 +286,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
       .then((layout) => {
         if (!active) return
         setPdfPaper(layout.paper === 'A5' ? 'A5' : 'A4')
+        setPdfOrientation(layout.orientation === 'landscape' ? 'landscape' : 'portrait')
         setPdfBodyFontSize(String(layout.bodyFontSize))
         setPdfMarginX(String(layout.marginX))
         setPdfMarginY(String(layout.marginY))
@@ -478,7 +484,13 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
     if (pdfLayoutSaving) return
     setPdfLayoutNotice(null)
     setPdfLayoutError(null)
-    const parsed = parsePdfLayoutInput(pdfPaper, pdfBodyFontSize, pdfMarginX, pdfMarginY)
+    const parsed = parsePdfLayoutInput(
+      pdfPaper,
+      pdfOrientation,
+      pdfBodyFontSize,
+      pdfMarginX,
+      pdfMarginY
+    )
     if (parsed === null) {
       setPdfLayoutError(PDF_LAYOUT_INVALID_COPY)
       return
@@ -487,6 +499,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
     try {
       const saved = await api.exports.setPdfLayout(parsed)
       setPdfPaper(saved.paper === 'A5' ? 'A5' : 'A4')
+      setPdfOrientation(saved.orientation === 'landscape' ? 'landscape' : 'portrait')
       setPdfBodyFontSize(String(saved.bodyFontSize))
       setPdfMarginX(String(saved.marginX))
       setPdfMarginY(String(saved.marginY))
@@ -498,6 +511,17 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
     }
   }
 
+  function handleResetPdfLayout() {
+    setPdfPaper('A4')
+    setPdfOrientation('portrait')
+    setPdfBodyFontSize('12')
+    setPdfMarginX('64')
+    setPdfMarginY('72')
+    setExportError(null)
+    setPdfLayoutNotice(null)
+    setPdfLayoutError(null)
+  }
+
   async function handleExport(format: ExportableFormat) {
     if (exporting !== null) return
     if (impactItems.some((item) => item.status === 'pending' && item.severity === 'blocker')) {
@@ -506,7 +530,13 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
 
     let pdfLayout: ParsedPdfLayout | undefined
     if (format === 'pdf') {
-      const parsed = parsePdfLayoutInput(pdfPaper, pdfBodyFontSize, pdfMarginX, pdfMarginY)
+      const parsed = parsePdfLayoutInput(
+        pdfPaper,
+        pdfOrientation,
+        pdfBodyFontSize,
+        pdfMarginX,
+        pdfMarginY
+      )
       if (parsed === null) {
         setExportResult(null)
         setExportError(PDF_LAYOUT_INVALID_COPY)
@@ -952,7 +982,7 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
               </p>
               <div className="consistency-pdf-layout">
                 <p className="consistency-hint">
-                  PDF 版式（仅用于导出 PDF；默认字号 12、左右页边距 64、上下页边距 72，单位 pt）。
+                  PDF 版式（仅用于导出 PDF；默认 A4 纵向、字号 12、左右页边距 64、上下页边距 72，单位 pt）。
                 </p>
                 <div className="consistency-pdf-layout-fields">
                   <div className="consistency-pdf-field">
@@ -971,6 +1001,26 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                     >
                       <option value="A4">A4</option>
                       <option value="A5">A5</option>
+                    </select>
+                  </div>
+                  <div className="consistency-pdf-field">
+                    <label htmlFor={pdfOrientationId}>方向</label>
+                    <select
+                      id={pdfOrientationId}
+                      className="settings-select"
+                      value={pdfOrientation}
+                      disabled={exporting !== null}
+                      onChange={(event) => {
+                        setPdfOrientation(
+                          event.target.value === 'landscape' ? 'landscape' : 'portrait'
+                        )
+                        setExportError(null)
+                        setPdfLayoutNotice(null)
+                        setPdfLayoutError(null)
+                      }}
+                    >
+                      <option value="portrait">纵向</option>
+                      <option value="landscape">横向</option>
                     </select>
                   </div>
                   <div className="consistency-pdf-field">
@@ -1030,6 +1080,12 @@ export function ConsistencyPage({ api, onBack, onOpenChapter }: ConsistencyPageP
                     disabled={pdfLayoutSaving || exporting !== null}
                   >
                     {pdfLayoutSaving ? '保存中…' : '保存默认版式'}
+                  </Button>
+                  <Button
+                    onClick={handleResetPdfLayout}
+                    disabled={pdfLayoutSaving || exporting !== null}
+                  >
+                    恢复默认版式
                   </Button>
                   {pdfLayoutNotice !== null ? (
                     <p className="backup-success" role="status">
