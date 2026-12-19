@@ -444,6 +444,7 @@ describe('ChapterAnalysisService.analyze', () => {
         chapterId: fixture.chapterId,
         revisionId: fixture.revisionId,
         status: 'ready',
+        quality: { extracted: 4, badQuote: 0, badReference: 0, badRole: 0 },
         extractionRunId: expect.any(String),
         candidates: { total: 4, pending: 4, accepted: 0, rejected: 0 },
         issues: [],
@@ -464,6 +465,7 @@ describe('ChapterAnalysisService.analyze', () => {
         prompt_version_id: EXTRACTION_PROMPT_VERSION_ID
       })
       expect(JSON.parse(run!.stats_json)).toEqual({
+        quality: { extracted: 4, badQuote: 0, badReference: 0, badRole: 0 },
         chapterTime: { label: '雨夜', startTick: 10, endTick: 10 },
         total: 4,
         pending: 4,
@@ -1173,7 +1175,15 @@ describe('ChapterAnalysisService.analyze', () => {
       })
       const provider = new FakeAiProvider()
       provider.enqueue(extraction)
-      provider.enqueue(extraction)
+      // A later model can finally notice the same holding. Its pending claim
+      // must neither replace the author's correction nor require a second vote.
+      provider.enqueue({
+        ...extraction,
+        facts: [...extraction.facts, {
+          ...extraction.facts[1]!, predicate: 'owns', objectId: fixture.ids.key,
+          value: null, quote: 'L1', confidence: 0.7
+        }]
+      })
 
       const first = await fixture.analysis.analyze({
         chapterId: fixture.chapterId,

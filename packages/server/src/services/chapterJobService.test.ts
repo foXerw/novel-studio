@@ -480,7 +480,13 @@ describe('ChapterJobService', () => {
       const calls = (fixture.provider as FakeAiProvider).calls
       expect(calls).toHaveLength(2)
       expect(calls[0]?.prompt).toContain('节奏快一点')
-      expect(calls[1]?.prompt).toContain(longContent)
+      const lines = [...calls[1]!.prompt.matchAll(/^\[L(\d+)\] (.*)$/gm)]
+      expect(lines.length).toBeGreaterThan(1)
+      expect(lines.map((row, index) => {
+        expect(row[1]).toBe(String(index + 1))
+        expect(row[2]!.length).toBeLessThanOrEqual(300)
+        return row[2]
+      }).join('')).toBe(longContent)
     } finally {
       dispose(fixture)
     }

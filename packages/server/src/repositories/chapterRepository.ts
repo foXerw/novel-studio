@@ -96,6 +96,7 @@ type CommitTransaction = Parameters<Parameters<BetterSQLite3Database['transactio
 
 /** Candidate status counts rewritten into `extraction_runs.stats_json`. */
 interface AppliedCandidateCounts {
+  applied: number
   total: number
   pending: number
   accepted: number
@@ -1411,7 +1412,7 @@ export class ChapterRepository {
       // replaced by the promoted revision.
       const oldCanonRevisionId = chapter.canonRevisionId
       const isRevision = oldCanonRevisionId !== null
-      const candidateEntries = this.loadCommitCandidates(tx, latestRun.id)
+      const candidateEntries = this.loadCommitCandidates(tx, latestRun.id, latestRun.statsJson)
       const replantedTitles = this.collectReplantedTitles(candidateEntries)
       const oldFacts: FactSnapshot[] = isRevision
         ? this.loadChapterActiveFacts(tx, chapterId)
@@ -1732,8 +1733,19 @@ export class ChapterRepository {
    */
   private loadCommitCandidates(
     tx: CommitTransaction,
-    runId: string
+    runId: string,
+    stats: unknown
   ): CommitCandidateEntry[] {
+    // Preserve manual corrections without treating model-generated quotations
+    // as authorization. Only server-assigned row IDs can opt into this set.
+    const indexed = new Set(
+      stats && typeof stats === 'object' && 'indexedIds' in stats &&
+      Array.isArray(stats.indexedIds) ? stats.indexedIds : []
+    )
+    const authorHoldings = new Set(
+      stats && typeof stats === 'object' && 'authorHoldingIds' in stats &&
+      Array.isArray(stats.authorHoldingIds) ? stats.authorHoldingIds : []
+    )
     const rawRows = tx
       .select({
         id: factCandidates.id,
@@ -1775,8 +1787,11 @@ export class ChapterRepository {
         status: row.status,
         candidate,
         effectiveConfidence: confidence,
-        // Explicit accept bypasses the 0.8 auto-accept threshold.
-        applied: row.status === 'accepted' || isHighConfidence(confidence)
+        // Model confidence cannot establish who currently holds an item.
+        applied: row.status === 'accepted' || (
+          !indexed.has(row.id) && isHighConfidence(confidence) &&
+          (authorHoldings.has(row.id) || !(candidate.kind === 'fact' && candidate.data.predicate === 'owns'))
+        )
       }
     })
   }
@@ -2072,6 +2087,7 @@ export class ChapterRepository {
 
     return {
       counts: {
+        applied: appliedIds.size,
         total: entries.length,
         pending: entries.filter(
           (entry) => entry.status === 'pending' && !appliedIds.has(entry.id)
@@ -2335,7 +2351,11 @@ export class ChapterRepository {
       .set({
         statsJson: {
           chapterTime: chapterTime ?? { label: null, startTick: null, endTick: null },
-          // `total` is pre-validation at analysis time; keep it when present.
+          ...(Array.isArray(prior.indexedIds) ? { indexedIds: prior.indexedIds } : {}),
+          ...(prior.quality && typeof prior.quality === 'object'
+            ? { quality: { ...prior.quality, applied: counts.applied } }
+            : {}),
+          // Preserve the count after validation and author overrides.
           total: typeof prior.total === 'number' ? prior.total : counts.total,
           pending: counts.pending,
           accepted: counts.accepted,

@@ -384,7 +384,7 @@ describe('buildExtractionPrompt', () => {
   })
 
   it('pins the extraction prompt version id', () => {
-    expect(EXTRACTION_PROMPT_VERSION_ID).toBe('chapter.extract.v2')
+    expect(EXTRACTION_PROMPT_VERSION_ID).toBe('chapter.extract.v4')
   })
 })
 
@@ -416,6 +416,51 @@ describe('EXTRACTION_SYSTEM', () => {
 })
 
 describe('ExtractionService.extract', () => {
+  it('binds only valid source line numbers and never fuzzy matches a quotation', async () => {
+    const fixture = createFixture()
+    try {
+      const batch = makeExtraction(fixture.entityIds)
+      batch.facts[0]!.quote = 'L2'
+      batch.facts[1]!.quote = 'L88'
+      batch.facts.push({ ...batch.facts[1]!, quote: 'L1' })
+      const provider = new FakeAiProvider()
+      provider.enqueue(batch)
+      const content = '第一句。\n\n林昼握紧青铜钥匙。\nL88 不应被当作引文。'
+      const result = await fixture.service.extract({
+        chapter: fixture.chapter, content, provider, model: 'test-model'
+      })
+      expect(provider.calls[0]?.prompt).toContain('[L2] 林昼握紧青铜钥匙。')
+      expect(result.extraction.facts.map((row) => row.quote)).toEqual(['林昼握紧青铜钥匙。'])
+      expect(result.indexed).toContain(result.candidates[0])
+      expect(result.quality.unrelatedItem).toBe(1)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('maps local references across every candidate kind and reports discarded items', async () => {
+    const fixture = createFixture()
+    try {
+      const ids = fixture.entityIds
+      const refs = fixture.entities.map((entity, index) => [entity.id, 'E' + (index + 1)] as const)
+      const ref = (id: string) => new Map(refs).get(id)!
+      const batch = makeExtraction({ hero: ref(ids.hero), city: ref(ids.city), key: ref(ids.key), shadow: ref(ids.shadow) })
+      batch.facts.push({ ...batch.facts[1]!, subjectId: 'E999' })
+      batch.facts.push({ ...batch.facts[1]!, quote: '不在正文中' })
+      batch.facts.push({ ...batch.facts[1]!, subjectId: ref(ids.city) })
+      const provider = new FakeAiProvider()
+      provider.enqueue(batch)
+      const result = await fixture.service.extract({
+        chapter: fixture.chapter, content: CHAPTER_CONTENT, provider, model: 'test-model'
+      })
+      expect(result.extraction).toEqual(makeExtraction(ids))
+      expect(result.quality).toEqual({ extracted: 8, badQuote: 1, badReference: 1, badRole: 1 })
+      expect(provider.calls[0]?.prompt).not.toContain(ids.hero)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
   it('maps a valid extraction to four candidate kinds with usage, approved anchors, and no writes', async () => {
     const fixture = createFixture()
     try {
@@ -458,7 +503,8 @@ describe('ExtractionService.extract', () => {
       })
       const prompt = provider.calls[0]?.prompt ?? ''
       expect(prompt).toContain(CHAPTER_CONTENT)
-      expect(prompt).toContain(fixture.entityIds.hero)
+      expect(prompt).not.toContain(fixture.entityIds.hero)
+      expect(prompt).toContain('id：E1')
       expect(prompt).toContain('雨夜初遇')
       expect(prompt).not.toContain('王国真相')
 

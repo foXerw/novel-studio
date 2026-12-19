@@ -471,8 +471,18 @@ export interface L0Issue {
   targetId: string | null
 }
 
+export interface ExtractionQuality {
+  extracted: number
+  badQuote: number
+  badReference: number
+  unrelatedItem?: number
+  badRole: number
+  applied?: number
+}
+
 /** Analysis panel state for one chapter's current revision. */
 export interface ChapterAnalysisView {
+  quality?: ExtractionQuality
   chapterId: string
   revisionId: string
   status: AnalysisStatus
@@ -574,6 +584,7 @@ export interface ReviewRunView {
 
 /** Pending or resolved extraction candidate for the current revision. */
 export interface CandidateView {
+  indexed?: boolean
   id: string
   kind: CandidateKind
   /** Discriminated payload preserving the `{ kind, data }` shape. */
@@ -607,6 +618,7 @@ export interface UsageSummary {
 
 /** Single read model behind the chapter inspector's review panel. */
 export interface ChapterReviewView {
+  entityNames?: Record<string, string>
   chapterId: string
   /** Current revision, or null when the chapter has no revision yet. */
   revisionId: string | null

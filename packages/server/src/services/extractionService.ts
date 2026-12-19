@@ -8,6 +8,8 @@ import {
   type ExtractedFact,
   type ExtractedForeshadow,
   type ExtractedKnowledge,
+  type ExtractionQuality,
+  type EntityRow,
   type ExtractionCandidate
 } from '@novel-studio/core'
 import { z } from 'zod'
@@ -24,6 +26,8 @@ export interface ExtractionStats {
 
 /** Validated extraction plus the candidate wrappers Task 5 persists. */
 export interface ExtractionResult {
+  indexed: Set<ExtractionCandidate>
+  quality: ExtractionQuality
   summary?: string
   extraction: ChapterExtraction
   candidates: ExtractionCandidate[]
@@ -53,6 +57,40 @@ export interface ExtractionInput {
   onUsage?: (usage: AiGenerationUsage) => void
 }
 
+// Every reference points to one contiguous, bounded span in this exact revision.
+// Split oversized paragraphs without splitting UTF-16 surrogate pairs.
+function indexEvidence(content: string) {
+  const lines = new Map<string, string>()
+  const numbered = content.split(/\r?\n/).flatMap((line) =>
+    (line.match(/.{1,150}/gsu) ?? []).filter((part) => part.trim()).map((part) => {
+      const id = 'L' + (lines.size + 1)
+      lines.set(id, part)
+      return '[' + id + '] ' + part
+    }))
+  return { lines, text: numbered.join('\n') }
+}
+
+// Keep the mapping local to this call. Persist only resolved project IDs.
+function resolveReferences(raw: ChapterExtraction, ids: ReadonlyMap<string, string>): ChapterExtraction {
+  const resolve = (id: string) => ids.get(id) ?? id
+  const optional = (id: string | null) => id === null ? null : resolve(id)
+  return {
+    ...raw,
+    facts: raw.facts.map((row) => ({
+      ...row, subjectId: resolve(row.subjectId), objectId: optional(row.objectId)
+    })),
+    events: raw.events.map((row) => ({
+      ...row, participantIds: row.participantIds.map(resolve), locationId: optional(row.locationId)
+    })),
+    knowledge: raw.knowledge.map((row) => ({
+      ...row, characterId: resolve(row.characterId), targetId: optional(row.targetId)
+    })),
+    foreshadows: raw.foreshadows.map((row) => ({
+      ...row, relatedEntityIds: row.relatedEntityIds.map(resolve)
+    }))
+  }
+}
+
 interface ValidationContext {
   content: string
   entityIds: ReadonlySet<string>
@@ -65,7 +103,7 @@ function isAborted(signal: AbortSignal | undefined): boolean {
 
 /** Every item must quote the revision text verbatim (`content.includes`). */
 function hasValidQuote(quote: string, content: string): boolean {
-  return content.includes(quote)
+  return quote.trim().length > 0 && content.includes(quote)
 }
 
 /** Null is allowed for optional references; non-null ids must be known. */
@@ -153,13 +191,51 @@ function isForeshadowValid(foreshadow: ExtractedForeshadow, context: ValidationC
 function validateExtraction(
   raw: ChapterExtraction,
   content: string,
-  entityIds: ReadonlySet<string>
+  entities: readonly EntityRow[],
+  lines: ReadonlyMap<string, string>
 ): ExtractionResult {
-  const context: ValidationContext = { content, entityIds }
-  const facts = raw.facts.filter((fact) => isFactValid(fact, context))
-  const events = raw.events.filter((event) => isEventValid(event, context))
-  const knowledge = raw.knowledge.filter((item) => isKnowledgeValid(item, context))
-  const foreshadows = raw.foreshadows.filter((item) => isForeshadowValid(item, context))
+  const indexedData = new Set<ExtractionCandidate['data']>()
+  for (const row of [...raw.facts, ...raw.events, ...raw.knowledge, ...raw.foreshadows]) {
+    if (!/^L[0-9]+$/.test(row.quote)) continue
+    const evidence = lines.get(row.quote)
+    if (evidence === undefined) {
+      row.quote = ''
+    } else {
+      row.quote = evidence
+      indexedData.add(row)
+    }
+  }
+  const types = new Map(entities.map((entity) => [entity.id, entity.type]))
+  const context: ValidationContext = { content, entityIds: new Set(types.keys()) }
+  const quality: ExtractionQuality = { extracted: 0, badQuote: 0, badReference: 0, badRole: 0 }
+  // One primary rejection per item so the displayed totals reconcile.
+  function keep(quote: string, valid: boolean, role = true): boolean {
+    quality.extracted++
+    if (!hasValidQuote(quote, content)) quality.badQuote++
+    else if (!valid) quality.badReference++
+    else if (!role) quality.badRole++
+    else return true
+    return false
+  }
+  const facts = raw.facts.filter((fact) => {
+    const holding = fact.predicate === 'owns'
+    const validRole = !holding || (types.get(fact.subjectId) === 'character' &&
+      fact.objectId !== null && types.get(fact.objectId) === 'item' && fact.value === null)
+    if (!keep(fact.quote, isFactValid(fact, context), validRole)) return false
+    // A valid line number alone is not evidence that a specific item is present.
+    if (holding || fact.predicate === 'uses_item') {
+      const item = entities.find((entity) => entity.id === fact.objectId)
+      if (item && ![item.name, ...item.aliases].some((name) => name.trim() && fact.quote.includes(name))) {
+        quality.unrelatedItem = (quality.unrelatedItem ?? 0) + 1
+        return false
+      }
+    }
+    return true
+  })
+  const events = raw.events.filter((event) => keep(event.quote, isEventValid(event, context)))
+  const knowledge = raw.knowledge.filter((item) => keep(item.quote, isKnowledgeValid(item, context),
+    types.get(item.characterId) === 'character'))
+  const foreshadows = raw.foreshadows.filter((item) => keep(item.quote, isForeshadowValid(item, context)))
 
   const candidates: ExtractionCandidate[] = [
     ...facts.map((data): ExtractionCandidate => ({ kind: 'fact', data })),
@@ -180,6 +256,8 @@ function validateExtraction(
       chapterTime: raw.chapterTime
     },
     candidates,
+    quality,
+    indexed: new Set(candidates.filter((candidate) => indexedData.has(candidate.data))),
     stats: { total, dropped: total - valid }
   }
 }
@@ -208,10 +286,17 @@ export class ExtractionService {
     }
 
     const priorStoryTime = input.priorStoryTime ?? null
+    const ids = new Map<string, string>()
+    const entities = blueprint.entities.map((entity, index) => {
+      const id = 'E' + (index + 1)
+      ids.set(id, entity.id)
+      return { ...entity, id }
+    })
+    const evidence = indexEvidence(input.content)
     const prompt = buildExtractionPrompt({
       chapterTitle: input.chapter.chapter.title,
-      content: input.content,
-      entities: blueprint.entities,
+      content: evidence.text,
+      entities,
       anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null && inWindow(anchor, input.chapter.chapter.order)),
       chapterOrder: input.chapter.chapter.order,
       priorStoryTime
@@ -235,8 +320,7 @@ export class ExtractionService {
       throw new AppError('AI_CANCELLED', 'AI 请求已取消')
     }
 
-    const entityIds = new Set(blueprint.entities.map((entity) => entity.id))
-    const result = validateExtraction(raw, input.content, entityIds)
+    const result = validateExtraction(resolveReferences(raw, ids), input.content, blueprint.entities, evidence.lines)
     if (raw.summary) result.summary = raw.summary
     return result
   }

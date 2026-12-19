@@ -785,12 +785,22 @@ export const L0IssueSchema: z.ZodType<L0Issue> = z
   })
   .strict()
 
+export const ExtractionQualitySchema = z.object({
+  extracted: z.number().int().nonnegative(),
+  badQuote: z.number().int().nonnegative(),
+  badReference: z.number().int().nonnegative(),
+  unrelatedItem: z.number().int().nonnegative().optional(),
+  badRole: z.number().int().nonnegative(),
+  applied: z.number().int().nonnegative().optional()
+}).strict()
+
 export const ChapterAnalysisViewSchema: z.ZodType<ChapterAnalysisView> = z
   .object({
     chapterId: ExtractionIdSchema,
     revisionId: ExtractionIdSchema,
     status: AnalysisStatusSchema,
     extractionRunId: ExtractionIdSchema.nullable(),
+    quality: ExtractionQualitySchema.optional(),
     candidates: z
       .object({
         total: z.number().int().nonnegative(),
@@ -897,6 +907,7 @@ export const ReviewRunViewSchema: z.ZodType<ReviewRunView> = z
 
 export const CandidateViewSchema: z.ZodType<CandidateView> = z
   .object({
+    indexed: z.boolean().optional(),
     id: ExtractionIdSchema,
     kind: CandidateKindSchema,
     payload: ExtractionCandidateSchema,
@@ -934,6 +945,7 @@ export const ChapterReviewViewSchema: z.ZodType<ChapterReviewView> = z
     runs: z.array(ReviewRunViewSchema),
     issues: z.array(ReviewIssueViewSchema),
     candidates: z.array(CandidateViewSchema),
+    entityNames: z.record(z.string(), z.string()).optional(),
     context: ChapterContextPreviewSchema.nullable(),
     usage: UsageSummarySchema
   })

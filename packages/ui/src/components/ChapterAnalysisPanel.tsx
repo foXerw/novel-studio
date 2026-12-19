@@ -141,6 +141,7 @@ export function ChapterAnalysisPanel({
   const issuesHeadingId = useId()
 
   const status = analysis !== null ? analysis.status : null
+  const quality = analysis?.status === 'ready' ? analysis.quality : undefined
   const statusBadge = loading ? (
     <Badge tone="neutral">读取中</Badge>
   ) : error !== null ? (
@@ -217,6 +218,19 @@ export function ChapterAnalysisPanel({
                   </div>
                 </div>
               ) : null}
+              {quality ? (
+                <div className="editor-hint">
+                  <p>提取 {quality.extracted} 条，过滤 {quality.badQuote + quality.badReference + quality.badRole + (quality.unrelatedItem ?? 0)} 条，审阅列表 {analysis.candidates.total} 条</p>
+                  {quality.badQuote > 0 ? <p>引文与正文不符 {quality.badQuote} 条</p> : null}
+                  {quality.badReference > 0 ? <p>实体编号或引用无效 {quality.badReference} 条</p> : null}
+                  {quality.unrelatedItem ? <p>引文缺少物件名或别名 {quality.unrelatedItem} 条</p> : null}
+                  {quality.badRole > 0 ? <p>角色或物件类型不符 {quality.badRole} 条</p> : null}
+                  {quality.applied !== undefined ? <p>定稿写入 {quality.applied} 条</p> : null}
+                  {analysis.candidates.total === 0 ? (
+                    <p role="status">没有可审阅的记录。请核对摘要中的关键动作和物件归属。</p>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="analysis-counts">
                 <span className="analysis-count">待确认 {analysis.candidates.pending}</span>
                 <span className="analysis-count">已接受 {analysis.candidates.accepted}</span>
@@ -233,7 +247,7 @@ export function ChapterAnalysisPanel({
                 </h3>
                 {analysis.issues.length === 0 ? (
                   <p className="editor-hint">
-                    {analysis.status === 'ready'
+                    {analysis.status === 'ready' && analysis.candidates.total > 0
                       ? 'L0 校验通过，没有发现问题。'
                       : '暂无未解决的 L0 问题。'}
                   </p>

@@ -872,6 +872,16 @@ describe('ChapterPage', () => {
     expect(analyze).not.toHaveBeenCalled()
   })
 
+  it('explains an empty analysis after filtering without declaring continuity verified', async () => {
+    renderEditor({ analysis: async () => readyAnalysis({
+      quality: { extracted: 9, badQuote: 5, badReference: 4, badRole: 0 },
+      candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 }
+    }) })
+    expect(await screen.findByText('提取 9 条，过滤 9 条，审阅列表 0 条')).toBeInTheDocument()
+    expect(screen.getByText(/没有可审阅的记录/)).toBeInTheDocument()
+    expect(screen.queryByText(/L0 校验通过/)).not.toBeInTheDocument()
+  })
+
   it('enables commit when analysis is ready with no blockers and a summary exists', async () => {
     renderEditor()
 

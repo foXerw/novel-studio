@@ -292,6 +292,9 @@ export class ChapterReviewService {
       revisionId: current.id,
       runs: this.consistency.listReviewRuns(chapterId, current.id),
       issues: this.consistency.listReviewIssues(chapterId, current.id),
+      entityNames: Object.fromEntries(
+        (this.blueprints.get()?.entities ?? []).map((entity) => [entity.id, entity.name])
+      ),
       candidates: this.consistency.listCandidates(chapterId, current.id),
       context: this.chapters.getContext(chapterId, current.id),
       usage

@@ -116,7 +116,10 @@ export class ChapterAnalysisService {
       // and replaced/asserted facts become authoritative.
       const candidates = applyFactOverridesToCandidates(
         extracted.candidates,
-        this.factOverrides.listActiveForChapter(chapterId)
+        this.factOverrides.listActiveForChapter(chapterId),
+        new Set(extracted.candidates.filter((candidate) =>
+          extracted.indexed.has(candidate) ||
+          (candidate.kind === 'fact' && candidate.data.predicate === 'owns')))
       )
 
       const issues = runL0({
@@ -134,9 +137,15 @@ export class ChapterAnalysisService {
         revisionId,
         expectedContent,
         ...(extracted.summary ? { summary: extracted.summary, summaryModel: input.model } : {}),
+        // Author overrides carry a decision. Only model claims need approval.
+        indexed: extracted.indexed,
+        authorHoldings: new Set(candidates.filter((candidate) =>
+          candidate.kind === 'fact' && candidate.data.predicate === 'owns' &&
+          !extracted.candidates.includes(candidate))),
         candidates,
         issues,
         stats: {
+          quality: extracted.quality,
           chapterTime: extracted.extraction.chapterTime,
           total: candidates.length,
           pending: candidates.length,

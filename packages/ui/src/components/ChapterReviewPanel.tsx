@@ -17,6 +17,7 @@ import type {
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useJob } from '../hooks/useJob'
 import type { UiApi } from '../lib/api'
+import { FACT_PREDICATE_LABELS } from '../lib/factLabels'
 import { errorMessage } from '../lib/errors'
 import { formatEstimate } from '../lib/format'
 import { USAGE_FEATURE_LABELS, formatTokens } from '../lib/usageLabels'
@@ -167,25 +168,55 @@ const RUN_STATUS_TONES: Record<ReviewRunStatus, BadgeTone> = {
 }
 
 /** One-line payload summary for a candidate, keyed by its discriminated kind. */
-function candidateSummary(candidate: CandidateView): string {
+function candidateSummary(candidate: CandidateView, names?: Record<string, string>): string {
+  const name = (id: string) => names?.[id] ?? id
   const payload = candidate.payload
   switch (payload.kind) {
     case 'fact': {
       const data = payload.data
+      if (names) {
+        const targets = [data.objectId ? name(data.objectId) : null, data.value].filter(Boolean)
+        return [name(data.subjectId), FACT_PREDICATE_LABELS[data.predicate], ...targets].join(' ')
+      }
       const target =
-        data.objectId !== null ? `客体 ${data.objectId}` : `值 ${data.value ?? '—'}`
-      return `谓词 ${data.predicate} · 主体 ${data.subjectId} · ${target}`
+        data.objectId !== null ? `客体 ${name(data.objectId)}` : `值 ${data.value ?? '—'}`
+      return `谓词 ${data.predicate} · 主体 ${name(data.subjectId)} · ${target}`
     }
     case 'event':
       return payload.data.title
     case 'knowledge': {
-      const proposition = payload.data.propositionText
-      if (proposition !== null && proposition.trim().length > 0) return proposition
-      return `${payload.data.characterId} · ${payload.data.status}`
+      const { characterId, status, targetId, propositionText } = payload.data
+      const verb = { knows: '知道', forgets: '忘记', suspects: '怀疑', false_belief: '误以为' }[status]
+      const target = propositionText?.trim() || (targetId ? name(targetId) : '未指明')
+      return name(characterId) + ' ' + verb + ' ' + target
     }
     case 'foreshadow':
       return payload.data.title
   }
+}
+
+function candidateDetails(candidate: CandidateView, names?: Record<string, string>) {
+  const payload = candidate.payload
+  if (payload.kind !== 'event' && payload.kind !== 'foreshadow') return null
+
+  const name = (id: string) => names?.[id] ?? id
+  const notes: string[] = []
+  if (payload.kind === 'event') {
+    const { participantIds, locationId } = payload.data
+    if (participantIds.length) notes.push('参与者 ' + participantIds.map(name).join('、'))
+    if (locationId) notes.push('地点 ' + name(locationId))
+  } else {
+    const { action, relatedEntityIds, dueByChapterOrder } = payload.data
+    notes.push({ plant: '埋下伏笔', mention: '提及伏笔', payoff: '兑现伏笔' }[action])
+    if (relatedEntityIds.length) notes.push(relatedEntityIds.map(name).join('、'))
+    if (dueByChapterOrder !== null) notes.push('期限 第 ' + dueByChapterOrder + ' 章')
+  }
+  return (
+    <>
+      <p className="review-item-description">{payload.data.description}</p>
+      {notes.length > 0 ? <p className="editor-hint">{notes.join(' · ')}</p> : null}
+    </>
+  )
 }
 
 function isL0Blocker(layer: ReviewIssueLayer, severity: ReviewIssueSeverity): boolean {
@@ -839,7 +870,14 @@ export function ChapterReviewPanel({
                     </Badge>
                   </div>
 
-                  <p className="review-candidate-summary">{candidateSummary(candidate)}</p>
+                  <p className="review-candidate-summary">{candidateSummary(candidate, current.entityNames)}</p>
+                  {candidateDetails(candidate, current.entityNames)}
+                  {!canon && candidate.status === 'pending' && candidate.indexed ? (
+                    <p className="editor-hint">AI 选取了下方原文。请核对是否支持这条记录，手动接受后才会入账。</p>
+                  ) : !canon && candidate.status === 'pending' && candidate.payload.kind === 'fact' &&
+                    candidate.payload.data.predicate === 'owns' ? (
+                    <p className="editor-hint">请核对原文中的持有人。AI 提出的持有关系须手动接受才会入账。</p>
+                  ) : null}
 
                   {hasQuote && candidate.sourceQuote !== null ? (
                     <div className="review-item-quote">

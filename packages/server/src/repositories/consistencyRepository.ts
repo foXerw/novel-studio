@@ -1,6 +1,8 @@
 import {
   AppError,
   ChapterTimeSchema,
+  ExtractionQualitySchema,
+  type ExtractionQuality,
   ExtractionCandidateSchema,
   newId,
   nowIso,
@@ -60,6 +62,7 @@ export interface StartExtractionRunInput {
 
 /** Persisted summary of one completed extraction run (`stats_json`). */
 export interface ExtractionRunStats {
+  quality?: ExtractionQuality
   chapterTime: ChapterTime
   total: number
   pending: number
@@ -72,6 +75,8 @@ export interface ExtractionRunStats {
  * extraction run, and the revision's `ready` status all commit together.
  */
 export interface CompleteAnalysisInput {
+  indexed?: ReadonlySet<ExtractionCandidate>
+  authorHoldings?: ReadonlySet<ExtractionCandidate>
   summary?: string
   summaryModel?: string
   runId: string
@@ -547,11 +552,16 @@ export class ConsistencyRepository {
       }
     }
 
+    const stats = latestRun?.statsJson
+    const quality = ExtractionQualitySchema.safeParse(
+      stats && typeof stats === 'object' && 'quality' in stats ? stats.quality : undefined
+    )
     return {
       chapterId,
       revisionId: revision.id,
       status: revision.analysisStatus,
       extractionRunId: latestRun?.id ?? null,
+      ...(revision.analysisStatus === 'ready' && quality.success ? { quality: quality.data } : {}),
       candidates: counts,
       issues: this.openL0Issues(chapterId, revision.id),
       chapterTime: readChapterTime(latestRun?.statsJson)
@@ -669,18 +679,29 @@ export class ConsistencyRepository {
         if (changed.changes !== 1) throw new AppError('INVALID_INPUT', '草稿摘要已变化，请重新分析')
       }
 
-      this.writeCandidates(
+      const { authorHoldingIds, indexedIds } = this.writeCandidates(
         tx,
         input.runId,
         input.chapterId,
         input.revisionId,
         input.candidates,
-        now
+        now,
+        input.authorHoldings,
+        input.indexed
       )
       this.writeL0Run(tx, newId(), input.chapterId, input.revisionId, input.issues, now)
 
       tx.update(extractionRuns)
-        .set({ status: 'done', statsJson: input.stats, finishedAt: now, error: null })
+        .set({
+          status: 'done',
+          statsJson: {
+            ...input.stats,
+            ...(authorHoldingIds.length ? { authorHoldingIds } : {}),
+            ...(indexedIds.length ? { indexedIds } : {})
+          },
+          finishedAt: now,
+          error: null
+        })
         .where(and(eq(extractionRuns.id, input.runId), eq(extractionRuns.status, 'running')))
         .run()
       tx.update(chapterRevisions)
@@ -1266,6 +1287,10 @@ export class ConsistencyRepository {
       return []
     }
 
+    const stats = this.db.select({ json: extractionRuns.statsJson }).from(extractionRuns)
+      .where(eq(extractionRuns.id, latestRun)).get()?.json
+    const indexed = new Set(stats && typeof stats === 'object' && 'indexedIds' in stats &&
+      Array.isArray(stats.indexedIds) ? stats.indexedIds : [])
     return this.db
       .select()
       .from(factCandidates)
@@ -1282,6 +1307,7 @@ export class ConsistencyRepository {
       .all()
       .map(toCandidateRow)
       .map(toCandidateView)
+      .map((row) => indexed.has(row.id) ? { ...row, indexed: true } : row)
   }
 
   /**
@@ -1529,8 +1555,10 @@ export class ConsistencyRepository {
     chapterId: string,
     revisionId: string,
     candidates: readonly ExtractionCandidate[],
-    now: string
-  ): void {
+    now: string,
+    authorHoldings?: ReadonlySet<ExtractionCandidate>,
+    indexed?: ReadonlySet<ExtractionCandidate>
+  ): { authorHoldingIds: string[]; indexedIds: string[] } {
     // The working set is the latest completed run for this revision. The run
     // being written here is still `running`, so it cannot match itself.
     const priorWorkingRun = tx
@@ -1603,16 +1631,19 @@ export class ConsistencyRepository {
       )
       .run()
 
-    if (candidates.length === 0) {
-      return
-    }
+    const authorHoldingIds: string[] = []
+    const indexedIds: string[] = []
+    if (candidates.length === 0) return { authorHoldingIds, indexedIds }
 
     tx.insert(factCandidates)
       .values(
         candidates.map((candidate) => {
           const decision = decisions.get(candidateFingerprint(candidate))
+          const id = newId()
+          if (indexed?.has(candidate)) indexedIds.push(id)
+          if (authorHoldings?.has(candidate)) authorHoldingIds.push(id)
           return {
-            id: newId(),
+            id,
             extractionRunId: runId,
             chapterId,
             revisionId,
@@ -1627,6 +1658,7 @@ export class ConsistencyRepository {
         })
       )
       .run()
+    return { authorHoldingIds, indexedIds }
   }
 
   /** Creates the completed L0 run, closing prior open L0 issues for the revision. */
