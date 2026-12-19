@@ -1,4 +1,4 @@
-import { AppError } from '@novel-studio/core'
+import { AppError, BlueprintDraftSchema } from '@novel-studio/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { AnthropicProvider } from './anthropic'
@@ -156,6 +156,45 @@ describe('OpenAiCompatibleProvider', () => {
     expect(captured[0]?.url).toBe('https://api.example.com/v1/chat/completions')
   })
 
+  it('accepts chapter leaves without a children array on the first structured response', async () => {
+    const chapter = { key: 'c1', level: 'chapter', title: '窗口', summary: '交接', beats: [] }
+    const draft = {
+      premise: '旧电影院',
+      storyContract: { genre: '现实', tone: '沉静', themes: [], audience: '', endingDirection: '' },
+      entities: [], bibleEntries: [], anchors: [],
+      plan: [{ ...chapter, key: 'v1', level: 'volume', children: [chapter] }]
+    }
+    const captured = installFetch(() => openAiCompletion(JSON.stringify(draft)))
+    const result = await createAiProvider(OPENAI_CONFIG, 'test').generateObject({
+      schema: BlueprintDraftSchema, system: 's', prompt: 'p', model: 'gpt-test'
+    })
+    expect(captured).toHaveLength(1)
+    expect(result.object.plan[0]?.children[0]).toEqual({ ...chapter, children: [] })
+  })
+
+  it('marks SDK responses without token counts as unknown', async () => {
+    installFetch(async () => {
+      const response = await openAiCompletion('{"title":"a","count":1}').json() as JsonRecord
+      delete response.usage
+      return jsonResponse(response)
+    })
+    const result = await createAiProvider(OPENAI_CONFIG, 'test').generateObject({
+      schema, system: 's', prompt: 'p', model: 'gpt-test'
+    })
+    expect(result.usage.missing).toBe(true)
+  })
+
+  it('uses ordinary text for a generation probe and never hides structured probe failure via fallback', async () => {
+    const captured = installFetch(() => openAiCompletion('OK'))
+    const provider = createAiProvider(OPENAI_CONFIG, 'sk-test-key')
+    const request = { schema: z.object({ ok: z.literal(true) }), system: '连接测试', prompt: '请只回复 OK', model: 'gpt-test' }
+    await expect(provider.generateObject({ ...request, probe: 'generation' })).resolves.toMatchObject({ object: { ok: true } })
+    await expect(provider.generateObject({ ...request, probe: 'structured' })).rejects.toMatchObject({ code: 'AI_INVALID_OUTPUT' })
+    expect(captured).toHaveLength(2)
+    expect(requestBody(captured[0]).response_format).toBeUndefined()
+    expect(requestBody(captured[1]).response_format).toBeDefined()
+  })
+
   it('falls back to text generation when the SDK cannot parse structured output', async () => {
     let calls = 0
     const captured = installFetch(() => {
@@ -179,6 +218,36 @@ describe('OpenAiCompatibleProvider', () => {
     // The failed structured attempt and the text fallback both consumed the
     // same 11/7 usage reported by the mock.
     expect(result.usage).toEqual({ inputTokens: 22, outputTokens: 14 })
+  })
+
+  it('settles each HTTP call separately when a budget guard handles fallback', async () => {
+    const captured = installFetch(request => request.body?.response_format
+      ? openAiCompletion('bad') : openAiCompletion('{"title":"a","count":1}'))
+    const onFallback = vi.fn()
+    const result = await createAiProvider(OPENAI_CONFIG, 'test').generateObject({
+      schema, system: 's', prompt: 'p', model: 'gpt-test', onFallback
+    })
+    expect(captured).toHaveLength(2)
+    expect(onFallback).toHaveBeenCalledExactlyOnceWith({ inputTokens: 11, outputTokens: 7 })
+    expect(result.usage).toEqual({ inputTokens: 11, outputTokens: 7 })
+  })
+
+  it('identifies missing blueprint children without echoing manuscript text or losing usage', async () => {
+    const draft = {
+      premise: '不在报错中展示的手稿',
+      storyContract: { genre: '现实', tone: '沉静', themes: [], audience: '', endingDirection: '' },
+      entities: [], bibleEntries: [], anchors: [],
+      plan: [{ key: 'v1', level: 'volume', title: '末场', summary: '内容', beats: [] }]
+    }
+    installFetch(() => openAiCompletion(JSON.stringify(draft)))
+    const provider = createAiProvider(OPENAI_CONFIG, 'test')
+    await expect(provider.generateObject({
+      schema: BlueprintDraftSchema, system: 's', prompt: 'p', model: 'gpt-test'
+    })).rejects.toMatchObject({
+      code: 'AI_INVALID_OUTPUT',
+      message: '蓝图第 1 项的章节列表缺失或无效（plan.0.children）',
+      details: { usage: { inputTokens: 22, outputTokens: 14 } }
+    })
   })
 
   it('keeps the summed usage when the text fallback output is also invalid', async () => {
@@ -221,6 +290,18 @@ describe('OpenAiCompatibleProvider', () => {
     await expect(
       provider.generateObject({ schema, system: 's', prompt: 'p', model: 'gpt-test' })
     ).rejects.toMatchObject({ code: 'AI_HTTP_401' })
+  })
+
+  it('recognizes a nested undici response header timeout without a fallback call', async () => {
+    const calls = installFetch(() => {
+      const cause = Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' })
+      throw new TypeError('fetch failed', { cause })
+    })
+    const provider = createAiProvider(OPENAI_CONFIG, 'test')
+    await expect(
+      provider.generateObject({ schema, system: 's', prompt: 'p', model: 'gpt-test' })
+    ).rejects.toMatchObject({ code: 'AI_HTTP_TIMEOUT' })
+    expect(calls).toHaveLength(1)
   })
 
   it('maps generation timeouts to AI_HTTP_TIMEOUT', async () => {

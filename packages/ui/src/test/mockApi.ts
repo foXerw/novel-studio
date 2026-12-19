@@ -374,6 +374,7 @@ export function reviseBlueprintView(
   changes: BlueprintViewOverrides
 ): BlueprintView {
   return makeBlueprintView({
+    seed: view.seed,
     premise: view.premise,
     storyContract: view.storyContract,
     entities: view.entities,
@@ -968,6 +969,7 @@ export interface MockCostOverrides {
 export interface MockBudgetOverrides {
   getGlobal?: UiApi['budget']['getGlobal']
   setGlobal?: UiApi['budget']['setGlobal']
+  activity?: UiApi['budget']['activity']
   getOverview?: UiApi['budget']['getOverview']
   saveProject?: UiApi['budget']['saveProject']
 }
@@ -978,11 +980,13 @@ export interface MockStyleOverrides {
 }
 
 export interface MockBlueprintOverrides {
+  resume?: UiApi['blueprint']['resume']
   intake?: UiApi['blueprint']['intake']
   generate?: UiApi['blueprint']['generate']
   get?: UiApi['blueprint']['get']
   approveAnchor?: UiApi['blueprint']['approveAnchor']
   updateAnchor?: UiApi['blueprint']['updateAnchor']
+  addEntity?: UiApi['blueprint']['addEntity']
   updateEntity?: UiApi['blueprint']['updateEntity']
   updateBibleEntry?: UiApi['blueprint']['updateBibleEntry']
   updatePlanItem?: UiApi['blueprint']['updatePlanItem']
@@ -1009,10 +1013,12 @@ export interface MockStoryDoctorOverrides {
 }
 
 export interface MockChaptersOverrides {
+  append?: UiApi['chapters']['append']
   list?: UiApi['chapters']['list']
   get?: UiApi['chapters']['get']
   previewContext?: UiApi['chapters']['previewContext']
   generate?: UiApi['chapters']['generate']
+  updateSummary?: UiApi['chapters']['updateSummary']
   updateDraft?: UiApi['chapters']['updateDraft']
   commit?: UiApi['chapters']['commit']
   analysis?: UiApi['chapters']['analysis']
@@ -1240,10 +1246,14 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       budgetOverrides.setGlobal ??
       (async (input) =>
         makeGlobalBudgetView({
+          libraryMonthlyLimit: input.libraryMonthlyLimit,
           monthlyLimit: input.monthlyLimit,
           monthlyTokenLimit: input.monthlyTokenLimit,
           enforcement: input.enforcement
         })),
+    activity: budgetOverrides.activity ?? (async () => ({
+      month: '2026-12', limit: null, spent: 0, held: 0, unpriced: 0, attempts: []
+    })),
     getOverview: budgetOverrides.getOverview ?? (async () => makeBudgetOverviewView()),
     saveProject:
       budgetOverrides.saveProject ??
@@ -1276,11 +1286,15 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   }
 
   const blueprintApi: UiApi['blueprint'] = {
+    resume: blueprint.resume ?? (async () => ({
+      seed: '', attemptId: null, intake: null, directionId: null
+    })),
     intake: blueprint.intake ?? (async () => makeJob({ id: 'job-intake' })),
     generate: blueprint.generate ?? (async () => makeJob({ id: 'job-generate' })),
     get: blueprint.get ?? (async () => null),
     approveAnchor: blueprint.approveAnchor ?? (async () => makeBlueprintView()),
     updateAnchor: blueprint.updateAnchor ?? (async () => makeBlueprintView()),
+    addEntity: blueprint.addEntity ?? (async () => makeBlueprintView()),
     updateEntity: blueprint.updateEntity ?? (async () => makeBlueprintView()),
     updateBibleEntry: blueprint.updateBibleEntry ?? (async () => makeBlueprintView()),
     updatePlanItem: blueprint.updatePlanItem ?? (async () => makeBlueprintView()),
@@ -1292,6 +1306,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
   }
 
   const chaptersApi: UiApi['chapters'] = {
+    append: chapters.append ?? (async () => []),
     list: chapters.list ?? (async () => []),
     // Defaults stay mutually consistent: this chapter has revision `rev-1`,
     // matching the default analysis view, so tests can exercise real paths.
@@ -1306,6 +1321,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     generate:
       chapters.generate ??
       (async () => makeJob({ id: 'job-chapter', type: 'generation' })),
+    updateSummary: chapters.updateSummary ?? (async (input) => makeChapterView({ summary: input.summary })),
     updateDraft:
       chapters.updateDraft ??
       (async (input) =>

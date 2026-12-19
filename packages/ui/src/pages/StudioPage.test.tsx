@@ -6,6 +6,7 @@ import {
   makeChapter,
   makeChapterContextPreview,
   makeChapterDetail,
+  makeChapterRevision,
   makeChapterView,
   makeConsistencyOverview,
   makeImpactItemView,
@@ -151,6 +152,7 @@ function chapterViewFor(chapterId: string): ChapterView {
 }
 
 interface RenderStudioOptions {
+  append?: UiApi['chapters']['append']
   chapters?: ChapterListItem[]
   preview?: ChapterContextPreview
   previewError?: string
@@ -197,7 +199,8 @@ function renderStudio(options: RenderStudioOptions = {}) {
 
   const api = mockApi({
     chapters: {
-      list: async () => options.chapters ?? defaultChapters(),
+      append: options.append,
+      list: async () => [...(options.chapters ?? defaultChapters())],
       get,
       previewContext:
         options.previewContext ??
@@ -231,6 +234,16 @@ function renderStudio(options: RenderStudioOptions = {}) {
 }
 
 describe('StudioPage', () => {
+  it('can add the first chapter even if the approved plan only has a volume', async () => {
+    const append = vi.fn(async () => plannedChapters().slice(0, 1))
+    renderStudio({ chapters: [], append })
+    fireEvent.click(await screen.findByRole('button', { name: '追加章节' }))
+    fireEvent.change(screen.getByLabelText('章节标题'), { target: { value: '第一章 雨夜' } })
+    fireEvent.click(screen.getByRole('button', { name: '批准并追加' }))
+    expect(append).toHaveBeenCalledWith({ title: '第一章 雨夜', summary: '' })
+    expect(await screen.findByRole('button', { name: '生成本章' })).toBeInTheDocument()
+  })
+
   it('loads chapters, shows the approved beats, and opens a chapter', async () => {
     const { onOpenChapter } = renderStudio()
 
@@ -462,6 +475,16 @@ describe('StudioPage', () => {
     expect(await screen.findByText(/上下文约 200 tokens/)).toBeInTheDocument()
   })
 
+  it('opens the saved manuscript while its generation job is still analyzing', async () => {
+    const jobsGet = vi.fn(async () =>
+      makeJob({ id: 'job-1', type: 'generation', status: 'running', progress: 0.6 })
+    )
+    const { onOpenChapter, generate } = renderStudio({ chapters: plannedChapters(), jobsGet })
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    await waitFor(() => expect(onOpenChapter).toHaveBeenCalledWith('chapter-1', 'job-1'))
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
   it('opens the chapter when generation finishes', async () => {
     const jobsGet = vi.fn(async () =>
       makeJob({ id: 'job-1', type: 'generation', status: 'done' })
@@ -485,6 +508,33 @@ describe('StudioPage', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: '取消生成' })).not.toBeInTheDocument()
     )
+  })
+
+  it('requires an explicit new generation for the displayed draft and warns about cost', async () => {
+    const chapterView = chapterViewFor('chapter-1')
+    chapterView.revision = makeChapterRevision({ id: 'saved' })
+    const { generate } = renderStudio({ chapterView })
+    fireEvent.click(await screen.findByText('重新生成正文'))
+    expect(screen.getByText(/可能产生额外费用/)).toBeInTheDocument()
+    expect(generate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '确认重新生成' }))
+    expect(generate).toHaveBeenCalledWith({ chapterId: 'chapter-1', regenerateRevisionId: 'saved' })
+  })
+
+  it('opens the persisted draft after analysis fails without offering a second generation', async () => {
+    const chapters = plannedChapters()
+    const { generate, onOpenChapter } = renderStudio({
+      chapters,
+      jobsGet: async () => {
+        chapters[0] = defaultChapters()[0]!
+        return makeJob({ id: 'job-1', type: 'generation', status: 'error', error: '抽取失败' })
+      }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开草稿' }))
+    expect(onOpenChapter).toHaveBeenCalledWith('chapter-1')
+    expect(screen.queryByRole('button', { name: '重试生成' })).toBeNull()
+    expect(generate).toHaveBeenCalledTimes(1)
   })
 
   it('shows the typed job error and retries without cancelling a terminal job', async () => {
@@ -528,6 +578,22 @@ describe('StudioPage', () => {
     // A failed start for the new chapter is visible instead of masked by it.
     fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
     expect(await screen.findByText(/生成服务不可用/)).toBeInTheDocument()
+  })
+
+  it('does not restart generation after a failed poll if the draft was already persisted', async () => {
+    const chapters = plannedChapters()
+    const { generate } = renderStudio({
+      chapters,
+      jobsGet: async () => { throw new UiError('IPC_ERROR', '读取失败') },
+      cancel: async () => {
+        chapters[0] = defaultChapters()[0]!
+        return makeJob({ id: 'job-1', status: 'cancelled' })
+      }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    fireEvent.click(await screen.findByRole('button', { name: '重试生成' }))
+    expect(await screen.findByRole('button', { name: '打开草稿' })).toBeInTheDocument()
+    expect(generate).toHaveBeenCalledTimes(1)
   })
 
   it('cancels the old job before restarting after a poll failure', async () => {

@@ -317,7 +317,7 @@ async function captureAppError(promise: Promise<unknown>): Promise<AppError> {
 
 describe('chapter prompts', () => {
   it('exposes the versioned chapter prompt id', () => {
-    expect(CHAPTER_PROMPT_VERSION_ID).toBe('chapter.generate.v1')
+    expect(CHAPTER_PROMPT_VERSION_ID).toBe('chapter.generate.v2')
   })
 
   it('states the JSON-only rule, target lengths, and canon constraints in Chinese', () => {
@@ -479,6 +479,40 @@ describe('ChapterService', () => {
     expect(fixture.chapters.getContext(chapterId, revisionId)).toEqual(preview)
   })
 
+  it('uses the same window and pinned lines in previews, requests and saved snapshots', async () => {
+    const fixture = createServiceFixture()
+    const provider = new FakeAiProvider()
+    fixture.blueprint.saveSeed('只供蓝图阅读\n必留：不要使用火器')
+    const anchor = fixture.blueprint.get()!.anchors[0]!
+    fixture.blueprint.updateAnchor(anchor.id, {
+      title: '银匙藏在井底', description: '守卫是内鬼', targetChapterStart: 2, targetChapterEnd: 2
+    })
+    for (const [index, chapterId] of fixture.chapterIds.entries()) {
+      const instruction = index === 0 ? '提前写守卫是内鬼' : '只写对话'
+      const preview = fixture.context.preview(chapterId, instruction)
+      provider.enqueue(validDraftResponse)
+      await fixture.service.generateDraft({ chapterId, instruction, provider, model: 'm' })
+      expect(fixture.chapters.getContext(chapterId)).toEqual(preview)
+      const prompt = provider.calls[index]!.prompt
+      expect(prompt).toBe(buildChapterPrompt(preview))
+      expect(prompt.includes('银匙藏在井底')).toBe(index === 1)
+      expect(prompt.includes('守卫是内鬼')).toBe(index === 1)
+      expect(prompt).not.toContain('只供蓝图阅读')
+      expect(prompt).toContain('不要使用火器')
+      expect(provider.calls[index]!.system).toContain('误信、未知')
+    }
+  })
+
+  it('does not send or truncate an oversized mandatory section', async () => {
+    const fixture = createServiceFixture()
+    fixture.blueprint.saveSeed('必留：' + '海'.repeat(50000))
+    const provider = new FakeAiProvider()
+    await expect(fixture.service.generateDraft({
+      chapterId: fixture.chapterIds[0]!, provider, model: 'm'
+    })).rejects.toThrow(/预算/)
+    expect(provider.calls).toHaveLength(0)
+  })
+
   it('retries invalid chapter output once and persists a schema-valid draft', async () => {
     const fixture = createServiceFixture()
     const chapterId = fixture.chapterIds[0]!
@@ -519,6 +553,18 @@ describe('ChapterService', () => {
     expect(error.message).toContain('章节草稿')
     expect(provider.calls).toHaveLength(2)
     expect(fixture.chapters.get(chapterId).revision).toBeNull()
+  })
+
+  it('keeps a newer edit when a confirmed regeneration returns late', async () => {
+    const fixture = createServiceFixture()
+    const chapterId = fixture.chapterIds[0]!
+    const created = fixture.chapters.createDraft(chapterId, { content: '甲', summary: '起点' }, draftMeta)
+    const provider = new FakeAiProvider()
+    provider.enqueue(validDraftResponse)
+    const pending = fixture.service.generateDraft({ chapterId, provider, model: 'm' })
+    fixture.chapters.updateDraft(chapterId, created.revision!.id, '乙')
+    await expect(pending).rejects.toThrow('保留当前草稿')
+    expect(fixture.chapters.get(chapterId).revision?.content).toBe('乙')
   })
 
   it('does not persist a draft when the signal aborts after the provider returns', async () => {
@@ -605,7 +651,7 @@ describe('ChapterService', () => {
       status: 'draft'
     })
     expect(updated.chapter.wordCount).toBe(countCharacters('修订后的正文。'))
-    expect(updated.summary).toBe('初稿摘要。')
+    expect(updated.summary).toBeNull()
   })
 
   it('delegates commits to the chapter repository', () => {
@@ -674,6 +720,7 @@ describe('ChapterService', () => {
       content: '第二版正文。'
     })
     markAnalysisReady(fixture.sqlite, chapterId, started.revision!.id)
+    fixture.sqlite.prepare("UPDATE summaries SET content = '第二稿摘要。' WHERE status='draft' AND content=''").run()
     const committed = fixture.service.commit({
       chapterId,
       revisionId: started.revision!.id

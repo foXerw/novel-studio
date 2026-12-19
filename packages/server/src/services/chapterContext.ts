@@ -14,6 +14,7 @@ import {
   type NarrativeMode,
   type TruthStatus
 } from '@novel-studio/core'
+import { authorLines, inWindow, protectDisclosure } from './disclosure'
 import { estimateTokens } from '../ai/tokens'
 import { formatStyleProfileLines } from '../ai/prompts'
 import type { ForeshadowImportance } from '../db/projectSchema'
@@ -146,7 +147,7 @@ function makeSection(id: string, label: string, content: string): ChapterContext
 }
 
 /** Renders the premise and the approved story contract. */
-function formatStory(blueprint: BlueprintView): string {
+function formatStory(blueprint: BlueprintView, hideEnding: boolean): string {
   const parts: string[] = []
   const premise = blueprint.premise.trim()
   if (premise !== '') {
@@ -160,7 +161,7 @@ function formatStory(blueprint: BlueprintView): string {
   const themes = contract.themes.map((theme) => theme.trim()).filter((theme) => theme !== '')
   if (themes.length > 0) details.push(`主题：${themes.join('、')}`)
   if (contract.audience.trim() !== '') details.push(`目标读者：${contract.audience.trim()}`)
-  if (contract.endingDirection.trim() !== '') {
+  if (!hideEnding && contract.endingDirection.trim() !== '') {
     details.push(`结局方向：${contract.endingDirection.trim()}`)
   }
   if (details.length > 0) {
@@ -227,7 +228,9 @@ function formatAnchors(anchors: AnchorRow[]): string {
         ANCHOR_HARDNESS_ORDER[left.hardness] - ANCHOR_HARDNESS_ORDER[right.hardness]
     )
     .map((anchor) => {
-      const header = `【${ANCHOR_HARDNESS_LABELS[anchor.hardness]}】${anchor.title}`
+      const { targetChapterStart: start, targetChapterEnd: end } = anchor
+      const window = start || end ? `（第${start ?? 1}章起，${end ? '至第' + end + '章' : '无截止章'}）` : ''
+      const header = `【${ANCHOR_HARDNESS_LABELS[anchor.hardness]}】${anchor.title}${window}`
       const description = anchor.description.trim()
       return description === '' ? header : `${header}\n${description}`
     })
@@ -449,7 +452,7 @@ function summaryLabel(summary: RecentChapterSummary): string {
  * Applies the documented drop order: oldest summary sections first, then
  * `entities`, `style`, `bible`, `previous-ending`, `claims`, and finally
  * `world-state`. `story`, `chapter-plan`, `anchors`, `current-body`,
- * `exceptions`, `knowledge`, `foreshadows`, and `instruction` are never
+ * `exceptions`, `knowledge`, `foreshadows`, `seed`, `constraints`, and `instruction` are never
  * dropped. Each dropped section's label is recorded; if the mandatory
  * remainder still exceeds budget, `预算仍超出` is appended.
  */
@@ -546,9 +549,11 @@ export class ChapterContextService {
     }
 
     const sections = this.assemble(view, blueprint, instruction, includeCurrentBody)
+    const warnings = protectDisclosure(blueprint, view.chapter.order, sections)
     const { totalEstimatedTokens, droppedFor } = applyBudget(sections, this.budgetTokens)
 
     return {
+      ...(warnings.length ? { warnings } : {}),
       sections,
       totalEstimatedTokens,
       budgetTokens: this.budgetTokens,
@@ -573,12 +578,18 @@ export class ChapterContextService {
     instruction: string | undefined,
     includeCurrentBody: boolean
   ): ChapterContextSection[] {
+    const order = view.chapter.order
+    const future = blueprint.anchors.some(a => a.status === 'planned' && (a.targetChapterStart ?? 1) > order)
     const sections: ChapterContextSection[] = [
-      makeSection('story', LABELS.story, formatStory(blueprint)),
+      makeSection('story', LABELS.story, formatStory(blueprint, future)),
       makeSection('chapter-plan', LABELS.chapterPlan, formatChapterPlan(view.plan))
     ]
 
-    const bible = formatBible(blueprint.bibleEntries)
+    const pinned = authorLines(blueprint.seed ?? '')
+    if (pinned.length) sections.push(makeSection('seed', '作者必留（故事种子）', pinned.join('\n')))
+    const constraints = formatBible(blueprint.bibleEntries.filter(entry => entry.kind === 'constraint'))
+    if (constraints) sections.push(makeSection('constraints', '蓝图约束', constraints))
+    const bible = formatBible(blueprint.bibleEntries.filter(entry => entry.kind !== 'constraint'))
     if (bible !== '') {
       sections.push(makeSection('bible', LABELS.bible, bible))
     }
@@ -588,7 +599,9 @@ export class ChapterContextService {
       sections.push(makeSection('entities', LABELS.entities, entities))
     }
 
-    sections.push(makeSection('anchors', LABELS.anchors, formatAnchors(blueprint.anchors)))
+    const tasks = formatAnchors(blueprint.anchors.filter(a => inWindow(a, order)))
+    const notice = future ? '后续剧情仅可铺垫，禁止提前揭晓。' : ''
+    sections.push(makeSection('anchors', LABELS.anchors, [tasks, notice].filter(Boolean).join('\n')))
 
     const styleProfile = this.styleProfiles?.get() ?? null
     if (styleProfile !== null) {

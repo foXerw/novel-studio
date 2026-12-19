@@ -25,19 +25,19 @@ import type { StoryDoctorContext } from '../services/storyDoctorContext'
  * Prompt versions recorded with generated artifacts. Bump a version whenever
  * the corresponding system/user prompt changes so old outputs can be traced.
  */
-export const PROMPT_VERSIONS = { intake: 1, blueprint: 1 } as const
+export const PROMPT_VERSIONS = { intake: 1, blueprint: 3 } as const
 
 /** Prompt version recorded on every AI-generated chapter draft. */
-export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v1'
+export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v2'
 
 /** Prompt version recorded on every AI-generated impact repair draft. */
-export const REPAIR_PROMPT_VERSION_ID = 'chapter.repair.v1'
+export const REPAIR_PROMPT_VERSION_ID = 'chapter.repair.v2'
 
 /** Prompt version recorded on every chapter extraction run. */
-export const EXTRACTION_PROMPT_VERSION_ID = 'chapter.extract.v1'
+export const EXTRACTION_PROMPT_VERSION_ID = 'chapter.extract.v4'
 
 /** Prompt version recorded on every chapter-level (L1) review run. */
-export const L1_REVIEW_PROMPT_VERSION_ID = 'chapter.reviewL1.v1'
+export const L1_REVIEW_PROMPT_VERSION_ID = 'chapter.reviewL1.v2'
 
 /** Prompt version recorded on every volume-level (L2) review run. */
 export const L2_REVIEW_PROMPT_VERSION_ID = 'volume.reviewL2.v1'
@@ -151,13 +151,20 @@ JSON 必须严格符合以下结构：
 - storyContract 必须完整包含 genre、tone、themes、audience、endingDirection。
 - entities 数量为 4–12 个，key 稳定且唯一（e1、e2…）。
 - bibleEntries 数量为 5–15 条；entityKey 必须引用已存在的 entities.key，或为 null。
-- anchors 的 hardness 同时包含 must 与 should；targetChapterStart、targetChapterEnd 为可选章节序号。
-- plan 为 1–3 卷；每卷的 children 中放 3–8 章；每章 children 为空数组，beats 为 1–4 条。
+- anchors 的 hardness 同时包含 must 与 should。延迟揭晓的剧情必须填写 targetChapterStart 与 targetChapterEnd，使用全书从 1 开始的章序，起止章都包含在内。
+- 严格保留原始种子中的“必留”条目，写进 constraint 类型的设定。秘密只写在对应锚点中，故事核心、人物简介、通用设定和前期计划中仅写可见线索。
+- 优先遵守作者原始种子中明确的卷数与章数。未指定篇幅时建议 1–3 卷、每卷 3–8 章。卷内章节必须放进 children，每章 children 为空数组。
+- 每章用 1–4 条 beats 列出必须发生的动作，核对谁做了什么、物件名称、主要角色和秘密的首次揭晓章。所有参与关键动作的人物与物件都要列入 entities。
 - 计划项使用稳定 key：卷为 v1、v2…，章为 v1c1、v1c2…（父级 key + c + 序号）；使用嵌套 children 表达层级。
 - 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值（例如 must、should、event、character、trait、volume、chapter），不要翻译这些值。`
 
+const DISCLOSURE_RULES = `以本章可见信息为限。锚点在指定范围内只兑现一次，先核对前文。铺垫只能描写线索，不得提前揭晓。
+只有明确标为“知道”或亲历并理解的角色才可使用该信息。世界事实、他人所知、怀疑、误信、未知均不得当作该角色已知的事实。遵守作者必留约束。`
+
 /** System prompt for chapter draft generation (`ChapterDraft`). */
 export const CHAPTER_SYSTEM = `你是资深中文小说作者。你会收到本章已批准的规划、故事核心、Bible 设定、实体、锚点与近章上下文，请据此写出本章正文并给出本章摘要。
+
+${DISCLOSURE_RULES}
 
 ${JSON_ONLY_RULE}
 
@@ -175,6 +182,8 @@ JSON 必须严格符合以下结构：
 
 /** System prompt for minimal impact-driven chapter repair drafts (`ChapterDraft`). */
 export const REPAIR_SYSTEM = `你是资深中文小说作者与连续性修订编辑。你会收到上游修订造成的章节一致性影响说明（位于“作者指令”一节），以及本章已批准的规划、故事核心、Bible 设定、实体、锚点、状态切片、近章摘要与“本章现有正文”一节中的当前定稿正文。请以“本章现有正文”为基础做最小幅度修订，消除所指出的一致性问题。
+
+${DISCLOSURE_RULES}
 
 ${JSON_ONLY_RULE}
 
@@ -218,7 +227,7 @@ JSON 必须严格符合以下结构：
       "timePrecision": "exact | approx | unknown",
       "narrativeMode": "${NARRATIVE_MODES.join(' | ')}",
       "truthStatus": "${TRUTH_STATUSES.join(' | ')}",
-      "quote": "本章正文中逐字出现的原文（≤300 字）",
+      "quote": "证据行编号，如 L1",
       "confidence": 0.0
     }
   ],
@@ -231,7 +240,7 @@ JSON 必须严格符合以下结构：
       "storyTick": 整数或 null,
       "narrativeMode": "同上枚举",
       "truthStatus": "同上枚举",
-      "quote": "逐字引文（≤300 字）",
+      "quote": "证据行编号，如 L1",
       "confidence": 0.0
     }
   ],
@@ -243,7 +252,7 @@ JSON 必须严格符合以下结构：
       "propositionText": "字符串或 null",
       "learnedAtTick": 整数或 null,
       "status": "${KNOWLEDGE_STATUSES.join(' | ')}",
-      "quote": "逐字引文（≤300 字）",
+      "quote": "证据行编号，如 L1",
       "confidence": 0.0
     }
   ],
@@ -254,7 +263,7 @@ JSON 必须严格符合以下结构：
       "description": "伏笔说明",
       "relatedEntityIds": ["已知实体 id"],
       "dueByChapterOrder": 整数或 null,
-      "quote": "逐字引文（≤300 字）",
+      "quote": "证据行编号，如 L1",
       "confidence": 0.0
     }
   ],
@@ -267,19 +276,27 @@ JSON 必须严格符合以下结构：
 
 要求：
 - 只输出上面的 JSON；不要输出 Markdown 围栏、注释或解释文字。
+- 实体使用本次清单的短编号，例如 E1。不要输出名称或其他编号作为 id。
+- 有物件交接时，先核对接收人和交接结果。用 owns 表示本章结尾明确持有的物件，subjectId 填持有人编号，objectId 填物件编号，value 填 null。选择明确写出交接动作的一行。只提到、想要或使用不等于持有。不要推断法律所有权。
 - 只能引用“已知实体”清单里出现过的 id；不得创建新实体，不得发明、改写或猜测 id。subjectId、objectId、participantIds、locationId、characterId、targetId（targetType 为 entity 时）与 relatedEntityIds 都必须来自清单，可空字段可以为 null。
-- 每条 fact、event、knowledge、foreshadow 都必须带 quote：quote 必须是从本章正文逐字复制的一段连续文字（1–300 字），不得改写、拼接、省略或使用省略号；正文中找不到的引文视为无效。
+- 正文每段开头的 [L数字] 是证据行号。每条记录的 quote 只填最能支持该记录的一个行号，例如 "L3"，系统会逐字取回该行原文给作者确认。不要改写原文或虚构行号。
 ${EXTRACTION_ENUM_LINES}
 - confidence 为 0 到 1 之间的小数；不确定时降低 confidence，不要编造。
 - 只报告本章正文明确支持的内容；不要推断后续章节，不要补充正文没有写出的因果、动机或未来计划。
 - 叙事模式：现实发生用 reality；回忆/插叙用 flashback；梦境用 dream；幻象/预知用 vision；假设/想象用 hypothetical；书中书/故事内虚构用 in_world_fiction；不可靠叙述用 unreliable。
 - 真值：叙述明确属实且在世界内为真用 true；转述、传闻、猜测用 claim；人物相信但未必为真用 belief；无法判断用 unknown；被文本否定用 contradicted。不要把一切都当作 reality/true。
 - storyTick 是故事内时间，不是章节序号；无法确定故事时间时用 null，timePrecision 用 unknown。
-- fact 的 predicate 语义：has_ability 拥有能力；owns 拥有物品；located_at 位于某地；alive 存活状态（value 用 “true”/“false”）；status 身份或状态；relation 关系（objectId 指向关系对象，或 value 描述关系）；knows 知晓（objectId 指向被知晓实体）；member_of 属于组织；goal 目标；condition 身体或精神状况；uses_ability 使用能力；uses_item 使用物品。
+- fact 的 predicate 语义：has_ability 拥有能力；owns 持有物品；located_at 位于某地；alive 存活状态（value 用 “true”/“false”）；status 身份或状态；relation 关系（objectId 指向关系对象，或 value 描述关系）；knows 知晓（objectId 指向被知晓实体）；member_of 属于组织；goal 目标；condition 身体或精神状况；uses_ability 使用能力；uses_item 使用物品。
 - knowledge 的 targetType 只能是 entity/secret/other：targetType 为 entity 时 targetId 必须是已知实体 id；targetType 为 secret/other 时 targetId 用 null，并用 propositionText 描述角色所知、所信或误解的内容。
 - foreshadow 的 action：plant 为新埋、mention 为提及、payoff 为回收；dueByChapterOrder 是计划回收的章节序号（整数）或 null。
 - event 的 participantIds 可以为空数组；locationId 未知时用 null。
 - 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值，不要翻译。`
+
+export const SUMMARY_EXTRACTION_VERSION_ID = 'chapter.extract.with-summary.v4'
+export const SUMMARY_EXTRACTION_SYSTEM = EXTRACTION_SYSTEM.replace(
+  '  "facts": [',
+  '  "summary": "按正文先后顺序写 150–250 字中文摘要。逐项写清谁做了什么、关键物件从谁转给谁、结尾谁持有、哪些秘密已揭晓。只写正文明确发生的事",\n  "facts": ['
+)
 
 /** User prompt for seed intake. The seed is included verbatim. */
 export function buildIntakePrompt(seed: string): string {
@@ -292,9 +309,11 @@ ${seed}
 /** User prompt for blueprint generation, including the chosen direction. */
 export function buildBlueprintPrompt(
   intake: BlueprintIntake,
-  direction: BlueprintDirection
+  direction: BlueprintDirection,
+  seed?: string
 ): string {
-  return `故事种子大纲：
+  const original = seed?.trim() ? `作者原始种子（优先保留“必留”约束）：\n${seed}\n\n` : ''
+  return `${original}故事种子大纲：
 ${JSON.stringify(intake, null, 2)}
 
 选定的创作方向：
@@ -424,7 +443,8 @@ ${input.content}
 ## 输出要求
 ${JSON_ONLY_RULE}
 - 只能使用已知实体清单中的 id；不得创建新实体，不得发明或猜测 id。
-- 每条 fact、event、knowledge、foreshadow 都必须带一句从正文逐字复制的 quote（不超过 300 字），且必须原样出现在正文中。
+- 优先记录物件交接和人物认知变化。没有证据的类别返回空数组。
+- 每条记录的 quote 只填 L 开头的证据行号，不要抄写原文。应用会按编号逐字提取正文，行号不要写进摘要。
 ${EXTRACTION_ENUM_LINES}
 - chapterTime 填写本章故事时间（label、startTick、endTick）；无法确定时用 null。
 ${monotonicRule}

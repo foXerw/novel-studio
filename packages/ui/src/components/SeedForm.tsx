@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { Button } from './Button'
 
 export interface SeedFormProps {
+  fixedTitle?: boolean
   title: string
   seed: string
   submitting: boolean
@@ -12,6 +13,7 @@ export interface SeedFormProps {
 
 /** P02: the seed step. The story text is the only required input. */
 export function SeedForm({
+  fixedTitle,
   title,
   seed,
   submitting,
@@ -49,6 +51,7 @@ export function SeedForm({
           <input
             id={titleId}
             className="wizard-input"
+            readOnly={fixedTitle}
             value={title}
             placeholder="未命名故事"
             autoComplete="off"
@@ -60,6 +63,7 @@ export function SeedForm({
           <label className="wizard-label" htmlFor={seedId}>
             你的故事
           </label>
+          <p className="wizard-hint-text">用单独一行写「必留：主角从不说谎」这类长期约束。延后揭晓的秘密请在蓝图中设置生效章。</p>
           <textarea
             id={seedId}
             className="wizard-textarea"
@@ -71,7 +75,7 @@ export function SeedForm({
         </div>
 
         <div className="seed-foot">
-          <span className="wizard-hint-text">草稿只保存在本机，不会上传。</span>
+          <span className="wizard-hint-text">提交后将把种子发给所选 AI 服务商，可能产生费用。</span>
           <Button type="submit" variant="primary" disabled={seedEmpty || submitting}>
             {submitting ? '正在开始…' : '让 AI 理解我的故事'}
           </Button>

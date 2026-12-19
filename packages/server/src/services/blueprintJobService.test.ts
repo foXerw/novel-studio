@@ -448,7 +448,8 @@ describe('BlueprintJobService generate', () => {
       const features: AiRoutingFeature[] = []
       const service = createService(fixture, provider, { features })
       provider.enqueue(intake, { inputTokens: 1, outputTokens: 1 })
-      const intakeJob = service.startIntake({ seed: '雨夜', projectId: fixture.projectId })
+      const seed = '雨夜\n必留：主角绝不说谎。'
+      const intakeJob = service.startIntake({ seed, projectId: fixture.projectId })
       await waitForJob(fixture, intakeJob.id, 'done')
       provider.enqueue(draft, { inputTokens: 1, outputTokens: 1 })
       const generateJob = service.startGenerate({
@@ -457,6 +458,8 @@ describe('BlueprintJobService generate', () => {
         projectId: fixture.projectId
       })
       await waitForJob(fixture, generateJob.id, 'done')
+      expect(provider.calls[1]?.prompt).toContain(seed)
+      expect(fixture.repo.get()?.seed).toBe(seed)
       expect(features).toEqual(['blueprint', 'blueprint'])
     } finally {
       dispose(fixture)

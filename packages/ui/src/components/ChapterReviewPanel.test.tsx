@@ -499,6 +499,41 @@ describe('ChapterReviewPanel', () => {
     )
   })
 
+  it('shows the full claim even when the title and source agree', async () => {
+    const quote = '林昼把钥匙放进影手中。'
+    const description = '林昼用钥匙抵偿欠款。'
+    const event = makeCandidateView({
+      kind: 'event', indexed: true, sourceQuote: quote,
+      payload: {
+        kind: 'event',
+        data: {
+          title: '交接钥匙', description, participantIds: ['a', 'b'], locationId: null,
+          storyTick: 1, narrativeMode: 'reality', truthStatus: 'true', quote, confidence: 1
+        }
+      }
+    })
+    const clue = makeCandidateView({
+      id: 'clue', kind: 'foreshadow', indexed: true, sourceQuote: quote,
+      payload: {
+        kind: 'foreshadow',
+        data: {
+          title: '一笔欠款', description: '影不再追债。', relatedEntityIds: ['b'],
+          action: 'payoff', dueByChapterOrder: 2, quote, confidence: 1
+        }
+      }
+    })
+    await renderPanel({
+      view: makeChapterReviewView({ entityNames: { a: '林昼', b: '影' }, candidates: [event, clue] })
+    })
+    fireEvent.click(screen.getByRole('tab', { name: '候选' }))
+    expect(screen.getByText('交接钥匙')).toBeInTheDocument()
+    expect(screen.getByText(description)).toBeInTheDocument()
+    expect(screen.getByText('参与者 林昼、影')).toBeInTheDocument()
+    expect(screen.getByText('影不再追债。')).toBeInTheDocument()
+    expect(screen.getByText(/兑现伏笔.*第 2 章/)).toBeInTheDocument()
+    expect(screen.getAllByText(quote)).toHaveLength(2)
+  })
+
   it('accepts and rejects pending candidates with their ids and adopts returned views', async () => {
     const accept = vi.fn<UiApi['candidates']['accept']>(async () =>
       makeChapterReviewView({

@@ -11,6 +11,7 @@ import {
 } from '@novel-studio/core'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { UiApi } from '../lib/api'
+import { FACT_PREDICATE_LABELS } from '../lib/factLabels'
 import { errorMessage } from '../lib/errors'
 import { Badge, type BadgeTone } from './Badge'
 import { Button } from './Button'
@@ -42,21 +43,6 @@ interface AssertErrors {
 
 const NO_OBJECT_CHANGE = ''
 const CLEAR_OBJECT_VALUE = '__clear_object__'
-
-const FACT_PREDICATE_LABELS: Record<FactPredicate, string> = {
-  has_ability: '拥有能力',
-  owns: '拥有',
-  located_at: '位于',
-  alive: '存活',
-  status: '状态',
-  relation: '关系',
-  knows: '知道',
-  member_of: '属于',
-  goal: '目标',
-  condition: '处境',
-  uses_ability: '使用能力',
-  uses_item: '使用物品'
-}
 
 const TRUTH_STATUS_LABELS: Record<TruthStatus, string> = {
   true: '真实',

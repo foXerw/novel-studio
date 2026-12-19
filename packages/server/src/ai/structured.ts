@@ -131,6 +131,7 @@ async function attempt<T>(
   let result: AiGenerationResult<T>
   try {
     result = await input.provider.generateObject({
+      ...(prompt !== input.prompt ? { repair: true } : {}),
       schema: input.schema,
       system: input.system,
       prompt,

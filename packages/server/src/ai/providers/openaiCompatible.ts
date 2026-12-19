@@ -9,6 +9,7 @@ import type {
   AiProviderConfig
 } from '../types'
 import {
+  blueprintStructureError,
   checkModelsEndpoint,
   extractJson,
   mapGenerationError,
@@ -54,6 +55,14 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
     let primaryFailureUsage: AiGenerationUsage | undefined
     try {
+      if (req.probe === 'generation') {
+        const result = await generateText({
+          model: model,
+          system: req.system, prompt: req.prompt, maxOutputTokens: req.maxTokens,
+          abortSignal: req.signal, maxRetries: 0
+        })
+        return { object: { ok: result.text.trim().length > 0 } as T, usage: mapUsage(result.usage) }
+      }
       const result = await generateObject({
         model,
         schema: req.schema,
@@ -66,15 +75,16 @@ export class OpenAiCompatibleProvider implements AiProvider {
       })
       return { object: result.object as T, usage: mapUsage(result.usage) }
     } catch (error) {
-      if (!shouldFallbackToTextGeneration(error, req.signal)) {
+      if (req.probe || !shouldFallbackToTextGeneration(error, req.signal)) {
         throw mapGenerationError(error, req.signal)
       }
       // The failed structured attempt may still have consumed tokens; account
-      // for them together with the fallback call.
+      // separately at the guard or together for standalone callers.
       primaryFailureUsage = usageFromError(error)
     }
 
-    return this.generateAsText(req, model, primaryFailureUsage)
+    req.onFallback?.(primaryFailureUsage)
+    return this.generateAsText(req, model, req.onFallback ? undefined : primaryFailureUsage)
   }
 
   async testConnection(): Promise<void> {
@@ -113,7 +123,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
     try {
       const parsed = req.schema.safeParse(extractJson(text))
       if (!parsed.success) {
-        throw new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不符合预期结构')
+        throw new AppError('AI_INVALID_OUTPUT', blueprintStructureError(parsed.error) ?? 'AI 返回内容不符合预期结构')
       }
       return { object: parsed.data, usage: mergedUsage ?? fallbackUsage }
     } catch (error) {

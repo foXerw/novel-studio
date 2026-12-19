@@ -1,3 +1,4 @@
+import { DRAFT_SAVED_PROGRESS } from '@novel-studio/core'
 import type {
   ChapterContextPreview,
   ChapterGenerateInput,
@@ -22,7 +23,7 @@ import { formatWordCount } from '../lib/format'
 
 export interface StudioPageProps {
   api: UiApi
-  onOpenChapter: (chapterId: string) => void
+  onOpenChapter: (chapterId: string, generationJobId?: string) => void
   onBlueprint: () => void
   onBack: () => void
   onConsistency?: () => void
@@ -141,6 +142,9 @@ export function StudioPage({
   onBudget
 }: StudioPageProps) {
   const [chaptersState, setChaptersState] = useState<ChaptersState>({ status: 'loading' })
+  const [adding, setAdding] = useState(false)
+  const [appending, setAppending] = useState(false)
+  const [appendError, setAppendError] = useState<string | null>(null)
   const [chaptersAttempt, setChaptersAttempt] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [previewState, setPreviewState] = useState<PreviewState>({ status: 'loading' })
@@ -151,6 +155,7 @@ export function StudioPage({
   const [chapterViewAttempt, setChapterViewAttempt] = useState(0)
   const [instruction, setInstruction] = useState('')
   const [previewInstruction, setPreviewInstruction] = useState('')
+  const [checkedJobId, setCheckedJobId] = useState<string | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
   const [generationChapterId, setGenerationChapterId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -202,6 +207,8 @@ export function StudioPage({
   useEffect(() => {
     let active = true
     setChaptersState({ status: 'loading' })
+    setJobId(null)
+    setGenerationChapterId(null)
     setSelectedId(null)
     setPreviewState({ status: 'loading' })
     setChapterViewState({ status: 'loading' })
@@ -298,10 +305,29 @@ export function StudioPage({
     }
   }, [api, selectedId, chapterViewAttempt])
 
+  // Generation persists the draft before extraction starts. Re-read the list
+  // after any failed or cancelled job before offering another billed request.
+  async function checkSavedDraft(target: string | null): Promise<boolean> {
+    try {
+      const chapters = await api.chapters.list()
+      if (!mountedRef.current) return true
+      const current = chapters.find(chapter => chapter.id === target)
+      if (!current) throw new Error('章节已变化，请重新载入')
+      setChaptersState({ status: 'ready', chapters })
+      setChapterViewAttempt(value => value + 1)
+      return current.status !== 'planned'
+    } catch (error) {
+      if (mountedRef.current) {
+        setChaptersState({ status: 'error', message: '无法确认草稿状态：' + errorMessage(error) })
+      }
+      return true
+    }
+  }
+
   // Terminal job handling is idempotent and only navigates for the chapter the
   // job was started for. Cancelled jobs are ignored if a late snapshot arrives.
   useEffect(() => {
-    if (job === null) return
+    if (job === null || job.id !== jobId) return
     if (ignoredJobsRef.current.has(job.id)) {
       setJobId(null)
       setGenerationChapterId(null)
@@ -309,6 +335,14 @@ export function StudioPage({
     }
     const key = `${job.id}:${job.status}`
     if (handledJobRef.current === key) return
+
+    if (job.status === 'running' && job.progress >= DRAFT_SAVED_PROGRESS && generationChapterId) {
+      handledJobRef.current = key
+      setJobId(null)
+      setGenerationChapterId(null)
+      onOpenChapter(generationChapterId, job.id)
+      return
+    }
 
     if (job.status === 'done') {
       handledJobRef.current = key
@@ -319,17 +353,18 @@ export function StudioPage({
       return
     }
 
-    if (job.status === 'cancelled') {
+    if ((job.status === 'error' || job.status === 'cancelled') && generationChapterId !== null) {
       handledJobRef.current = key
-      setJobId(null)
-      setGenerationChapterId(null)
-      return
+      void checkSavedDraft(generationChapterId).then(() => {
+        if (!mountedRef.current) return
+        setCheckedJobId(job.id)
+        if (job.status === 'cancelled') {
+          setJobId(null)
+          setGenerationChapterId(null)
+        }
+      })
     }
-
-    if (job.status === 'error') {
-      handledJobRef.current = key
-    }
-  }, [job, generationChapterId, onOpenChapter])
+  }, [job, jobId, generationChapterId, onOpenChapter])
 
   const selectedChapter =
     chaptersState.status === 'ready'
@@ -342,12 +377,14 @@ export function StudioPage({
       ? plan.beats.map((beat) => beat.trim()).filter((beat) => beat.length > 0)
       : []
 
+  const checkingDraft =
+    jobId !== null && (job?.status === 'error' || job?.status === 'cancelled') && checkedJobId !== jobId
   const jobRunning = jobId !== null && (job === null || LIVE_STATUSES.has(job.status))
   // A `done` snapshot still counts as live for one render until the effect
   // above clears the job id, so the primary action cannot flash while
   // navigation is in flight.
   const jobIsLive =
-    jobId !== null && (job === null || LIVE_STATUSES.has(job.status) || job.status === 'done')
+    checkingDraft || (jobId !== null && (job === null || LIVE_STATUSES.has(job.status) || job.status === 'done'))
 
   const jobErrorMessage =
     job !== null && job.status === 'error'
@@ -369,9 +406,52 @@ export function StudioPage({
     setCancelError(null)
   }
 
-  async function startGeneration() {
-    if (selectedChapter === null || starting || restarting || cancelling) return
-    if (selectedChapter.status === 'canon') return
+  async function appendChapter(form: HTMLFormElement) {
+    if (appending || jobIsLive || starting) return
+    const data = new FormData(form)
+    const title = String(data.get('title') ?? '').trim()
+    const summary = String(data.get('summary') ?? '').trim()
+    if (!title) return setAppendError('请填写章节标题')
+    setAppending(true)
+    setAppendError(null)
+    try {
+      const chapters = await api.chapters.append({ title, summary })
+      if (!mountedRef.current) return
+      const last = chapters.at(-1)
+      if (!last) throw new Error('未读取到新章节，请重新打开项目。')
+      setChaptersState({ status: 'ready', chapters })
+      setInstruction('')
+      selectChapter(last.id)
+      setAdding(false)
+    } catch (error) {
+      setAppendError(errorMessage(error))
+    } finally {
+      setAppending(false)
+    }
+  }
+
+  const appendControl = adding ? (
+    <form className="studio-plan" onSubmit={(event) => {
+      event.preventDefault()
+      void appendChapter(event.currentTarget)
+    }}>
+      <p>追加到全书末尾，保留已有章节和顺序。批准后即可生成正文。</p>
+      <label>章节标题<input className="wizard-input" name="title" required maxLength={200} disabled={appending} /></label>
+      <label>本章计划（可选）<textarea className="wizard-textarea" name="summary" rows={3} maxLength={2000} disabled={appending} /></label>
+      {appendError && <p role="alert">{appendError}</p>}
+      <Button type="submit" variant="primary" disabled={appending || jobIsLive || starting}>批准并追加</Button>
+      <Button disabled={appending} onClick={() => setAdding(false)}>取消</Button>
+    </form>
+  ) : (
+    <Button disabled={jobIsLive || starting} onClick={() => { setAppendError(null); setAdding(true) }}>
+      追加章节
+    </Button>
+  )
+
+  async function startGeneration(regenerateRevisionId?: string) {
+    if (selectedChapter === null || starting || restarting || cancelling || appending) return
+    if (checkingDraft || selectedChapter.status === 'canon') return
+    if (selectedChapter.status !== 'planned' && !regenerateRevisionId) return
 
     const chapterId = selectedChapter.id
     const trimmed = instruction.trim()
@@ -381,11 +461,13 @@ export function StudioPage({
     // Drop a previous terminal job so its banner cannot mask this start error.
     setJobId(null)
     setGenerationChapterId(null)
+    setCheckedJobId(null)
     handledJobRef.current = null
 
     try {
       const payload: ChapterGenerateInput =
         trimmed.length > 0 ? { chapterId, instruction: trimmed } : { chapterId }
+      if (regenerateRevisionId) payload.regenerateRevisionId = regenerateRevisionId
       const started = await api.chapters.generate(payload)
       if (!mountedRef.current) return
       setGenerationChapterId(chapterId)
@@ -413,6 +495,7 @@ export function StudioPage({
 
     try {
       await api.jobs.cancel({ jobId: id })
+      await checkSavedDraft(target)
     } catch (error) {
       if (!mountedRef.current) return
       ignoredJobsRef.current.delete(id)
@@ -452,9 +535,11 @@ export function StudioPage({
     }
 
     if (!mountedRef.current) return
+    const saved = await checkSavedDraft(generationChapterId)
+    if (!mountedRef.current) return
     setGenerationChapterId(null)
     setRestarting(false)
-    await startGeneration()
+    if (!saved) await startGeneration()
   }
 
   const railItems: RailItem[] = [
@@ -480,6 +565,8 @@ export function StudioPage({
       : [])
   ]
   const groups = chaptersState.status === 'ready' ? groupChapters(chaptersState.chapters) : []
+  const draft = chapterViewState.status === 'ready' && chapterViewState.view.chapter.id === selectedId &&
+    chapterViewState.view.revision?.status === 'draft' ? chapterViewState.view.revision : null
   const action = selectedChapter !== null ? actionForStatus(selectedChapter.status) : null
 
   return (
@@ -526,12 +613,8 @@ export function StudioPage({
       {chaptersState.status === 'empty' ? (
         <EmptyState
           title="这份蓝图还没有可写的章节"
-          description="批准蓝图里的卷章规划后，章节会出现在这里。"
-          action={
-            <Button variant="primary" onClick={onBlueprint}>
-              去审阅蓝图
-            </Button>
-          }
+          description="可以直接追加第一章，或返回蓝图查看规划。"
+          action={<div>{appendControl}<Button onClick={onBlueprint}>去审阅蓝图</Button></div>}
         />
       ) : null}
 
@@ -547,6 +630,7 @@ export function StudioPage({
             </div>
           </header>
 
+          {appendControl}
           <div className="studio-layout">
             <nav className="studio-chapters" aria-label="章节列表">
               {groups.map((group) => (
@@ -561,7 +645,7 @@ export function StudioPage({
                           type="button"
                           className={isSelected ? 'studio-chapter active' : 'studio-chapter'}
                           aria-current={isSelected ? 'true' : undefined}
-                          disabled={jobRunning || starting || restarting || cancelling}
+                          disabled={jobRunning || checkingDraft || starting || restarting || cancelling}
                           onClick={() => selectChapter(chapter.id)}
                         >
                           <span className="studio-chapter-title">{chapter.title}</span>
@@ -631,7 +715,7 @@ export function StudioPage({
 
               <ContextPreview
                 preview={previewState.status === 'ready' ? previewState.preview : null}
-                loading={previewState.status === 'loading'}
+                loading={instruction.trim() !== previewInstruction || previewState.status === 'loading'}
                 error={previewState.status === 'error' ? previewState.message : null}
                 onRetry={() => setPreviewAttempt((value) => value + 1)}
               />
@@ -646,7 +730,7 @@ export function StudioPage({
                     className="studio-textarea"
                     rows={3}
                     value={instruction}
-                    disabled={jobRunning || starting || restarting || cancelling}
+                    disabled={jobRunning || checkingDraft || starting || restarting || cancelling}
                     placeholder="例如：这一章重点写雨夜的试探，节奏快一点。"
                     onChange={(event) => setInstruction(event.target.value)}
                   />
@@ -664,7 +748,7 @@ export function StudioPage({
                     <strong>生成状态读取失败</strong>
                     <p>{pollError}</p>
                     <p className="studio-hint">
-                      任务可能仍在后台运行。先重新查询；如需重来，会先取消旧任务。
+                      先重新查询状态。重试会先取消旧任务并检查草稿。没有草稿时将重新调用 AI，可能产生费用。
                     </p>
                   </div>
                   <div className="alert-actions">
@@ -691,11 +775,22 @@ export function StudioPage({
                     </Button>
                   </div>
                 </div>
+              ) : checkingDraft ? (
+                <p role="status">正在检查已保存的草稿…</p>
+              ) : jobErrorMessage !== null && action?.kind === 'open' ? (
+                <div className="alert alert-danger" role="alert">
+                  <div className="alert-body">
+                    <strong>本章有已保存的草稿</strong>
+                    <p>{jobErrorMessage}</p>
+                    <p>若分析未完成，打开草稿后点击「重新分析」。只分析最新正文，不会再次生成本章。分析可能产生费用。</p>
+                  </div>
+                </div>
               ) : jobErrorMessage !== null ? (
                 <div className="alert alert-danger alert-stack" role="alert">
                   <div className="alert-body">
                     <strong>生成失败</strong>
                     <p>{jobErrorMessage}</p>
+                    <p>重试生成将重新调用 AI，可能产生费用。</p>
                   </div>
                   <div className="alert-actions">
                     <Button
@@ -708,11 +803,14 @@ export function StudioPage({
                     </Button>
                   </div>
                 </div>
+              ) : startError !== null && action?.kind === 'open' ? (
+                <p role="alert">{startError}</p>
               ) : startError !== null ? (
                 <div className="alert alert-danger alert-stack" role="alert">
                   <div className="alert-body">
                     <strong>生成没有开始</strong>
                     <p>{startError}</p>
+                    <p>重试生成将重新调用 AI，可能产生费用。</p>
                   </div>
                   <div className="alert-actions">
                     <Button
@@ -741,11 +839,11 @@ export function StudioPage({
                 />
               ) : null}
 
-              {jobIsLive ? null : action !== null ? (
+              {!jobIsLive && action && !(action.kind === 'generate' && (jobErrorMessage || startError)) ? (
                 <div className="studio-actions">
                   <Button
                     variant="primary"
-                    disabled={starting || restarting || cancelling}
+                    disabled={starting || restarting || cancelling || appending}
                     onClick={
                       action.kind === 'generate'
                         ? () => {
@@ -763,6 +861,20 @@ export function StudioPage({
                   </span>
                 </div>
               ) : null}
+
+              {draft && selectedChapter.status !== 'canon' && selectedChapter.status !== 'planned' && !jobIsLive && (
+                <details key={draft.id}>
+                  <summary>重新生成正文</summary>
+                  <p className="studio-hint">
+                    这会再次调用 AI 写作和分析，可能产生额外费用。当前草稿会保留在版本历史中。
+                    只需更新分析时，请打开草稿并点击「重新分析」。
+                  </p>
+                  <Button disabled={starting || restarting || cancelling || appending}
+                    onClick={() => void startGeneration(draft.id)}>
+                    确认重新生成
+                  </Button>
+                </details>
+              )}
 
               {cancelError !== null ? (
                 <p className="wizard-inline-error" role="alert">

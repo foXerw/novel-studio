@@ -19,18 +19,23 @@ import type {
   AiSetProviderEnabledInput,
   AiSettingsInput,
   AiSettingsView,
+  AnchorWindow,
   AppInfo,
   BackupListView,
   BlueprintDirection,
+  BlueprintResume,
   BlueprintIntake,
   BlueprintView,
+  BudgetActivity,
   BudgetOverviewView,
   ChapterAnalysisView,
+  ChapterGenerateInput,
   ChapterContextPreview,
   ChapterFactsView,
   ChapterListItem,
   ChapterReviewView,
   ChapterRevisionView,
+  ChapterUpdateSummaryInput,
   ChapterView,
   ConsistencyOverview,
   DeleteModelPriceInput,
@@ -85,6 +90,9 @@ export interface IpcMethod<Input = unknown, Output = unknown> {
   output: Output
 }
 
+// A running generation past this point has persisted the editable draft.
+export const DRAFT_SAVED_PROGRESS = 0.6
+
 export const IpcChannels = {
   appGetInfo: 'app:getInfo',
   appPickPath: 'app:pickPath',
@@ -130,15 +138,18 @@ export const IpcChannels = {
   costDeletePrice: 'cost:deletePrice',
   budgetGetGlobal: 'budget:getGlobal',
   budgetSetGlobal: 'budget:setGlobal',
+  budgetActivity: 'budget:activity',
   budgetGetOverview: 'budget:getOverview',
   budgetSaveProject: 'budget:saveProject',
   styleGet: 'style:get',
   styleSave: 'style:save',
   blueprintIntake: 'blueprint:intake',
   blueprintGenerate: 'blueprint:generate',
+  blueprintResume: 'blueprint:resume',
   blueprintGet: 'blueprint:get',
   blueprintApproveAnchor: 'blueprint:approveAnchor',
   blueprintUpdateAnchor: 'blueprint:updateAnchor',
+  blueprintAddEntity: 'blueprint:addEntity',
   blueprintUpdateEntity: 'blueprint:updateEntity',
   blueprintUpdateBibleEntry: 'blueprint:updateBibleEntry',
   blueprintUpdatePlanItem: 'blueprint:updatePlanItem',
@@ -148,9 +159,11 @@ export const IpcChannels = {
   blueprintReparentPlanItem: 'blueprint:reparentPlanItem',
   blueprintApprove: 'blueprint:approve',
   chaptersList: 'chapters:list',
+  chaptersAppend: 'chapters:append',
   chaptersGet: 'chapters:get',
   chaptersPreviewContext: 'chapters:previewContext',
   chaptersGenerate: 'chapters:generate',
+  chaptersUpdateSummary: 'chapters:updateSummary',
   chaptersUpdateDraft: 'chapters:updateDraft',
   chaptersCommit: 'chapters:commit',
   chaptersAnalysis: 'chapters:analysis',
@@ -216,7 +229,10 @@ export type IpcContract = {
   [IpcChannels.aiGetSettings]: IpcMethod<void, AiSettingsView>
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>
-  [IpcChannels.aiTestConnection]: IpcMethod<{ providerId: string }, AiConnectionTestResult>
+  [IpcChannels.aiTestConnection]: IpcMethod<
+    { providerId: string; mode?: 'generation' | 'structured' },
+    AiConnectionTestResult
+  >
   [IpcChannels.aiDeleteProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
   [IpcChannels.aiSetDefaultProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
   [IpcChannels.aiSetProviderEnabled]: IpcMethod<AiSetProviderEnabledInput, AiSettingsView>
@@ -238,6 +254,7 @@ export type IpcContract = {
   [IpcChannels.costDeletePrice]: IpcMethod<DeleteModelPriceInput, ModelPriceView[]>
   [IpcChannels.budgetGetGlobal]: IpcMethod<void, GlobalBudgetView>
   [IpcChannels.budgetSetGlobal]: IpcMethod<GlobalBudgetInput, GlobalBudgetView>
+  [IpcChannels.budgetActivity]: IpcMethod<{ scope: 'library' | 'project' }, BudgetActivity>
   [IpcChannels.budgetGetOverview]: IpcMethod<void, BudgetOverviewView>
   [IpcChannels.budgetSaveProject]: IpcMethod<SaveProjectBudgetInput, BudgetOverviewView>
   [IpcChannels.styleGet]: IpcMethod<void, StyleProfileView | null>
@@ -247,10 +264,15 @@ export type IpcContract = {
     { intake: BlueprintIntake; direction: BlueprintDirection; projectId?: string },
     JobRecord
   >
+  [IpcChannels.blueprintResume]: IpcMethod<void, BlueprintResume>
   [IpcChannels.blueprintGet]: IpcMethod<void, BlueprintView | null>
   [IpcChannels.blueprintApproveAnchor]: IpcMethod<{ anchorId: string }, BlueprintView>
   [IpcChannels.blueprintUpdateAnchor]: IpcMethod<
-    { id: string; patch: { title?: string; description?: string; hardness?: AnchorHardness } },
+    { id: string; patch: AnchorWindow & { title?: string; description?: string; hardness?: AnchorHardness } },
+    BlueprintView
+  >
+  [IpcChannels.blueprintAddEntity]: IpcMethod<
+    { type: 'character' | 'item'; name: string; summary: string },
     BlueprintView
   >
   [IpcChannels.blueprintUpdateEntity]: IpcMethod<
@@ -289,15 +311,14 @@ export type IpcContract = {
   >
   [IpcChannels.blueprintApprove]: IpcMethod<void, BlueprintView>
   [IpcChannels.chaptersList]: IpcMethod<void, ChapterListItem[]>
+  [IpcChannels.chaptersAppend]: IpcMethod<{ title: string; summary: string }, ChapterListItem[]>
   [IpcChannels.chaptersGet]: IpcMethod<{ chapterId: string }, ChapterView>
   [IpcChannels.chaptersPreviewContext]: IpcMethod<
     { chapterId: string; instruction?: string },
     ChapterContextPreview
   >
-  [IpcChannels.chaptersGenerate]: IpcMethod<
-    { chapterId: string; instruction?: string },
-    JobRecord
-  >
+  [IpcChannels.chaptersGenerate]: IpcMethod<ChapterGenerateInput, JobRecord>
+  [IpcChannels.chaptersUpdateSummary]: IpcMethod<ChapterUpdateSummaryInput, ChapterView>
   [IpcChannels.chaptersUpdateDraft]: IpcMethod<
     { chapterId: string; revisionId: string; content: string },
     ChapterView

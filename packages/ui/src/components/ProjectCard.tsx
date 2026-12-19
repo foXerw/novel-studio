@@ -35,7 +35,12 @@ export function ProjectCard({ project, onOpen }: ProjectCardProps) {
         </span>
         <span className="project-card-genre">{project.genre ?? '未设类型'}</span>
         <span className="project-card-meta">
-          <Badge>{formatWordCount(project.wordCount)}</Badge>
+          <span>目录 {project.chapterCount} 章 · 当前稿（含草稿）<strong>{formatWordCount(project.wordCount)}</strong></span>
+          {project.canonChapterCount !== undefined && project.canonWordCount !== undefined ? (
+            <Badge>已定稿 {project.canonChapterCount} 章 · {formatWordCount(project.canonWordCount)}</Badge>
+          ) : (
+            <span>打开项目后更新定稿统计</span>
+          )}
           <span className="project-card-opened">
             上次打开 · {formatLastOpened(project.lastOpenedAt)}
           </span>

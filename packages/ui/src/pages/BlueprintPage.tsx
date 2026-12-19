@@ -52,6 +52,7 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
   const [state, setState] = useState<BlueprintState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState<string | null>(null)
+  const [extra, setExtra] = useState<{ type: 'character' | 'item'; name: string; summary: string } | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -110,6 +111,21 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
     } catch (error) {
       setActionError(`保存锚点失败：${errorMessage(error)}`)
       return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function addEntity() {
+    if (!view || view.approved || busy || !extra?.name.trim()) return
+    setActionError(null)
+    setPending('add-entity')
+    try {
+      const next = await api.blueprint.addEntity({ ...extra, name: extra.name.trim() })
+      setState({ status: 'ready', view: next })
+      setExtra(null)
+    } catch (error) {
+      setActionError(errorMessage(error))
     } finally {
       setPending(null)
     }
@@ -235,7 +251,7 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
   }
 
   async function approveBlueprint() {
-    if (!readyToApprove || busy) return
+    if (!readyToApprove || busy || extra) return
 
     setActionError(null)
     setPending('approve')
@@ -271,14 +287,14 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
         <Rail
           title="项目导航"
           items={RAIL_ITEMS}
-          footer="规划与手稿审阅在 M2 开放。"
+          footer="先核对关键剧情和每章动作，再批准蓝图。"
         />
       }
       inspector={
         view !== null ? (
           <DirectorPanel
             view={view}
-            busy={busy}
+            busy={busy || extra !== null}
             onApprove={() => {
               void approveBlueprint()
             }}
@@ -353,6 +369,12 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
               subtitle="故事的起点，也是所有后续提案的锚。"
               actions={<RegenerateButton block="一句话核心" />}
             >
+              {state.view.seed && (
+                <details>
+                  <summary>核对作者原始种子与必留约束</summary>
+                  <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{state.view.seed}</p>
+                </details>
+              )}
               <p className="blueprint-premise">
                 {state.view.premise.length > 0
                   ? state.view.premise
@@ -406,6 +428,29 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
               subtitle="蓝图中的角色、地点、势力与关键物品。"
               actions={<RegenerateButton block="角色与实体" />}
             >
+              {!state.view.approved && (extra ? (
+                <form className="blueprint-extra" onSubmit={(event) => {
+                  event.preventDefault()
+                  void addEntity()
+                }}>
+                  <select aria-label="新增类型" value={extra.type} disabled={busy}
+                    onChange={(event) => setExtra({ ...extra, type: event.target.value === 'item' ? 'item' : 'character' })}>
+                    <option value="character">角色</option>
+                    <option value="item">物件</option>
+                  </select>
+                  <input aria-label="新增名称" required maxLength={100} placeholder="名称" value={extra.name}
+                    disabled={busy} onChange={(event) => setExtra({ ...extra, name: event.target.value })} />
+                  <textarea aria-label="新增简介" maxLength={2000} value={extra.summary}
+                    placeholder="写入每章可见的设定，秘密请放进锚点" disabled={busy}
+                    onChange={(event) => setExtra({ ...extra, summary: event.target.value })} />
+                  <Button type="submit" disabled={busy || !extra.name.trim()}>确认添加</Button>
+                  <Button type="button" disabled={busy} onClick={() => setExtra(null)}>取消</Button>
+                </form>
+              ) : (
+                <Button size="sm" disabled={busy} onClick={() => setExtra({ type: 'character', name: '', summary: '' })}>
+                  补充角色或物件
+                </Button>
+              ))}
               {state.view.entities.length === 0 ? (
                 <p className="blueprint-empty">蓝图里还没有角色与实体。</p>
               ) : (

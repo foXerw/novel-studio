@@ -2203,6 +2203,37 @@
   font-size: var(--text-lg);
 }
 
+.blueprint-extra {
+  display: grid;
+  grid-template-columns: minmax(5rem, 1fr) minmax(0, 3fr);
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.blueprint-extra textarea {
+  grid-column: 1 / -1;
+}
+
+.blueprint-extra input,
+.blueprint-extra select,
+.blueprint-extra textarea,
+.summary-correction textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  line-height: var(--leading-body);
+  color: inherit;
+  padding: 0.75rem;
+  border: 1px solid var(--ink-muted);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.summary-correction > div {
+  display: flex;
+  gap: 0.5rem;
+}
+
 .editor-summary-text {
   color: var(--ink-muted);
   line-height: var(--leading-body);
@@ -4877,6 +4908,12 @@
   min-width: 0;
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
+}
+
+.import-order {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-1);
 }
 
 .import-chapter-words {

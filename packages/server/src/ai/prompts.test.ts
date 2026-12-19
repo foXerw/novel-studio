@@ -336,7 +336,7 @@ describe('buildL1ReviewPrompt', () => {
 
 describe('L1_REVIEW_SYSTEM', () => {
   it('mirrors L1ReviewSchema severities and categories while staying advisory', () => {
-    expect(L1_REVIEW_PROMPT_VERSION_ID).toBe('chapter.reviewL1.v1')
+    expect(L1_REVIEW_PROMPT_VERSION_ID).toBe('chapter.reviewL1.v2')
 
     for (const severity of L1_SEVERITIES) {
       expect(L1_REVIEW_SYSTEM).toContain(severity)
@@ -609,7 +609,7 @@ describe('L2/L3 review prompts', () => {
 
 describe('REPAIR_SYSTEM', () => {
   it('defines the repair prompt version and strict minimal-revision JSON contract', () => {
-    expect(REPAIR_PROMPT_VERSION_ID).toBe('chapter.repair.v1')
+    expect(REPAIR_PROMPT_VERSION_ID).toBe('chapter.repair.v2')
 
     expect(REPAIR_SYSTEM).toContain('content')
     expect(REPAIR_SYSTEM).toContain('summary')

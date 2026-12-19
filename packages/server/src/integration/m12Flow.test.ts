@@ -366,6 +366,79 @@ describe('M12 feature model routing flow', () => {
     }
   })
 
+  it('restores an intake and failed blueprint direction after actual SQLite reopens', async () => {
+    const env = createEnvironment()
+    try {
+      const { handlers, provider } = env
+      await handlers[IpcChannels.aiSaveSettings]({ provider: providerInput('test', 'test-key') })
+      const project = env.registry.create({ title: '旧书', permissionMode: 'director', reviewPreset: 'standard' })
+      const reopen = async () => {
+        await handlers[IpcChannels.projectsClose](undefined)
+        expect((await handlers[IpcChannels.projectsOpen]({ projectId: project.id })).ok).toBe(true)
+        return handlers[IpcChannels.blueprintResume](undefined)
+      }
+      await reopen()
+      const interrupted = await startIntake(handlers)
+      await waitForJob(handlers, interrupted.id, 'error')
+      expect(await reopen()).toMatchObject({ data: { seed: '雨夜，少年听见影子低语。', intake: null } })
+      provider.enqueue(INTAKE_AI)
+      const job = await startIntake(handlers)
+      await waitForJob(handlers, job.id, 'done')
+      expect(await reopen()).toMatchObject({ data: { intake: INTAKE_AI, directionId: null } })
+      const generate = await handlers[IpcChannels.blueprintGenerate]({
+        intake: INTAKE_AI, direction: INTAKE_AI.directions[0]
+      })
+      if (!generate.ok) throw new Error('generation did not start')
+      await waitForJob(handlers, (generate.data as JobRecord).id, 'error')
+      expect(await reopen()).toMatchObject({ data: { intake: INTAKE_AI, directionId: 'd1' } })
+      expect(env.registry.list()).toHaveLength(1)
+      expect(provider.calls).toHaveLength(1)
+      expect(env.registry.getActive()!.db.prepare('SELECT COUNT(*) AS n FROM jobs').get()).toEqual({ n: 3 })
+    } finally {
+      disposeEnvironment(env)
+    }
+  })
+
+  it('reopens a failed extraction, edits and analyzes the saved draft with just one generation', async () => {
+    const env = createEnvironment()
+    try {
+      const { handlers, provider } = env
+      await handlers[IpcChannels.aiSaveSettings]({ provider: providerInput('test', 'test-key') })
+      const project = await importAndOpenProject(env)
+      const appended = await handlers[IpcChannels.chaptersAppend]({ title: '第三章', summary: '' })
+      if (!appended.ok) throw new Error('append failed')
+      const chapterId = (appended.data as Array<{ id: string }>).at(-1)!.id
+      provider.enqueue({ content: GENERATED_DRAFT, summary: '旧稿' })
+      provider.enqueue({})
+      provider.enqueue({})
+      const start = await handlers[IpcChannels.chaptersGenerate]({ chapterId })
+      if (!start.ok) throw new Error('generation failed')
+      await waitForJob(handlers, (start.data as JobRecord).id, 'error')
+      expect((await handlers[IpcChannels.projectsClose](undefined)).ok).toBe(true)
+      expect((await handlers[IpcChannels.projectsOpen]({ projectId: project.id })).ok).toBe(true)
+      const saved = await handlers[IpcChannels.chaptersGet]({ chapterId })
+      if (!saved.ok) throw new Error('missing draft')
+      const { revision } = saved.data as { revision: { id: string; content: string } }
+      expect(revision.content).toBe(GENERATED_DRAFT)
+      const pair = { chapterId, revisionId: revision.id }
+      expect((await handlers[IpcChannels.chaptersGenerate]({ chapterId })).ok).toBe(false)
+      expect((await handlers[IpcChannels.chaptersUpdateDraft]({ ...pair, content: '他藏起了铜铃。' })).ok).toBe(true)
+      provider.enqueue({ ...EMPTY_EXTRACTION, summary: '铜铃已藏好。' })
+      const retry = await handlers[IpcChannels.chaptersAnalyze](pair)
+      if (!retry.ok) throw new Error('analysis did not start')
+      await waitForJob(handlers, (retry.data as JobRecord).id, 'done')
+      expect(provider.calls.at(-1)?.prompt).toContain('他藏起了铜铃。')
+      expect(provider.calls.filter(call => call.system === provider.calls[0]!.system)).toHaveLength(1)
+      expect(env.usage.list(project.id).filter(row => row.feature === 'generation')).toHaveLength(1)
+      expect(await handlers[IpcChannels.chaptersCommit](pair)).toMatchObject({
+        ok: true, data: { summary: '铜铃已藏好。', revision: { id: revision.id } }
+      })
+      expect(env.registry.list()[0]).toMatchObject({ chapterCount: 3, canonChapterCount: 3 })
+    } finally {
+      disposeEnvironment(env)
+    }
+  })
+
   it('routes generation and its extraction analysis to different models within one job', async () => {
     const env = createEnvironment()
     try {
@@ -398,7 +471,9 @@ describe('M12 feature model routing flow', () => {
       )
       env.provider.enqueue(EMPTY_EXTRACTION, { inputTokens: 500, outputTokens: 1000 })
 
-      const generateStart = await env.handlers[IpcChannels.chaptersGenerate]({ chapterId })
+      if (!started.ok) throw new Error('expected a revision')
+      const regenerateRevisionId = (started.data as { revision: { id: string } }).revision.id
+      const generateStart = await env.handlers[IpcChannels.chaptersGenerate]({ chapterId, regenerateRevisionId })
       if (!generateStart.ok) {
         throw new Error(`expected generation job to start: ${JSON.stringify(generateStart.error)}`)
       }

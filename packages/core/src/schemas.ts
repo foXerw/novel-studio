@@ -76,6 +76,7 @@ import type {
   AiSettingsInput,
   AiSettingsView,
   BudgetFeatureCost,
+  BudgetActivity,
   BudgetOverviewView,
   DeleteModelPriceInput,
   DismissInboxManyInput,
@@ -272,6 +273,8 @@ export const ProjectSummarySchema: z.ZodType<ProjectSummary> = z
     folderPath: z.string().min(1),
     wordCount: z.number().int().nonnegative(),
     chapterCount: z.number().int().nonnegative(),
+    canonChapterCount: z.number().int().nonnegative().optional(),
+    canonWordCount: z.number().int().nonnegative().optional(),
     lastOpenedAt: z.string().nullable(),
     createdAt: z.string(),
     pinned: z.boolean()
@@ -355,18 +358,38 @@ export const DraftAnchorSchema: z.ZodType<DraftAnchor> = z
     targetChapterEnd: z.number().int().positive().optional()
   })
   .strict()
+  .refine(a => !a.targetChapterStart || !a.targetChapterEnd || a.targetChapterStart <= a.targetChapterEnd, {
+    message: '锚点截止章不得早于生效章'
+  })
+
+// Recursive JSON schemas may leave nested chapter shapes unspecified. A chapter
+// is a leaf. Never infer missing descendants of a volume or an arc.
+function normalizeChapterLeaf(value: unknown): unknown {
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'level' in value &&
+    value.level === 'chapter' &&
+    !('children' in value)
+  ) {
+    return { ...value, children: [] }
+  }
+  return value
+}
 
 export const DraftPlanItemSchema: z.ZodType<DraftPlanItem> = z.lazy(() =>
-  z
-    .object({
+  z.preprocess(
+    normalizeChapterLeaf,
+    z.object({
       key: z.string().min(1),
       level: PlanLevelSchema,
       title: z.string().min(1),
       summary: z.string(),
       beats: z.array(z.string()),
       children: z.array(DraftPlanItemSchema)
-    })
-    .strict()
+    }).strict()
+  ) as z.ZodType<DraftPlanItem>
 )
 
 export const StoryContractSchema: z.ZodType<StoryContract> = z
@@ -498,6 +521,8 @@ export const AnchorRowSchema: z.ZodType<AnchorRow> = z
     description: z.string(),
     type: AnchorTypeSchema,
     hardness: AnchorHardnessSchema,
+    targetChapterStart: z.number().int().positive().nullable().optional(),
+    targetChapterEnd: z.number().int().positive().nullable().optional(),
     status: AnchorStatusSchema,
     approvedAt: z.string().nullable(),
     createdAt: z.string(),
@@ -522,6 +547,7 @@ export const PlanItemRowSchema: z.ZodType<PlanItemRow> = z
 
 export const BlueprintViewSchema: z.ZodType<BlueprintView> = z
   .object({
+    seed: z.string().optional(),
     premise: z.string(),
     storyContract: StoryContractSchema,
     entities: z.array(EntityRowSchema),
@@ -635,6 +661,7 @@ export const ChapterContextSectionSchema: z.ZodType<ChapterContextSection> = z
 
 export const ChapterContextPreviewSchema: z.ZodType<ChapterContextPreview> = z
   .object({
+    warnings: z.array(z.string()).optional(),
     sections: z.array(ChapterContextSectionSchema),
     totalEstimatedTokens: z.number().int().nonnegative(),
     budgetTokens: z.number().int().positive(),
@@ -723,7 +750,7 @@ export const ExtractedForeshadowSchema: z.ZodType<ExtractedForeshadow> = z
   .strict()
 
 /** Strict structured-output contract for one chapter extraction call. */
-export const ChapterExtractionSchema: z.ZodType<ChapterExtraction> = z
+export const ChapterExtractionSchema = z
   .object({
     facts: z.array(ExtractedFactSchema),
     events: z.array(ExtractedEventSchema),
@@ -731,7 +758,7 @@ export const ChapterExtractionSchema: z.ZodType<ChapterExtraction> = z
     foreshadows: z.array(ExtractedForeshadowSchema),
     chapterTime: ChapterTimeSchema
   })
-  .strict()
+  .strict() satisfies z.ZodType<ChapterExtraction>
 
 /** Persisted candidate: the `kind` discriminator selects the payload schema. */
 export const ExtractionCandidateSchema: z.ZodType<ExtractionCandidate> = z.discriminatedUnion(
@@ -758,12 +785,22 @@ export const L0IssueSchema: z.ZodType<L0Issue> = z
   })
   .strict()
 
+export const ExtractionQualitySchema = z.object({
+  extracted: z.number().int().nonnegative(),
+  badQuote: z.number().int().nonnegative(),
+  badReference: z.number().int().nonnegative(),
+  unrelatedItem: z.number().int().nonnegative().optional(),
+  badRole: z.number().int().nonnegative(),
+  applied: z.number().int().nonnegative().optional()
+}).strict()
+
 export const ChapterAnalysisViewSchema: z.ZodType<ChapterAnalysisView> = z
   .object({
     chapterId: ExtractionIdSchema,
     revisionId: ExtractionIdSchema,
     status: AnalysisStatusSchema,
     extractionRunId: ExtractionIdSchema.nullable(),
+    quality: ExtractionQualitySchema.optional(),
     candidates: z
       .object({
         total: z.number().int().nonnegative(),
@@ -870,6 +907,7 @@ export const ReviewRunViewSchema: z.ZodType<ReviewRunView> = z
 
 export const CandidateViewSchema: z.ZodType<CandidateView> = z
   .object({
+    indexed: z.boolean().optional(),
     id: ExtractionIdSchema,
     kind: CandidateKindSchema,
     payload: ExtractionCandidateSchema,
@@ -882,6 +920,7 @@ export const CandidateViewSchema: z.ZodType<CandidateView> = z
 
 export const UsageFeatureSummarySchema: z.ZodType<UsageFeatureSummary> = z
   .object({
+    unpricedCalls: z.number().int().nonnegative().optional(),
     feature: UsageFeatureSchema,
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
@@ -906,6 +945,7 @@ export const ChapterReviewViewSchema: z.ZodType<ChapterReviewView> = z
     runs: z.array(ReviewRunViewSchema),
     issues: z.array(ReviewIssueViewSchema),
     candidates: z.array(CandidateViewSchema),
+    entityNames: z.record(z.string(), z.string()).optional(),
     context: ChapterContextPreviewSchema.nullable(),
     usage: UsageSummarySchema
   })
@@ -1521,6 +1561,7 @@ export const ManuscriptPreviewViewSchema: z.ZodType<ManuscriptPreviewView> = z
     suggestedTitle: z.string().min(1).max(100),
     chapters: z.array(ManuscriptChapterPreviewSchema),
     totalWords: z.number().int().nonnegative(),
+    previewId: z.string().length(64).optional(),
     sourceKind: z.enum(['file', 'folder'])
   })
   .strict()
@@ -1528,6 +1569,8 @@ export const ManuscriptPreviewViewSchema: z.ZodType<ManuscriptPreviewView> = z
 /** `title`/`genre` stay untrimmed here so the service can trim and validate them. */
 export const ImportManuscriptInputSchema: z.ZodType<ImportManuscriptInput> = z
   .object({
+    previewId: z.string().length(64).optional(),
+    order: z.array(z.number().int().nonnegative()).optional(),
     path: z.string().trim().min(1).max(4096),
     title: z.string().max(100).optional(),
     genre: z.string().max(50).nullable().optional()
@@ -1776,6 +1819,7 @@ export const AiSetProviderEnabledInputSchema: z.ZodType<AiSetProviderEnabledInpu
 
 export const GlobalBudgetViewSchema: z.ZodType<GlobalBudgetView> = z
   .object({
+    libraryMonthlyLimit: BudgetAmountSchema.nullable().optional(),
     monthlyLimit: BudgetAmountSchema.nullable(),
     monthlyTokenLimit: BudgetTokenLimitSchema.nullable(),
     enforcement: BudgetEnforcementSchema
@@ -1784,6 +1828,7 @@ export const GlobalBudgetViewSchema: z.ZodType<GlobalBudgetView> = z
 
 export const GlobalBudgetInputSchema: z.ZodType<GlobalBudgetInput> = z
   .object({
+    libraryMonthlyLimit: BudgetAmountSchema.nullable().optional(),
     monthlyLimit: BudgetAmountSchema.nullable(),
     monthlyTokenLimit: BudgetTokenLimitSchema.nullable(),
     enforcement: BudgetEnforcementSchema
@@ -1799,6 +1844,7 @@ export const SaveProjectBudgetInputSchema: z.ZodType<SaveProjectBudgetInput> = z
 
 export const BudgetFeatureCostSchema: z.ZodType<BudgetFeatureCost> = z
   .object({
+    unpricedCalls: z.number().int().nonnegative().optional(),
     feature: UsageFeatureSchema,
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
@@ -1806,6 +1852,23 @@ export const BudgetFeatureCostSchema: z.ZodType<BudgetFeatureCost> = z
     costEstimate: z.number().nonnegative()
   })
   .strict()
+
+export const BudgetActivitySchema: z.ZodType<BudgetActivity> = z.object({
+  month: z.string(),
+  limit: BudgetAmountSchema.nullable(),
+  spent: z.number().nonnegative(),
+  held: z.number().nonnegative(),
+  unpriced: z.number().int().nonnegative(),
+  attempts: z.array(z.object({
+    projectName: z.string().nullable(),
+    quote: z.number().nonnegative().nullable(),
+    cachedTokens: z.number().int().nonnegative().nullable(),
+    id: z.string(), createdAt: z.string(), feature: UsageFeatureSchema,
+    providerId: z.string().nullable(), model: z.string(), kind: z.string(), outcome: z.string(),
+    inputTokens: z.number().nonnegative().nullable(), outputTokens: z.number().nonnegative().nullable(),
+    cost: z.number().nonnegative().nullable(), held: z.number().nonnegative().nullable()
+  }).strict())
+}).strict()
 
 export const BudgetOverviewViewSchema: z.ZodType<BudgetOverviewView> = z
   .object({

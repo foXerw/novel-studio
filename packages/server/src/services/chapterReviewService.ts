@@ -1,3 +1,4 @@
+import { inWindow } from './disclosure'
 import {
   AppError,
   CONSISTENCY_EXCEPTION_SCOPES,
@@ -147,7 +148,7 @@ export class ChapterReviewService {
         },
         plan: chapterView.plan,
         // Only approved anchors inform the review.
-        anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null),
+        anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null && inWindow(anchor, chapterView.chapter.order)),
         entities: blueprint.entities,
         // R12/R15: the full prior state slice is evaluated strictly before the
         // review chapter (order - 1), so a revision's own old canon rows never
@@ -291,6 +292,9 @@ export class ChapterReviewService {
       revisionId: current.id,
       runs: this.consistency.listReviewRuns(chapterId, current.id),
       issues: this.consistency.listReviewIssues(chapterId, current.id),
+      entityNames: Object.fromEntries(
+        (this.blueprints.get()?.entities ?? []).map((entity) => [entity.id, entity.name])
+      ),
       candidates: this.consistency.listCandidates(chapterId, current.id),
       context: this.chapters.getContext(chapterId, current.id),
       usage

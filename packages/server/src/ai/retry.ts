@@ -99,6 +99,7 @@ export function retryAiProvider(
   const sleep = options.sleep ?? defaultSleep
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS
   return {
+    recordsUsage: provider.recordsUsage,
     async generateObject(req) {
       const maxRetries = clampMaxRetries(getMaxRetries())
       let attempt = 0
@@ -107,7 +108,7 @@ export function retryAiProvider(
           throw cancelledError()
         }
         try {
-          return await provider.generateObject(req)
+          return await provider.generateObject(attempt ? { ...req, retry: attempt } : req)
         } catch (error) {
           if (attempt >= maxRetries || !isRetryableAiError(error)) {
             throw error

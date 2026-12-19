@@ -310,6 +310,7 @@ describe('M11 cost, budget, and provider flow', () => {
             feature: 'blueprint',
             inputTokens: 1_001_000,
             outputTokens: 500_500,
+            unpricedCalls: 1,
             costEstimate: 5.8
           }
         ]

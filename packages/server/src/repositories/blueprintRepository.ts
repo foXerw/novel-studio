@@ -1,8 +1,12 @@
 import {
   AppError,
+  BlueprintIntakeSchema,
+  BlueprintDirectionSchema,
+  type BlueprintResume,
   newId,
   nowIso,
   type AnchorHardness,
+  type AnchorWindow,
   type AnchorRow,
   type BibleEntryRow,
   type BlueprintDraft,
@@ -22,6 +26,7 @@ import {
   chapters,
   entities,
   entityAliases,
+  jobs,
   planItems,
   planRevisions,
   project as projectTable,
@@ -30,7 +35,7 @@ import {
 import type { SqliteDatabase } from '../db/sqlite'
 
 /** Editable anchor fields for the blueprint review UI. */
-export interface BlueprintAnchorPatch {
+export interface BlueprintAnchorPatch extends AnchorWindow {
   title?: string
   description?: string
   hardness?: AnchorHardness
@@ -324,6 +329,41 @@ export class BlueprintRepository {
     return this.requireView()
   }
 
+  /** Read only the newest attempt. Never resurrect an earlier seed's directions. */
+  resume(): BlueprintResume {
+    const seed = this.seed()
+    const latest = this.db.select({
+      id: jobs.id, target: jobs.targetType, status: jobs.status,
+      input: jobs.inputJson, output: jobs.outputJson
+    }).from(jobs).where(eq(jobs.type, 'blueprint')).orderBy(sql`rowid DESC`).limit(1).get()
+    const fallback = { seed, attemptId: latest?.id ?? null, intake: null, directionId: null }
+    if (!latest) return fallback
+
+    // Legacy jobs may have missing or malformed payloads. The original seed
+    // remains usable even if we cannot validate an AI response.
+    try {
+      const input = JSON.parse(latest.input ?? 'null')
+      if (latest.target === 'intake' && latest.status === 'done' && input?.seed === seed) {
+        const intake = BlueprintIntakeSchema.parse(JSON.parse(latest.output ?? 'null'))
+        return { ...fallback, intake }
+      }
+      if (latest.target === 'generate') {
+        const intake = BlueprintIntakeSchema.parse(input?.intake)
+        const direction = BlueprintDirectionSchema.safeParse(input?.direction)
+        const directionId = direction.success && intake.directions.some(d => d.id === direction.data.id)
+          ? direction.data.id : null
+        return { ...fallback, intake, directionId }
+      }
+    } catch {
+      return fallback
+    }
+    return fallback
+  }
+
+  seed(): string {
+    return this.db.select({ seed: projectTable.seedText }).from(projectTable).get()?.seed ?? ''
+  }
+
   /**
    * Persists the user's original story seed verbatim on the single project row.
    * Intake runs from this content truth, so a failed or cancelled AI job never
@@ -412,6 +452,8 @@ export class BlueprintRepository {
       type: row.type,
       hardness: row.hardness,
       status: row.status,
+      ...(row.targetChapterStart != null ? { targetChapterStart: row.targetChapterStart } : {}),
+      ...(row.targetChapterEnd != null ? { targetChapterEnd: row.targetChapterEnd } : {}),
       approvedAt: row.approvedAt,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt
@@ -440,6 +482,7 @@ export class BlueprintRepository {
       mappedPlanItems.every((item) => item.status === 'approved')
 
     return {
+      ...(projectRow.seedText ? { seed: projectRow.seedText } : {}),
       premise: projectRow.premise ?? '',
       storyContract,
       entities: mappedEntities,
@@ -472,10 +515,38 @@ export class BlueprintRepository {
     if (patch.description !== undefined) values.description = patch.description
     if (patch.hardness !== undefined) values.hardness = patch.hardness
 
+    if (patch.targetChapterStart !== undefined || patch.targetChapterEnd !== undefined) {
+      const current = this.db.select().from(anchors).where(eq(anchors.id, id)).get()
+      if (!current) throw new AppError('NOT_FOUND', '锚点不存在')
+      const { targetChapterStart: start, targetChapterEnd: end } = { ...current, ...patch }
+      if (start != null && end != null && start > end) {
+        throw new AppError('INVALID_INPUT', '截止章不得早于生效章')
+      }
+      if (patch.targetChapterStart !== undefined) values.targetChapterStart = start
+      if (patch.targetChapterEnd !== undefined) values.targetChapterEnd = end
+    }
+
     const updated = this.db.update(anchors).set(values).where(eq(anchors.id, id)).run()
     if (updated.changes === 0) {
       throw new AppError('NOT_FOUND', '锚点不存在')
     }
+    return this.requireView()
+  }
+
+  addEntity(input: { type: 'character' | 'item'; name: string; summary: string }): BlueprintView {
+    const view = this.requireView()
+    if (view.approved) throw new AppError('INVALID_INPUT', '蓝图已批准，不能直接新增角色或物件')
+    this.assertPlanEditable()
+    const name = input.name.trim()
+    if (!name || view.entities.some((entity) =>
+      [entity.name, ...entity.aliases].some((value) => value.trim() === name))) {
+      throw new AppError('INVALID_INPUT', '名称不能为空，也不能与已有名称或别名重复')
+    }
+    const now = nowIso()
+    this.db.insert(entities).values({
+      id: newId(), type: input.type, name, summary: input.summary.trim(),
+      aliasesJson: [], status: 'active', mergedIntoId: null, createdAt: now, updatedAt: now
+    }).run()
     return this.requireView()
   }
 

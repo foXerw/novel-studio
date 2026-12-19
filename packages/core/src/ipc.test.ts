@@ -52,15 +52,18 @@ const EXPECTED_CHANNELS = [
   'cost:deletePrice',
   'budget:getGlobal',
   'budget:setGlobal',
+  'budget:activity',
   'budget:getOverview',
   'budget:saveProject',
   'style:get',
   'style:save',
   'blueprint:intake',
   'blueprint:generate',
+  'blueprint:resume',
   'blueprint:get',
   'blueprint:approveAnchor',
   'blueprint:updateAnchor',
+  'blueprint:addEntity',
   'blueprint:updateEntity',
   'blueprint:updateBibleEntry',
   'blueprint:updatePlanItem',
@@ -70,9 +73,11 @@ const EXPECTED_CHANNELS = [
   'blueprint:reparentPlanItem',
   'blueprint:approve',
   'chapters:list',
+  'chapters:append',
   'chapters:get',
   'chapters:previewContext',
   'chapters:generate',
+  'chapters:updateSummary',
   'chapters:updateDraft',
   'chapters:commit',
   'chapters:analysis',
@@ -129,9 +134,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 102-channel contract', () => {
-    expect(values).toHaveLength(102)
-    expect(EXPECTED_CHANNELS).toHaveLength(102)
+  it('exposes exactly the 107-channel contract', () => {
+    expect(values).toHaveLength(107)
+    expect(EXPECTED_CHANNELS).toHaveLength(107)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

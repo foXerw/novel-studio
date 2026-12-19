@@ -19,6 +19,7 @@ import {
   type AiProviderFormPatch,
   type AiProviderFormValues
 } from '../components/AiProviderForm'
+import { BudgetActivityPanel } from '../components/BudgetActivityPanel'
 import { AppShell } from '../components/AppShell'
 import { Button } from '../components/Button'
 import { EmptyState } from '../components/EmptyState'
@@ -230,6 +231,8 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
   const [pendingPriceDelete, setPendingPriceDelete] = useState<string | null>(null)
   const [confirmDeletePriceModel, setConfirmDeletePriceModel] = useState<string | null>(null)
 
+  const [libraryLimit, setLibraryLimit] = useState('')
+  const [refresh, setRefresh] = useState(0)
   const [globalLimitInput, setGlobalLimitInput] = useState('')
   const [globalTokenLimitInput, setGlobalTokenLimitInput] = useState('')
   const [globalEnforcement, setGlobalEnforcement] = useState<BudgetEnforcement>('warn')
@@ -269,6 +272,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
         setPriceForm(createPriceForm())
         setPriceErrors({})
         setConfirmDeletePriceModel(null)
+        setLibraryLimit(String(globalBudget.libraryMonthlyLimit ?? ''))
         setGlobalLimitInput(
           globalBudget.monthlyLimit === null ? '' : String(globalBudget.monthlyLimit)
         )
@@ -375,7 +379,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       })
   }
 
-  function handleTest() {
+  function handleTest(mode?: 'generation' | 'structured') {
     if (provider === null || !provider.hasKey || testing) return
 
     setTesting(true)
@@ -384,7 +388,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
     setActionError(null)
 
     api.ai
-      .testConnection({ providerId: provider.id })
+      .testConnection({ providerId: provider.id, ...(mode ? { mode } : {}) })
       .then((result) => {
         setTestResult(result)
       })
@@ -393,6 +397,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       })
       .finally(() => {
         setTesting(false)
+        if (mode) setRefresh(value => value + 1)
       })
   }
 
@@ -737,6 +742,12 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
       monthlyLimit = parsed
     }
 
+    const libraryMonthlyLimit = libraryLimit.trim() ? parseBoundedNumber(libraryLimit, MAX_BUDGET_AMOUNT) : null
+    if (libraryLimit.trim() && libraryMonthlyLimit === null) {
+      setSuccess(null)
+      setActionError({ title: '保存失败', message: BUDGET_INVALID_MESSAGE })
+      return
+    }
     const parsedToken = parseTokenLimitInput(globalTokenLimitInput)
     if (!parsedToken.ok) {
       setSuccess(null)
@@ -749,18 +760,22 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
     setGlobalSaving(true)
     api.budget
       .setGlobal({
+        ...(libraryMonthlyLimit !== null || load.globalBudget.libraryMonthlyLimit != null
+          ? { libraryMonthlyLimit } : {}),
         monthlyLimit,
         monthlyTokenLimit: parsedToken.value,
         enforcement: globalEnforcement
       })
       .then((nextBudget) => {
         updateReady((current) => ({ ...current, globalBudget: nextBudget }))
+        setLibraryLimit(String(nextBudget.libraryMonthlyLimit ?? ''))
+        setRefresh(value => value + 1)
         setGlobalLimitInput(nextBudget.monthlyLimit === null ? '' : String(nextBudget.monthlyLimit))
         setGlobalTokenLimitInput(
           nextBudget.monthlyTokenLimit === null ? '' : String(nextBudget.monthlyTokenLimit)
         )
         setGlobalEnforcement(nextBudget.enforcement)
-        setSuccess('全局预算已保存')
+        setSuccess('全书库上限与项目默认预算已保存')
       })
       .catch((error: unknown) => {
         setActionError({ title: '保存失败', message: errorMessage(error) })
@@ -1049,11 +1064,32 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
               clearDisabled={clearDisabled}
               onChange={handleChange}
               onSubmit={handleSubmit}
-              onTest={handleTest}
+              onTest={() => handleTest()}
               onRequestClear={handleRequestClear}
               onCancelClear={handleCancelClear}
               onConfirmClear={handleConfirmClear}
             />
+
+            <p className="settings-hint">模型列表可访问时，具体模型仍可能无法调用。请按需验证生成和结构化输出。</p>
+            {provider ? (
+              <details className="settings-card" key={provider.id}>
+                <summary>测试已保存模型的生成能力（可能产生费用）</summary>
+                <p className="settings-hint">
+                  接收方为 {provider.name}（{provider.baseUrl}），模型 {provider.defaultModel}。
+                  每次点击发送一条请求，系统文本为“连接测试”，最多输出 64 tokens。
+                  不发送书稿或设定。费用计入全书库。
+                </p>
+                <p>文本生成会发送“请只回复 OK”。结构化输出会发送“请只返回 {'{"ok":true}'}”及对应结构，不做文本回退。</p>
+                <div className="settings-actions">
+                  <Button disabled={testDisabled || !provider.enabled} onClick={() => handleTest('generation')}>
+                    发送生成测试
+                  </Button>
+                  <Button disabled={testDisabled || !provider.enabled} onClick={() => handleTest('structured')}>
+                    发送结构化测试
+                  </Button>
+                </div>
+              </details>
+            ) : null}
 
             {testResult ? (
               <div
@@ -1317,17 +1353,35 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
               </form>
             </section>
 
+            <BudgetActivityPanel api={api} scope="library" refresh={refresh} />
+
             <section className="settings-card" aria-labelledby={budgetTitleId}>
               <h2 id={budgetTitleId} className="settings-card-title">
-                全局预算
+                月度预算（UTC）
               </h2>
+              <h3 className="settings-card-title">全书库上限</h3>
+              <div className="settings-field">
+                <label className="settings-label" htmlFor={baseId + '-library-limit'}>全书库月度上限（元）</label>
+                <input className="settings-input" id={baseId + '-library-limit'} inputMode="decimal"
+                  placeholder="留空关闭" value={libraryLimit}
+                  onChange={event => {
+                    setLibraryLimit(event.target.value)
+                    setSuccess(null)
+                    setActionError(null)
+                  }} />
+              </div>
               <p className="settings-hint">
-                按月（UTC）统计估算花费与 Token 用量。每个项目默认跟随全局月度预算与 Token 上限，可在工作室的“成本”页单独设置；阻断模式下超出任一上限都会阻止新的 AI 调用。
+                全书库上限独立生效，含模型测试。按输入字节数、额外开销和最大输出预留，超过余额或模型未定价时禁止发送。
+                历史未定价金额无法计入。预留是估算，不能保证服务商最终账单金额。
+              </p>
+              <h3 className="settings-card-title">项目默认预算</h3>
+              <p className="settings-hint">
+                每个项目独立统计，可在成本页覆盖默认限额。项目阻断模式会在已用金额或 Token 达到限额后阻止新请求。
               </p>
               <div className="settings-fields">
                 <div className="settings-field">
                   <label className="settings-label" htmlFor={globalLimitId}>
-                    全局月度预算（元）
+                    项目默认月度预算（元）
                   </label>
                   <input
                     id={globalLimitId}
@@ -1345,7 +1399,7 @@ export function SettingsPage({ api, onBack }: SettingsPageProps) {
                 </div>
                 <div className="settings-field">
                   <label className="settings-label" htmlFor={globalTokenLimitId}>
-                    全局月度 Token 上限（tokens）
+                    项目默认月度 Token 上限（tokens）
                   </label>
                   <input
                     id={globalTokenLimitId}

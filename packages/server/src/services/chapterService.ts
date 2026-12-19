@@ -6,6 +6,7 @@ import {
   type ChapterContextPreview,
   type ChapterListItem,
   type ChapterRevisionView,
+  type ChapterUpdateSummaryInput,
   type ChapterUpdateDraftInput,
   type ChapterView
 } from '@novel-studio/core'
@@ -67,6 +68,12 @@ export class ChapterService {
     return this.chapters.list()
   }
 
+  append(title: string, summary: string): ChapterListItem[] {
+    this.chapters.materializeFromPlan()
+    this.chapters.appendChapter(title, summary)
+    return this.chapters.list()
+  }
+
   get(chapterId: string): ChapterView {
     return this.chapters.get(chapterId)
   }
@@ -100,6 +107,9 @@ export class ChapterService {
     }
 
     const preview = this.context.preview(input.chapterId, input.instruction)
+    if (preview.totalEstimatedTokens > preview.budgetTokens) {
+      throw new AppError('INVALID_INPUT', '必要上下文超过预算，请缩短章指令或精简必留设定后再试')
+    }
     const draft = await generateStructured({
       provider: input.provider,
       model: input.model,
@@ -118,6 +128,14 @@ export class ChapterService {
       throw new AppError('AI_CANCELLED', 'AI 请求已取消')
     }
 
+    const current = this.chapters.get(input.chapterId)
+    if (current.chapter.status === 'canon') {
+      throw new AppError('INVALID_INPUT', '已定稿章节不能重新生成')
+    }
+    if (current.revision?.id !== view.revision?.id || current.revision?.content !== view.revision?.content) {
+      throw new AppError('INVALID_INPUT', '生成期间正文已变化，保留当前草稿')
+    }
+
     return this.chapters.createDraft(input.chapterId, draft, {
       model: input.model,
       promptVersionId: CHAPTER_PROMPT_VERSION_ID,
@@ -126,6 +144,10 @@ export class ChapterService {
       // inspector can explain what the model actually saw.
       contextJson: JSON.stringify(preview)
     })
+  }
+
+  updateSummary(input: ChapterUpdateSummaryInput): ChapterView {
+    return this.chapters.updateSummary(input)
   }
 
   updateDraft(input: ChapterUpdateDraftInput): ChapterView {

@@ -459,7 +459,8 @@ describe('BudgetService', () => {
             inputTokens: 50,
             outputTokens: 60,
             cachedTokens: 0,
-            costEstimate: 0
+            costEstimate: 0,
+            unpricedCalls: 1
           },
           {
             feature: 'generation',

@@ -334,7 +334,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
     const sourcesDir = join(root, 'sources')
     mkdirSync(sourcesDir, { recursive: true })
     try {
-      expect(schemaVersion(library)).toBe(5)
+      expect(schemaVersion(library)).toBe(7)
 
       const markdownPath = join(sourcesDir, '星海.md')
       writeFileSync(markdownPath, MANUSCRIPT_MARKDOWN, 'utf8')
@@ -368,6 +368,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
           { title: '第二章 归途', wordCount: countCharacters('归途正文。') }
         ],
         totalWords: countCharacters('启程正文。') + countCharacters('归途正文。'),
+        previewId: expect.any(String),
         sourceKind: 'folder'
       })
 
@@ -446,7 +447,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const active = registry.getActive()
       expect(active).not.toBeNull()
       const db = active!.db
-      expect(schemaVersion(library)).toBe(5)
+      expect(schemaVersion(library)).toBe(7)
       expect(schemaVersion(db)).toBe(9)
 
       const blueprintRepo = new BlueprintRepository(db)
@@ -863,7 +864,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const active = registry.getActive()
       expect(active).not.toBeNull()
       const db = active!.db
-      expect(schemaVersion(library)).toBe(5)
+      expect(schemaVersion(library)).toBe(7)
       expect(schemaVersion(db)).toBe(9)
       expect(
         queryRow<{ id: string; title: string; genre: string | null }>(
@@ -1072,7 +1073,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const projectFolder = active!.summary.folderPath
       const projectId = active!.summary.id
       expect(schemaVersion(db)).toBe(9)
-      expect(schemaVersion(library)).toBe(5)
+      expect(schemaVersion(library)).toBe(7)
 
       const chapters = new ChapterRepository(db)
       const chapterList = chapters.list()
@@ -1087,7 +1088,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(ch2CanonBefore.revision!.content).toBe(CH2_CONTENT)
 
       // Chapter 2 becomes drafting with a draft revision while its canon
-      // revision/content still exists; export must still exclude it.
+      // revision/content still exists; export must use it and exclude the new draft.
       const drafted = chapters.startRevision(ch2.id)
       expect(drafted.chapter).toMatchObject({
         status: 'drafting',
@@ -1219,10 +1220,10 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(docxDocument).toContain('第 1 章 雨夜')
       expect(docxDocument).toContain(CH1_PARAGRAPH_1)
       expect(docxDocument).toContain(CH1_PARAGRAPH_2)
-      expect(docxDocument).not.toContain('归途')
-      expect(docxDocument).not.toContain(CH2_CONTENT)
+      expect(docxDocument).toContain('归途')
+      expect(docxDocument).toContain(CH2_CONTENT)
       expect(docxDocument).not.toContain(DRAFT_MARKER)
-      expect(docxDocument).not.toContain('第 2 章')
+      expect(docxDocument).toContain('第 2 章')
 
       // --- ePub export ---
       const epub = await exportService.exportSnapshot({ format: 'epub' })
@@ -1262,7 +1263,8 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         'OEBPS/content.opf',
         'OEBPS/nav.xhtml',
         'OEBPS/styles.css',
-        'OEBPS/chapter-001.xhtml'
+        'OEBPS/chapter-001.xhtml',
+        'OEBPS/chapter-002.xhtml'
       ])
       expect(epubEntries[0]).toMatchObject({ name: 'mimetype', method: 0 })
       expect(epubEntries[0]!.data.toString('utf8')).toBe('application/epub+zip')
@@ -1280,16 +1282,16 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       )
       expect(opf).toContain('id="chapter-001" href="chapter-001.xhtml"')
       expect(opf).toContain('<itemref idref="chapter-001"/>')
-      expect(opf).not.toContain('chapter-002')
+      expect(opf).toContain('chapter-002')
       const nav = zipEntryText(epubEntries, 'OEBPS/nav.xhtml')
       expect(nav).toContain('<a href="chapter-001.xhtml">雨夜</a>')
-      expect(nav).not.toContain('chapter-002')
+      expect(nav).toContain('chapter-002')
       const navHrefs = [...nav.matchAll(/<a href="([^"]+)"/g)].map((match) => match[1])
       const spineIds = [...opf.matchAll(/<itemref idref="([^"]+)"/g)].map(
         (match) => match[1]
       )
-      expect(navHrefs).toEqual(['chapter-001.xhtml'])
-      expect(spineIds).toEqual(['chapter-001'])
+      expect(navHrefs).toEqual(['chapter-001.xhtml', 'chapter-002.xhtml'])
+      expect(spineIds).toEqual(['chapter-001', 'chapter-002'])
       const chapter1Xhtml = zipEntryText(epubEntries, 'OEBPS/chapter-001.xhtml')
       expect(chapter1Xhtml).toContain('<h1>第 1 章 · 雨夜</h1>')
       expect(chapter1Xhtml).toContain(`<p>${CH1_PARAGRAPH_1}</p>`)
@@ -1297,8 +1299,8 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const allEpubText = epubEntries
         .map((entry) => entry.data.toString('utf8'))
         .join('\n')
-      expect(allEpubText).not.toContain('归途')
-      expect(allEpubText).not.toContain(CH2_CONTENT)
+      expect(allEpubText).toContain('归途')
+      expect(allEpubText).toContain(CH2_CONTENT)
       expect(allEpubText).not.toContain(DRAFT_MARKER)
 
       // --- Markdown and JSON snapshots remain canon-only ---
@@ -1306,7 +1308,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(markdown).toMatchObject({ format: 'markdown', status: 'done' })
       expect(dirname(markdown.path)).toBe(exportsDir)
       const markdownFiles = await listRelativeFiles(markdown.path)
-      expect(markdownFiles).toEqual(['manifest.json', 'manuscript/001-雨夜.md'])
+      expect(markdownFiles).toEqual(['manifest.json', 'manuscript/001-雨夜.md', 'manuscript/002-归途.md'])
       expect(
         await readFile(join(markdown.path, 'manuscript', '001-雨夜.md'), 'utf8')
       ).toBe(CH1_CONTENT)
@@ -1319,12 +1321,12 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       }
       expect(markdownManifest.format).toBe('markdown')
       expect(markdownManifest.chapters.map((chapter) => [chapter.order, chapter.title])).toEqual([
-        [1, '雨夜']
+        [1, '雨夜'], [2, '归途']
       ])
       expect(markdownManifest.files).toEqual(markdownFiles)
       const allMarkdownText = await readAllFiles(markdown.path, markdownFiles)
-      expect(allMarkdownText).not.toContain('归途')
-      expect(allMarkdownText).not.toContain(CH2_CONTENT)
+      expect(allMarkdownText).toContain('归途')
+      expect(allMarkdownText).toContain(CH2_CONTENT)
       expect(allMarkdownText).not.toContain(DRAFT_MARKER)
 
       const json = await exportService.exportSnapshot({ format: 'json' })
@@ -1344,14 +1346,14 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(jsonManifest.format).toBe('json')
       expect(jsonManifest.files).toEqual(jsonFiles)
       const allJsonText = await readAllFiles(json.path, jsonFiles)
-      expect(allJsonText).not.toContain(CH2_CONTENT)
+      expect(allJsonText).toContain(CH2_CONTENT)
       expect(allJsonText).not.toContain(DRAFT_MARKER)
       const summariesJson = JSON.parse(
         await readFile(join(json.path, 'summaries.json'), 'utf8')
       ) as { summaries: { chapterId: string; order: number; content: string }[] }
       expect(
         summariesJson.summaries.map((entry) => [entry.order, entry.chapterId, entry.content])
-      ).toEqual([[1, ch1.id, CH1_SUMMARY]])
+      ).toEqual([[1, ch1.id, CH1_SUMMARY], [2, ch2.id, CH2_CONTENT]])
       const planJson = JSON.parse(
         await readFile(join(json.path, 'plan.json'), 'utf8')
       ) as { planItems: { title: string }[] }
@@ -1397,10 +1399,10 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(normalizedPdfText).toContain('第1章雨夜')
       expect(normalizedPdfText).toContain(CH1_PARAGRAPH_1)
       expect(normalizedPdfText).toContain(CH1_PARAGRAPH_2)
-      expect(normalizedPdfText).not.toContain('归途')
-      expect(normalizedPdfText).not.toContain(CH2_CONTENT)
+      expect(normalizedPdfText).toContain('归途')
+      expect(normalizedPdfText).toContain(CH2_CONTENT)
       expect(normalizedPdfText).not.toContain(DRAFT_MARKER)
-      expect(normalizedPdfText).not.toContain('第2章')
+      expect(normalizedPdfText).toContain('第2章')
 
       const rows = exportRecords.list(projectId)
       expect(rows).toHaveLength(7)

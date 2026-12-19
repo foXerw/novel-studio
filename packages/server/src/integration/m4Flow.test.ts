@@ -598,11 +598,110 @@ function createM4Flow(): M4Flow {
 }
 
 describe('M4 review end-to-end flow with a fake provider', () => {
+  it('carries the approved handoff, knowledge, exact ending and corrected summary into the next request', async () => {
+    const flow = createM4Flow()
+    try {
+      const [first, second] = flow.chapterService.list()
+      const chapterId = first!.id
+      const content = '林昼把青铜钥匙交给影。\n林昼知道钥匙在影手里。'
+      const summary = '影接过钥匙，柜门仍然锁着。'
+      const batch = successExtraction(flow.ids)
+      batch.facts = [{
+        ...batch.facts.find((row) => row.predicate === 'owns')!,
+        subjectId: 'E2', objectId: 'E4', quote: 'L1', confidence: 1
+      }]
+      batch.knowledge = [{
+        characterId: 'E1', targetType: 'entity', targetId: 'E4',
+        propositionText: '钥匙在影手里', learnedAtTick: 11, status: 'knows',
+        quote: 'L2', confidence: 0.98
+      }]
+      flow.provider.enqueue({ content, summary: '林昼保管钥匙。' })
+      flow.provider.enqueue(batch)
+      const job = flow.chapterJobs.startGenerate({ chapterId })
+      expect((await flow.waitForJob(job.id)).status).toBe('done')
+      const revisionId = flow.chapters.get(chapterId).revision!.id
+      const rows = flow.chapterService.listCandidates(chapterId, revisionId)
+      expect(rows).toHaveLength(2)
+      for (const row of rows) flow.chapterService.acceptCandidate(row.id)
+      flow.chapterService.updateSummary({
+        chapterId, revisionId, expectedContent: content, expectedSummary: '林昼保管钥匙。', summary
+      })
+      flow.chapterService.commit({ chapterId, revisionId })
+      const nextId = second!.id
+      const preview = flow.chapterService.previewContext(nextId)
+      const text = preview.sections.filter((section) => section.included).map((row) => row.content).join('\n')
+      expect(text).toContain(content)
+      expect(text).toContain(summary)
+      expect(text).not.toContain('林昼保管钥匙。')
+      expect(text).toMatch(/影.*持有.*青铜钥匙/)
+      expect(preview.sections.find((section) => section.id === 'knowledge')?.content).toContain('钥匙在影手里')
+      flow.provider.enqueue({ content: '影打开柜门。', summary: '柜门已开。' })
+      flow.provider.enqueue({ ...batch, facts: [], knowledge: [], chapterTime: { label: '次日', startTick: 14, endTick: 16 } })
+      const next = flow.chapterJobs.startGenerate({ chapterId: nextId })
+      expect((await flow.waitForJob(next.id)).status).toBe('done')
+      expect(flow.provider.calls).toHaveLength(4)
+      expect(flow.provider.calls[2]?.prompt).toContain(summary)
+      expect(flow.provider.calls[2]?.prompt).toContain('钥匙在影手里')
+    } finally {
+      flow.dispose()
+    }
+  })
+
+  it.each([false, true])('requires approval for indexed evidence even above the confidence threshold (%s)', async (accept) => {
+    const flow = createM4Flow()
+    try {
+      const chapterId = flow.chapterService.list()[0]!.id
+      const batch = successExtraction(flow.ids)
+      batch.facts = batch.facts.filter((fact) => fact.predicate === 'has_ability')
+      batch.facts[0]!.quote = 'L1'
+      flow.provider.enqueue({ content: ABILITY_QUOTE, summary: DRAFT_SUMMARY })
+      flow.provider.enqueue(batch)
+      const job = flow.chapterJobs.startGenerate({ chapterId })
+      expect((await flow.waitForJob(job.id)).status).toBe('done')
+      const revisionId = flow.chapters.get(chapterId).revision!.id
+      const row = flow.chapterService.listCandidates(chapterId, revisionId)[0]!
+      expect(row).toMatchObject({ indexed: true, sourceQuote: ABILITY_QUOTE, status: 'pending' })
+      if (accept) flow.chapterService.acceptCandidate(row.id)
+      flow.chapterService.commit({ chapterId, revisionId })
+      expect(flow.facts().some((fact) => fact.predicate === 'has_ability')).toBe(accept)
+      expect(flow.consistency.getAnalysis(chapterId)?.quality?.applied).toBe(accept ? 1 : 0)
+    } finally {
+      flow.dispose()
+    }
+  })
+
+  it.each([false, true])('only applies a high-confidence holder after author acceptance (%s)', async (accept) => {
+    const flow = createM4Flow()
+    try {
+      const chapterId = flow.chapterService.list()[0]!.id
+      const batch = successExtraction(flow.ids)
+      const holding = batch.facts.find((fact) => fact.predicate === 'owns')!
+      holding.confidence = 1
+      flow.provider.enqueue({ content: DRAFT_CONTENT, summary: DRAFT_SUMMARY })
+      flow.provider.enqueue(batch)
+      const job = flow.chapterJobs.startGenerate({ chapterId })
+      expect((await flow.waitForJob(job.id)).status).toBe('done')
+      const revisionId = flow.chapters.get(chapterId).revision!.id
+      const view = flow.reviewService.getView(chapterId)
+      const row = view.candidates.find((item) => factPredicate(item) === 'owns')!
+      expect(row.status).toBe('pending')
+      expect(view.entityNames?.[flow.ids.hero]).toBeTruthy()
+      if (accept) flow.chapterService.acceptCandidate(row.id)
+      flow.chapterService.commit({ chapterId, revisionId })
+      expect(flow.facts().some((fact) => fact.predicate === 'owns')).toBe(accept)
+      expect(flow.consistency.getAnalysis(chapterId)?.quality).toMatchObject({
+        extracted: 3, applied: accept ? 2 : 1
+      })
+    } finally {
+      flow.dispose()
+    }
+  })
+
   it('runs L1 review, suppresses dismissed findings, resolves candidates, and keeps the stored context', async () => {
     const flow = createM4Flow()
     try {
       // --- Real databases and approved 2-chapter blueprint -----------------
-      expect(flow.librarySchemaVersion()).toBe(5)
+      expect(flow.librarySchemaVersion()).toBe(7)
       expect(flow.projectSchemaVersion()).toBe(9)
 
       const chapters = flow.chapterService.list()
@@ -644,7 +743,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
         status: 'draft',
         source: 'ai',
         model: FAKE_MODEL,
-        promptVersionId: 'chapter.generate.v1',
+        promptVersionId: 'chapter.generate.v2',
         analysisStatus: 'ready',
         analysisError: null
       })
@@ -718,7 +817,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
         id: firstOutput.runId,
         status: 'done',
         model: FAKE_MODEL,
-        promptVersionId: 'chapter.reviewL1.v1',
+        promptVersionId: 'chapter.reviewL1.v2',
         inputTokens: 60,
         outputTokens: 20
       })
@@ -756,8 +855,8 @@ describe('M4 review end-to-end flow with a fake provider', () => {
       const secondL1Runs = afterSecondReview.runs.filter((run) => run.layer === 'L1')
       expect(secondL1Runs).toHaveLength(2)
       expect(secondL1Runs.map((run) => [run.status, run.inputTokens, run.outputTokens, run.promptVersionId])).toEqual([
-        ['done', 40, 10, 'chapter.reviewL1.v1'],
-        ['done', 60, 20, 'chapter.reviewL1.v1']
+        ['done', 40, 10, 'chapter.reviewL1.v2'],
+        ['done', 60, 20, 'chapter.reviewL1.v2']
       ])
 
       const mediumKey = l1Key(chapter1.id, 'style', RELATION_QUOTE)
@@ -908,9 +1007,9 @@ describe('M4 review end-to-end flow with a fake provider', () => {
         cachedTokens: 5,
         costEstimate: 0,
         byFeature: [
-          { feature: 'generation', inputTokens: 120, outputTokens: 80, costEstimate: 0 },
-          { feature: 'extraction', inputTokens: 70, outputTokens: 25, costEstimate: 0 },
-          { feature: 'review_l1', inputTokens: 100, outputTokens: 30, costEstimate: 0 }
+          { feature: 'generation', inputTokens: 120, outputTokens: 80, costEstimate: 0, unpricedCalls: 1 },
+          { feature: 'extraction', inputTokens: 70, outputTokens: 25, costEstimate: 0, unpricedCalls: 1 },
+          { feature: 'review_l1', inputTokens: 100, outputTokens: 30, costEstimate: 0, unpricedCalls: 2 }
         ]
       })
     } finally {
@@ -952,7 +1051,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
       })
       expect(edited.revision).toMatchObject({ id: revisionId, analysisStatus: 'stale' })
 
-      flow.provider.enqueue(reanalyzedExtraction(flow.ids), {
+      flow.provider.enqueue({ ...reanalyzedExtraction(flow.ids), summary: '重新分析后的摘要。' }, {
         inputTokens: 22,
         outputTokens: 11
       })

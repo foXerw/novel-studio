@@ -36,6 +36,8 @@ export const projects = sqliteTable(
     coverPath: text('cover_path'),
     wordCount: integer('word_count').notNull().default(0),
     chapterCount: integer('chapter_count').notNull().default(0),
+    canonChapterCount: integer('canon_chapter_count'),
+    canonWordCount: integer('canon_word_count'),
     lastOpenedAt: text('last_opened_at'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -81,6 +83,20 @@ export const usageLedger = sqliteTable('usage_ledger', {
   costEstimate: real('cost_estimate'),
   createdAt: text('created_at').notNull()
 })
+
+export const aiAttempts = sqliteTable('ai_attempts', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  feature: text('feature', { enum: USAGE_FEATURES }).notNull(),
+  providerId: text('provider_id'),
+  model: text('model').notNull(),
+  kind: text('kind').notNull(),
+  outcome: text('outcome').notNull(),
+  quote: real('quote'),
+  held: real('held'),
+  usageId: text('usage_id').references(() => usageLedger.id, { onDelete: 'set null' }),
+  createdAt: text('created_at').notNull()
+}, table => [index('idx_ai_attempts_month').on(table.createdAt)])
 
 export const backups = sqliteTable('backups', {
   id: text('id').primaryKey(),
@@ -141,6 +157,7 @@ export const librarySchema = {
   projects,
   appSettings,
   aiProviders,
+  aiAttempts,
   usageLedger,
   backups,
   exportRecords,

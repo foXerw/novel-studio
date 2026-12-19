@@ -99,6 +99,8 @@ interface LibraryProjectRow {
   series_id: string | null
   cover_path: string | null
   word_count: number
+  canon_word_count: number | null
+  canon_chapter_count: number | null
   chapter_count: number
   last_opened_at: string | null
   created_at: string
@@ -147,6 +149,9 @@ function toSummary(row: LibraryProjectRow): ProjectSummary {
     folderPath: row.folder_path,
     wordCount: row.word_count,
     chapterCount: row.chapter_count,
+    ...(row.canon_chapter_count != null && row.canon_word_count != null
+      ? { canonChapterCount: row.canon_chapter_count, canonWordCount: row.canon_word_count }
+      : {}),
     lastOpenedAt: row.last_opened_at,
     createdAt: row.created_at,
     pinned: row.pinned === 1
@@ -260,19 +265,21 @@ function normalizeProjectDatabaseError(error: unknown): unknown {
   return new AppError('INVALID_INPUT', '项目数据库无效', error)
 }
 
-function readChapterCounts(database: SqliteDatabase): {
+interface ChapterCounts {
   chapterCount: number
   wordCount: number
-} {
-  const row = database
-    .prepare<[], { chapter_count: number; word_count: number }>(
-      'SELECT COUNT(*) AS chapter_count, COALESCE(SUM(word_count), 0) AS word_count FROM chapters'
-    )
-    .get()
-  return {
-    chapterCount: row?.chapter_count ?? 0,
-    wordCount: row?.word_count ?? 0
-  }
+  canonChapterCount: number
+  canonWordCount: number
+}
+
+// One row per chapter. A revision in progress still has a publishable canon.
+function readChapterCounts(database: SqliteDatabase): ChapterCounts {
+  return database.prepare<[], ChapterCounts>(`
+    SELECT COUNT(*) AS chapterCount, COALESCE(SUM(c.word_count), 0) AS wordCount,
+           COUNT(r.id) AS canonChapterCount, COALESCE(SUM(r.word_count), 0) AS canonWordCount
+    FROM chapters c LEFT JOIN chapter_revisions r
+      ON r.id = c.canon_revision_id AND r.chapter_id = c.id AND r.status = 'canon'
+  `).get()!
 }
 
 /**
@@ -297,12 +304,14 @@ export class ProjectRegistry {
 
   /** Non-trash projects, newest first (creation order breaks identical timestamps). */
   list(): ProjectSummary[] {
+    const counts = this.refreshActiveCounts()
     return this.library
       .prepare<[], LibraryProjectRow>(
         "SELECT * FROM projects WHERE status <> 'trash' ORDER BY created_at DESC, rowid DESC"
       )
       .all()
-      .map(toSummary)
+      .map(row => row.id === this.active?.projectId && counts
+        ? { ...toSummary(row), ...counts } : toSummary(row))
   }
 
   /**
@@ -373,9 +382,9 @@ export class ProjectRegistry {
         .prepare<[string, string, string, string, string | null, string, string]>(
           `INSERT INTO projects (
              id, name, folder_path, manifest_hash, genre, status, series_id, cover_path,
-             word_count, chapter_count, last_opened_at, created_at, updated_at,
-             schema_version, pinned, sort_order, last_error
-           ) VALUES (?, ?, ?, ?, ?, 'active', NULL, NULL, 0, 0, NULL, ?, ?, 1, 0, 0, NULL)`
+             word_count, chapter_count, canon_word_count, canon_chapter_count,
+             last_opened_at, created_at, updated_at, schema_version, pinned, sort_order, last_error
+           ) VALUES (?, ?, ?, ?, ?, 'active', NULL, NULL, 0, 0, 0, 0, NULL, ?, ?, 1, 0, 0, NULL)`
         )
         .run(id, input.title, folderPath, manifestHash, genre, createdAt, createdAt)
 
@@ -386,6 +395,8 @@ export class ProjectRegistry {
         status: 'active',
         folderPath,
         wordCount: 0,
+        canonWordCount: 0,
+        canonChapterCount: 0,
         chapterCount: 0,
         lastOpenedAt: null,
         createdAt,
@@ -664,8 +675,7 @@ export class ProjectRegistry {
         throw new AppError('INVALID_INPUT', '项目数据库无效')
       }
 
-      let chapterCount = 0
-      let wordCount = 0
+      let counts: ChapterCounts
       try {
         database = openSqlite(copiedDatabasePath)
         applyProjectMigrations(database)
@@ -682,9 +692,7 @@ export class ProjectRegistry {
           manifest.title
         )
 
-        const counts = readChapterCounts(database)
-        chapterCount = counts.chapterCount
-        wordCount = counts.wordCount
+        counts = readChapterCounts(database)
       } catch (error) {
         throw normalizeProjectDatabaseError(error)
       } finally {
@@ -706,12 +714,12 @@ export class ProjectRegistry {
       const manifestHash = createHash('sha256').update(manifestJson).digest('hex')
 
       this.library
-        .prepare<[string, string, string, string, string | null, number, number, string, string]>(
+        .prepare<[string, string, string, string, string | null, number, number, number, number, string, string]>(
           `INSERT INTO projects (
              id, name, folder_path, manifest_hash, genre, status, series_id, cover_path,
-             word_count, chapter_count, last_opened_at, created_at, updated_at,
-             schema_version, pinned, sort_order, last_error
-           ) VALUES (?, ?, ?, ?, ?, 'active', NULL, NULL, ?, ?, NULL, ?, ?, 1, 0, 0, NULL)`
+             word_count, chapter_count, canon_word_count, canon_chapter_count,
+             last_opened_at, created_at, updated_at, schema_version, pinned, sort_order, last_error
+           ) VALUES (?, ?, ?, ?, ?, 'active', NULL, NULL, ?, ?, ?, ?, NULL, ?, ?, 1, 0, 0, NULL)`
         )
         .run(
           id,
@@ -719,8 +727,10 @@ export class ProjectRegistry {
           folderPath,
           manifestHash,
           manifest.genre,
-          wordCount,
-          chapterCount,
+          counts.wordCount,
+          counts.chapterCount,
+          counts.canonWordCount,
+          counts.canonChapterCount,
           createdAt,
           createdAt
         )
@@ -731,8 +741,7 @@ export class ProjectRegistry {
         genre: manifest.genre,
         status: 'active',
         folderPath,
-        wordCount,
-        chapterCount,
+        ...counts,
         lastOpenedAt: null,
         createdAt,
         pinned: false
@@ -767,6 +776,7 @@ export class ProjectRegistry {
 
   private openProject(projectId: string, autoBackup: boolean): ProjectSummary {
     if (this.active?.projectId === projectId) {
+      this.refreshActiveCounts()
       return this.active.summary
     }
 
@@ -824,7 +834,8 @@ export class ProjectRegistry {
 
       const summary: ProjectSummary = { ...toSummary(row), lastOpenedAt: openedAt }
       this.active = { projectId, folderPath: row.folder_path, db: database, summary }
-      return summary
+      this.refreshActiveCounts()
+      return this.active.summary
     } catch (error) {
       // Any post-lock failure must not leak the DB handle or wedge the lock:
       // retries would otherwise see a false PROJECT_LOCKED until process exit.
@@ -861,6 +872,7 @@ export class ProjectRegistry {
     if (active === null) {
       return
     }
+    this.refreshActiveCounts()
     this.active = null
 
     try {
@@ -1043,42 +1055,45 @@ export class ProjectRegistry {
     }
 
     let database: SqliteDatabase | null = null
-    let chapterCount = 0
-    let wordCount = 0
+    let counts: ChapterCounts
     try {
       database = openSqlite(databasePath)
-      const counts = readChapterCounts(database)
-      chapterCount = counts.chapterCount
-      wordCount = counts.wordCount
+      counts = readChapterCounts(database)
     } catch (error) {
       throw normalizeProjectDatabaseError(error)
     } finally {
-      if (database !== null) {
-        try {
-          database.close()
-        } catch {
-          // Preserve any query failure.
-        }
+      database?.close()
+    }
+    return this.writeCounts(toSummary(row), counts)
+  }
+
+  private writeCounts(summary: ProjectSummary, counts: ChapterCounts): ProjectSummary {
+    this.library.prepare(
+      `UPDATE projects SET word_count = ?, chapter_count = ?, canon_word_count = ?,
+       canon_chapter_count = ?, updated_at = ? WHERE id = ?`
+    ).run(counts.wordCount, counts.chapterCount, counts.canonWordCount,
+      counts.canonChapterCount, this.now(), summary.id)
+    const updated = { ...summary, ...counts }
+    if (this.active?.projectId === summary.id) this.active.summary = updated
+    return updated
+  }
+
+  /** Update only at navigation boundaries, never inside a manuscript transaction. */
+  private refreshActiveCounts(): ChapterCounts | undefined {
+    if (!this.active) return
+    const { db, summary } = this.active
+    let counts: ChapterCounts | undefined
+    try {
+      counts = readChapterCounts(db)
+      if (counts.wordCount !== summary.wordCount || counts.chapterCount !== summary.chapterCount ||
+          counts.canonWordCount !== summary.canonWordCount ||
+          counts.canonChapterCount !== summary.canonChapterCount) {
+        this.writeCounts(summary, counts)
       }
+    } catch {
+      // A stale library cache can be retried on the next list, close or open.
     }
-
-    const updatedAt = this.now()
-    this.library
-      .prepare<[number, number, string, string]>(
-        'UPDATE projects SET word_count = ?, chapter_count = ?, updated_at = ? WHERE id = ?'
-      )
-      .run(wordCount, chapterCount, updatedAt, projectId)
-
-    const summary = toSummary({
-      ...row,
-      word_count: wordCount,
-      chapter_count: chapterCount,
-      updated_at: updatedAt
-    })
-    if (this.active?.projectId === projectId) {
-      this.active.summary = summary
-    }
-    return summary
+    return counts
   }
 
   /**
@@ -1517,7 +1532,12 @@ export class ProjectRegistry {
         this.library
           .prepare<[number, string]>('UPDATE projects SET schema_version = ? WHERE id = ?')
           .run(LATEST_PROJECT_SCHEMA_VERSION, projectId)
-        const summary = this.syncProjectSummary(projectId)
+        let summary = toSummary(projectRow)
+        try {
+          summary = this.syncProjectSummary(projectId)
+        } catch {
+          // The database swap succeeded. Opening the restored copy retries the cache.
+        }
         this.recordRestoreAudit({
           projectId,
           backupId: backupRow.id,

@@ -19,6 +19,7 @@ export class UiError extends Error {
  * `{ ok, data, error }` envelope or string channel names directly.
  */
 export interface UiApi {
+  saveBeforeUnload?: (input: IpcInput<'chapters:updateDraft'>) => boolean
   app: {
     getInfo(): Promise<IpcOutput<'app:getInfo'>>
     pickPath(input: IpcInput<'app:pickPath'>): Promise<IpcOutput<'app:pickPath'>>
@@ -104,6 +105,7 @@ export interface UiApi {
     deletePrice(input: IpcInput<'cost:deletePrice'>): Promise<IpcOutput<'cost:deletePrice'>>
   }
   budget: {
+    activity(input: IpcInput<'budget:activity'>): Promise<IpcOutput<'budget:activity'>>
     getGlobal(): Promise<IpcOutput<'budget:getGlobal'>>
     setGlobal(input: IpcInput<'budget:setGlobal'>): Promise<IpcOutput<'budget:setGlobal'>>
     getOverview(): Promise<IpcOutput<'budget:getOverview'>>
@@ -116,6 +118,7 @@ export interface UiApi {
   blueprint: {
     intake(input: IpcInput<'blueprint:intake'>): Promise<IpcOutput<'blueprint:intake'>>
     generate(input: IpcInput<'blueprint:generate'>): Promise<IpcOutput<'blueprint:generate'>>
+    resume(): Promise<IpcOutput<'blueprint:resume'>>
     get(): Promise<IpcOutput<'blueprint:get'>>
     approveAnchor(
       input: IpcInput<'blueprint:approveAnchor'>
@@ -123,6 +126,7 @@ export interface UiApi {
     updateAnchor(
       input: IpcInput<'blueprint:updateAnchor'>
     ): Promise<IpcOutput<'blueprint:updateAnchor'>>
+    addEntity(input: IpcInput<'blueprint:addEntity'>): Promise<IpcOutput<'blueprint:addEntity'>>
     updateEntity(
       input: IpcInput<'blueprint:updateEntity'>
     ): Promise<IpcOutput<'blueprint:updateEntity'>>
@@ -148,11 +152,13 @@ export interface UiApi {
   }
   chapters: {
     list(): Promise<IpcOutput<'chapters:list'>>
+    append(input: IpcInput<'chapters:append'>): Promise<IpcOutput<'chapters:append'>>
     get(input: IpcInput<'chapters:get'>): Promise<IpcOutput<'chapters:get'>>
     previewContext(
       input: IpcInput<'chapters:previewContext'>
     ): Promise<IpcOutput<'chapters:previewContext'>>
     generate(input: IpcInput<'chapters:generate'>): Promise<IpcOutput<'chapters:generate'>>
+    updateSummary(input: IpcInput<'chapters:updateSummary'>): Promise<IpcOutput<'chapters:updateSummary'>>
     updateDraft(
       input: IpcInput<'chapters:updateDraft'>
     ): Promise<IpcOutput<'chapters:updateDraft'>>
@@ -227,7 +233,7 @@ export interface UiApi {
  * Builds the UI API on top of a raw invoke function. Successful envelopes are
  * unwrapped; failed ones throw `UiError` carrying the application error code.
  */
-export function createUiApi(invoke: UiInvoke): UiApi {
+export function createUiApi(invoke: UiInvoke, saveBeforeUnload?: UiApi['saveBeforeUnload']): UiApi {
   async function call<K extends IpcChannel>(
     channel: K,
     payload: IpcInput<K>
@@ -240,6 +246,7 @@ export function createUiApi(invoke: UiInvoke): UiApi {
   }
 
   return {
+    saveBeforeUnload,
     app: {
       getInfo: () => call('app:getInfo', undefined),
       pickPath: (input) => call('app:pickPath', input)
@@ -293,6 +300,7 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       deletePrice: (input) => call('cost:deletePrice', input)
     },
     budget: {
+      activity: (input) => call('budget:activity', input),
       getGlobal: () => call('budget:getGlobal', undefined),
       setGlobal: (input) => call('budget:setGlobal', input),
       getOverview: () => call('budget:getOverview', undefined),
@@ -305,9 +313,11 @@ export function createUiApi(invoke: UiInvoke): UiApi {
     blueprint: {
       intake: (input) => call('blueprint:intake', input),
       generate: (input) => call('blueprint:generate', input),
+      resume: () => call('blueprint:resume', undefined),
       get: () => call('blueprint:get', undefined),
       approveAnchor: (input) => call('blueprint:approveAnchor', input),
       updateAnchor: (input) => call('blueprint:updateAnchor', input),
+      addEntity: (input) => call('blueprint:addEntity', input),
       updateEntity: (input) => call('blueprint:updateEntity', input),
       updateBibleEntry: (input) => call('blueprint:updateBibleEntry', input),
       updatePlanItem: (input) => call('blueprint:updatePlanItem', input),
@@ -319,9 +329,11 @@ export function createUiApi(invoke: UiInvoke): UiApi {
     },
     chapters: {
       list: () => call('chapters:list', undefined),
+      append: (input) => call('chapters:append', input),
       get: (input) => call('chapters:get', input),
       previewContext: (input) => call('chapters:previewContext', input),
       generate: (input) => call('chapters:generate', input),
+      updateSummary: (input) => call('chapters:updateSummary', input),
       updateDraft: (input) => call('chapters:updateDraft', input),
       commit: (input) => call('chapters:commit', input),
       analysis: (input) => call('chapters:analysis', input),

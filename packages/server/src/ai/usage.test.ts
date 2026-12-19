@@ -107,8 +107,8 @@ describe('UsageRepository', () => {
       cachedTokens: 3,
       costEstimate: 0,
       byFeature: [
-        { feature: 'generation', inputTokens: 3, outputTokens: 4, costEstimate: 0 },
-        { feature: 'review_l1', inputTokens: 15, outputTokens: 26, costEstimate: 0 }
+        { feature: 'generation', inputTokens: 3, outputTokens: 4, costEstimate: 0, unpricedCalls: 1 },
+        { feature: 'review_l1', inputTokens: 15, outputTokens: 26, costEstimate: 0, unpricedCalls: 2 }
       ]
     })
 
@@ -215,7 +215,7 @@ describe('UsageRepository', () => {
       costEstimate: 7.8,
       byFeature: [
         { feature: 'generation', inputTokens: 1_000_000, outputTokens: 0, costEstimate: 2 },
-        { feature: 'review_l1', inputTokens: 1_000_100, outputTokens: 500_100, costEstimate: 5.8 }
+        { feature: 'review_l1', inputTokens: 1_000_100, outputTokens: 500_100, costEstimate: 5.8, unpricedCalls: 1 }
       ]
     })
   })

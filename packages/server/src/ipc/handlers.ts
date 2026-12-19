@@ -28,6 +28,7 @@ import {
   ExportSnapshotInputSchema,
   PdfLayoutOptionsSchema,
   FactCorrectionRequestSchema,
+  BudgetActivitySchema,
   GlobalBudgetInputSchema,
   GlobalBudgetViewSchema,
   ImpactPreviewSchema,
@@ -258,7 +259,9 @@ const AnchorPatchSchema = z
   .object({
     title: z.string().min(1).optional(),
     description: z.string().optional(),
-    hardness: AnchorHardnessSchema.optional()
+    hardness: AnchorHardnessSchema.optional(),
+    targetChapterStart: z.number().int().positive().nullable().optional(),
+    targetChapterEnd: z.number().int().positive().nullable().optional()
   })
   .strict()
 const EntityPatchSchema = z
@@ -569,7 +572,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     // the stored retry policy, so routing, budgets, and retries compose.
     const resolveAi = async (feature: AiRoutingFeature): Promise<AiResolvedProvider> => {
       const resolved = await deps.aiSettings.resolveForFeature(feature, activeDb)
-      const guarded = guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId)
+      const guarded = guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId, feature, resolved.providerId)
       return {
         ...resolved,
         provider: retryAiProvider(guarded, () => deps.aiSettings.getMaxRetries())
@@ -931,9 +934,28 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     ),
 
     [IpcChannels.aiTestConnection]: handle(
-      ProviderIdInput,
+      ProviderIdInput.extend({ mode: z.enum(['generation', 'structured']).optional() }),
       ConnectionResultSchema,
-      (input) => deps.aiSettings.testConnection(input.providerId)
+      async (input) => {
+        if (!input.mode) return deps.aiSettings.testConnection(input.providerId)
+        const resolved = await deps.aiSettings.resolve(input.providerId)
+        const provider = guardAiProvider(resolved.provider, deps.budget, null, null, 'other', resolved.providerId)
+        const structured = input.mode === 'structured'
+        const label = structured ? '结构化输出' : '文本生成'
+        const schema = z.object({ ok: z.literal(true) }).strict()
+        try {
+          const result = await provider.generateObject({
+            probe: input.mode, model: resolved.model, schema, system: '连接测试',
+            prompt: structured ? '请只返回 {"ok":true}' : '请只回复 OK',
+            maxTokens: 64, signal: AbortSignal.timeout(20_000)
+          })
+          const ok = schema.safeParse(result.object).success
+          return { ok, message: ok ? label + '可用' : label + '未通过验证' }
+        } catch (error) {
+          if (error instanceof AppError && error.code === 'BUDGET_EXCEEDED') throw error
+          return { ok: false, message: label + '测试失败，请核对模型、权限和协议支持。' }
+        }
+      }
     ),
 
     [IpcChannels.aiDeleteProvider]: handle(
@@ -1036,6 +1058,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => deps.pricing.delete(input.model)
     ),
 
+    [IpcChannels.budgetActivity]: handle(
+      z.object({ scope: z.enum(['project', 'library']) }).strict(),
+      BudgetActivitySchema,
+      (input) => deps.budget.activity(input.scope === 'project' ? requireActiveProject().summary.id : undefined)
+    ),
+
     [IpcChannels.budgetGetGlobal]: handle(VoidInput, GlobalBudgetViewOutput, () =>
       deps.budget.getGlobal()
     ),
@@ -1088,6 +1116,15 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       })
     }),
 
+    [IpcChannels.blueprintResume]: handle(
+      VoidInput,
+      z.object({
+        seed: z.string(), attemptId: z.string().nullable(),
+        intake: BlueprintIntakeSchema.nullable(), directionId: z.string().nullable()
+      }).strict(),
+      () => getRuntime().repo.resume()
+    ),
+
     [IpcChannels.blueprintGet]: handle(VoidInput, NullableBlueprintSchema, () =>
       getRuntime().repo.get()
     ),
@@ -1102,6 +1139,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       UpdateAnchorInput,
       BlueprintViewSchema,
       (input) => getRuntime().repo.updateAnchor(input.id, input.patch)
+    ),
+
+    [IpcChannels.blueprintAddEntity]: handle(
+      z.object({
+        type: z.enum(['character', 'item']),
+        name: z.string().trim().min(1).max(100),
+        summary: z.string().trim().max(2000)
+      }).strict(),
+      BlueprintViewSchema,
+      (input) => getRuntime().repo.addEntity(input)
     ),
 
     [IpcChannels.blueprintUpdateEntity]: handle(
@@ -1150,6 +1197,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       getRuntime().repo.approve()
     ),
 
+    [IpcChannels.chaptersAppend]: handle(
+      z.object({ title: z.string().trim().min(1).max(200), summary: z.string().trim().max(2000) }).strict(),
+      ChapterListOutput,
+      ({ title, summary }) => {
+        assertNoActiveJob()
+        const { repo, chapterService } = getRuntime()
+        if (!repo.get()?.approved) throw new AppError('BLUEPRINT_NOT_READY', '请先批准蓝图')
+        return chapterService.append(title, summary)
+      }
+    ),
+
     [IpcChannels.chaptersList]: handle(VoidInput, ChapterListOutput, () =>
       getRuntime().chapterService.list()
     ),
@@ -1164,12 +1222,20 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => getRuntime().chapterService.previewContext(input.chapterId, input.instruction)
     ),
 
-    [IpcChannels.chaptersGenerate]: handle(ChapterInstructionInput, JobRecordSchema, (input) =>
-      getRuntime().chapterJobs.startGenerate(
-        input.instruction === undefined
-          ? { chapterId: input.chapterId }
-          : { chapterId: input.chapterId, instruction: input.instruction }
-      )
+    [IpcChannels.chaptersGenerate]: handle(
+      ChapterInstructionInput.extend({ regenerateRevisionId: z.string().min(1).optional() }),
+      JobRecordSchema,
+      (input) => getRuntime().chapterJobs.startGenerate(input)
+    ),
+
+    [IpcChannels.chaptersUpdateSummary]: handle(
+      ChapterCommitInput.extend({
+        expectedContent: z.string().max(200_000),
+        expectedSummary: z.string(),
+        summary: z.string().trim().min(1).max(4000)
+      }),
+      ChapterViewOutput,
+      (input) => getRuntime().chapterService.updateSummary(input)
     ),
 
     [IpcChannels.chaptersUpdateDraft]: handle(

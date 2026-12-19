@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { BlueprintResume } from '@novel-studio/core'
 import type { UiApi } from './lib/api'
 import { errorMessage } from './lib/errors'
 import { BackupPage } from './pages/BackupPage'
@@ -36,7 +37,9 @@ interface Banner {
 }
 
 export function App({ api }: { api: UiApi }) {
+  const [resume, setResume] = useState<(BlueprintResume & { id: string; title: string }) | null>(null)
   const [view, setView] = useState<AppView>('library')
+  const [generationJobId, setGenerationJobId] = useState<string | null>(null)
   const [activeChapterId, setActiveChapterId] = useState<string | null>(null)
   const [banner, setBanner] = useState<Banner | null>(null)
 
@@ -54,16 +57,23 @@ export function App({ api }: { api: UiApi }) {
     setBanner(null)
     setActiveChapterId(null)
     try {
-      await api.projects.open({ projectId })
+      const project = await api.projects.open({ projectId })
       const blueprint = await api.blueprint.get()
-      setView(blueprint !== null && blueprint.approved ? 'studio' : 'blueprint')
+      if (blueprint === null) {
+        const saved = await api.blueprint.resume()
+        setResume({ ...saved, id: project.id, title: project.name })
+        setView('new')
+        return
+      }
+      setView(blueprint.approved ? 'studio' : 'blueprint')
     } catch (error) {
       setBanner({ message: `无法打开项目：${errorMessage(error)}`, tone: 'danger' })
       setView('library')
     }
   }
 
-  function openChapter(chapterId: string) {
+  function openChapter(chapterId: string, jobId?: string) {
+    setGenerationJobId(jobId ?? null)
     setActiveChapterId(chapterId)
     navigate('chapter')
   }
@@ -91,7 +101,10 @@ export function App({ api }: { api: UiApi }) {
         {bannerNode}
         <LibraryPage
           api={api}
-          onNew={() => navigate('new')}
+          onNew={() => {
+            setResume(null)
+            navigate('new')
+          }}
           onImport={() => navigate('import')}
           onOpen={(projectId) => {
             void openProject(projectId)
@@ -107,6 +120,7 @@ export function App({ api }: { api: UiApi }) {
       <>
         {bannerNode}
         <NewProjectPage
+          resume={resume}
           api={api}
           onCancel={backToLibrary}
           onComplete={() => {
@@ -226,7 +240,7 @@ export function App({ api }: { api: UiApi }) {
     return (
       <>
         {bannerNode}
-        <ChapterPage api={api} chapterId={activeChapterId} onBack={() => navigate('studio')} />
+        <ChapterPage api={api} generationJobId={generationJobId} chapterId={activeChapterId} onBack={() => navigate('studio')} />
       </>
     )
   }

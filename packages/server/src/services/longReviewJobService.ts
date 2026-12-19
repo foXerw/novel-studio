@@ -123,10 +123,11 @@ export class LongReviewJobService {
   }
 
   private recordUsage(
-    resolved: { model: string; providerId: string },
+    resolved: { provider: AiProvider; model: string; providerId: string },
     usage: AiGenerationUsage,
     feature: 'review_l2' | 'review_l3'
   ): void {
+    if (resolved.provider.recordsUsage) return
     this.usage.record({
       projectId: this.projectId,
       feature,

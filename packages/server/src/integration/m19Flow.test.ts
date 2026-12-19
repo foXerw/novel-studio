@@ -185,6 +185,30 @@ async function configure(env: M19Environment): Promise<string> {
 }
 
 describe('M19 AI retry policy flow', () => {
+  it('only sends fixed probe text on explicit request and records it outside the book', async () => {
+    const env = createEnvironment()
+    try {
+      const projectId = await configure(env)
+      const test = env.handlers[IpcChannels.aiTestConnection]
+      expect(await test({ providerId: 'p1' })).toMatchObject({ ok: true, data: { ok: true } })
+      expect(env.provider.attempts).toBe(0)
+      env.provider.inner.enqueue({ ok: true }, { inputTokens: 4, outputTokens: 1 })
+      env.provider.inner.enqueue({ ok: false }, { inputTokens: 6, outputTokens: 3 })
+      expect(await test({ providerId: 'p1', mode: 'generation' })).toMatchObject({ data: { ok: true } })
+      expect(await test({ providerId: 'p1', mode: 'structured' })).toMatchObject({ data: { ok: false } })
+      expect(env.provider.inner.calls.map(call => call.prompt)).toEqual(['请只回复 OK', '请只返回 {"ok":true}'])
+      expect(env.usage.list(projectId)).toEqual([])
+      const result = await env.handlers[IpcChannels.budgetActivity]({ scope: 'library' })
+      expect(result).toMatchObject({ ok: true, data: { unpriced: 2, attempts: [
+        { kind: '结构测试', outcome: 'invalid', inputTokens: 6, cost: null },
+        { kind: '生成测试', outcome: 'success', inputTokens: 4, cost: null }
+      ] } })
+      expect(JSON.stringify(result)).not.toMatch(/请只|sk-m19/)
+    } finally {
+      disposeEnvironment(env)
+    }
+  })
+
   it('does not retry by default, retries transient failures per stored policy, persists it, and never retries auth failures', async () => {
     const env = createEnvironment()
     try {
@@ -244,6 +268,13 @@ describe('M19 AI retry policy flow', () => {
       const thirdDone = await waitForJob(env.handlers, third.id, 'error')
       expect(thirdDone.status).toBe('error')
       expect(env.provider.attempts).toBe(5)
+      const activity = await env.handlers[IpcChannels.budgetActivity]({ scope: 'project' })
+      expect(activity).toMatchObject({ ok: true, data: { attempts: [
+        { outcome: 'rejected' },
+        { outcome: 'success', kind: '首次请求 · 重试 2', feature: 'blueprint' },
+        { outcome: 'failed', kind: '首次请求 · 重试 1' },
+        { outcome: 'timeout' }, { outcome: 'timeout' }
+      ] } })
       expect(env.usage.list(projectId)).toHaveLength(1)
     } finally {
       disposeEnvironment(env)

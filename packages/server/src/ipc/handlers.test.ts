@@ -1363,9 +1363,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 85 contracted channels', () => {
+  it('registers every contracted channel exactly once', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(102)
+    expect(channels).toHaveLength(107)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')
@@ -1459,6 +1459,22 @@ describe('createIpcHandlers', () => {
       providers: Array<{ hasKey: boolean; keyMask: string | null }>
     }
     expect(view.providers[0]).toMatchObject({ hasKey: true, keyMask: 'sk-…3456' })
+  })
+
+  it('adds a missing character once without replacing the existing blueprint', async () => {
+    const repo = new BlueprintRepository(fixture.activeDb)
+    const plan = repo.saveDraft(CHAPTER_BLUEPRINT)
+    const add = fixture.handlers[IpcChannels.blueprintAddEntity]
+    const actor = { name: '父亲', type: 'character' as const, summary: '失明的放映员' }
+    expect(await add(actor)).toMatchObject({ ok: true, data: { entities: [actor] } })
+    const id = repo.get()!.entities[0]!.id
+    expect(await add({ ...actor, name: ' 父亲 ' })).toMatchObject({ ok: false })
+    expect(await add({ ...actor, type: 'item', name: '铜钥匙' })).toMatchObject({ ok: true })
+    expect(repo.get()!.entities.map((item) => item.id)).toContain(id)
+    expect(repo.get()!.planItems).toEqual(plan.planItems)
+    repo.approveAnchor(plan.anchors[0]!.id)
+    repo.approve()
+    expect(await add({ ...actor, name: '阿棠' })).toMatchObject({ ok: false })
   })
 
   it('maps BLUEPRINT_NOT_READY from the blueprint service', async () => {
@@ -1917,6 +1933,24 @@ describe('createIpcHandlers', () => {
     )
   })
 
+  it('recovers only the latest wizard attempt and falls back to the saved seed', async () => {
+    const resume = () => fixture.handlers[IpcChannels.blueprintResume](undefined)
+    const seed = '窗外的风'
+    const direction = { id: 'rain', title: '雨', tone: '轻松', summary: '一场雨' }
+    const intake = { premise: '雨夜', anchors: [], gaps: [], directions: [direction] }
+    fixture.activeDb.prepare('UPDATE project SET seed_text=?').run(seed)
+    expect(await resume()).toMatchObject({ ok: true, data: { seed, intake: null } })
+    const job = fixture.jobRepo.create({ type: 'blueprint', targetType: 'intake', inputJson: JSON.stringify({ seed }) })
+    fixture.jobRepo.update(job.id, { status: 'done', outputJson: JSON.stringify(intake) })
+    expect(await resume()).toMatchObject({ data: { seed, intake, directionId: null } })
+    const failed = fixture.jobRepo.create({ type: 'blueprint', targetType: 'generate', inputJson: JSON.stringify({ intake, direction }) })
+    fixture.jobRepo.update(failed.id, { status: 'error' })
+    expect(await resume()).toMatchObject({ data: { seed, intake, directionId: 'rain' } })
+    fixture.jobRepo.create({ type: 'blueprint', targetType: 'intake', inputJson: 'bad' })
+    expect(await resume()).toMatchObject({ data: { seed, intake: null } })
+    expect(countJobs(fixture.activeDb)).toBe(3)
+  })
+
   it('returns the empty blueprint as null for a fresh project', async () => {
     const result = await fixture.handlers[IpcChannels.blueprintGet](undefined)
     expect(result).toEqual({ ok: true, data: null })
@@ -2176,6 +2210,28 @@ describe('createIpcHandlers', () => {
     })
     expect(reopened).toEqual({ ok: true, data: fixture.project })
     expect(fixture.registry.activeProject?.summary.id).toBe(fixture.project.id)
+  })
+
+  it('appends to an approved empty volume without reopening or renumbering earlier chapters', async () => {
+    const append = fixture.handlers[IpcChannels.chaptersAppend]
+    const input = { title: ' 第一章 ', summary: '钥匙' }
+    expect(await append(input)).toMatchObject({ ok: false, error: { code: 'BLUEPRINT_NOT_READY' } })
+    const repo = new BlueprintRepository(fixture.activeDb)
+    const view = repo.saveDraft(CHAPTER_BLUEPRINT)
+    repo.approveAnchor(view.anchors[0]!.id)
+    repo.approve()
+    expect(await append({ ...input, title: '  ' })).toEqual(INVALID_INPUT)
+    const first = await append(input)
+    expect(first).toMatchObject({ ok: true, data: [{ title: '第一章', order: 1 }] })
+    const chapters = new ChapterRepository(fixture.activeDb)
+    const original = chapters.list()[0]!
+    expect(chapters.get(original.id).plan.summary).toBe('钥匙')
+    expect(await append({ ...input, title: '第二章' })).toMatchObject({
+      ok: true, data: [original, { title: '第二章', order: 2, volumeId: original.volumeId }]
+    })
+    expect(repo.get()?.approved).toBe(true)
+    expect(chapters.materializeFromPlan()).toBe(0)
+    expect(chapters.list()).toHaveLength(2)
   })
 
   it('materializes approved chapters lazily through chapters:list', async () => {
@@ -2543,6 +2599,29 @@ describe('createIpcHandlers', () => {
     expect(countJobs(fixture.activeDb)).toBe(0)
   })
 
+  it('corrects only a ready current draft summary and guards stale edits without new jobs', async () => {
+    fixture.seedChapter('p1')
+    const repo = new ChapterRepository(fixture.activeDb)
+    const draft = repo.createDraft('p1', { content: '阿棠开柜。', summary: '许青开柜。' }, DRAFT_META)
+    const revisionId = draft.revision!.id
+    const input = {
+      chapterId: 'p1', revisionId, expectedContent: '阿棠开柜。',
+      expectedSummary: '许青开柜。', summary: '阿棠用钥匙开柜。'
+    }
+    const correct = fixture.handlers[IpcChannels.chaptersUpdateSummary]
+    expect(await correct(input)).toMatchObject({ ok: false })
+    markAnalysisReady(fixture.activeDb, 'p1', revisionId)
+    expect(await correct({ ...input, expectedContent: '旧正文' })).toMatchObject({ ok: false })
+    expect(await correct({ ...input, summary: '  ' })).toMatchObject({ ok: false })
+    expect(await correct(input)).toMatchObject({
+      ok: true, data: { summary: input.summary, revision: { id: revisionId, analysisStatus: 'ready', content: input.expectedContent } }
+    })
+    expect(await correct({ ...input, summary: '晚到的版本' })).toMatchObject({ ok: false })
+    expect(repo.commit('p1', revisionId).summary).toBe(input.summary)
+    expect(await correct({ ...input, expectedSummary: input.summary })).toMatchObject({ ok: false })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+  })
+
   it('updates and commits a draft through IPC', async () => {
     fixture.seedChapter('p1')
     const chapterRepo = new ChapterRepository(fixture.activeDb)
@@ -2565,6 +2644,7 @@ describe('createIpcHandlers', () => {
       }
     })
     // The autosave made analysis stale; commit requires a ready analysis.
+    fixture.activeDb.prepare("UPDATE summaries SET content = '第二稿摘要。' WHERE status='draft' AND content=''").run()
     markAnalysisReady(fixture.activeDb, 'p1', revisionId)
 
     const committed = await fixture.handlers[IpcChannels.chaptersCommit]({
@@ -4786,6 +4866,7 @@ describe('createIpcHandlers', () => {
     const secondDraftId = started.revision!.id
     chapters.updateDraft('c1', secondDraftId, '第二版正文。')
     markAnalysisReady(fixture.activeDb, 'c1', secondDraftId)
+    fixture.activeDb.prepare("UPDATE summaries SET content = '第二稿摘要。' WHERE status='draft' AND content=''").run()
     const committed = chapters.commit('c1', secondDraftId)
     const secondRevisionId = committed.revision!.id
 

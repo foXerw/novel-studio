@@ -260,6 +260,8 @@ interface RenderEditorOptions {
   canon?: boolean
   view?: ChapterView
   get?: UiApi['chapters']['get']
+  generationJobId?: string
+  updateSummary?: UiApi['chapters']['updateSummary']
   updateDraft?: UiApi['chapters']['updateDraft']
   commit?: UiApi['chapters']['commit']
   analysis?: UiApi['chapters']['analysis']
@@ -353,6 +355,7 @@ function renderEditor(options: RenderEditorOptions = {}) {
     chapters: {
       get,
       updateDraft,
+      updateSummary: options.updateSummary,
       commit,
       analysis,
       analyze,
@@ -370,7 +373,7 @@ function renderEditor(options: RenderEditorOptions = {}) {
   })
   const onBack = vi.fn()
 
-  const result = render(<ChapterPage api={api} chapterId="chapter-1" onBack={onBack} />)
+  const result = render(<ChapterPage api={api} generationJobId={options.generationJobId} chapterId="chapter-1" onBack={onBack} />)
 
   return {
     api,
@@ -636,6 +639,30 @@ describe('ChapterPage', () => {
     expect(screen.getByLabelText('正文')).toHaveValue('第二次修改。')
   })
 
+  it('flushes the last keystroke on unload and prevents closing on a rejected write', async () => {
+    const { api } = renderEditor()
+    const editor = await screen.findByLabelText('正文')
+    const save = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    api.saveBeforeUnload = save
+    const unload = () => fireEvent(window, new Event('beforeunload', { cancelable: true }))
+    expect(unload()).toBe(true)
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.change(editor, { target: { value: '最后一个字' } })
+    expect(unload()).toBe(false)
+    expect(save).toHaveBeenCalledWith({ chapterId: 'chapter-1', revisionId: 'rev-1', content: '最后一个字' })
+    expect(editor).toHaveValue('最后一个字')
+    expect(unload()).toBe(true)
+  })
+
+  it('saves immediately with Ctrl+S without leaving the chapter', async () => {
+    const { updateDraft, onBack } = renderEditor()
+    fireEvent.change(await screen.findByLabelText('正文'), { target: { value: '手动保存' } })
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    expect(updateDraft).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('已保存')).toBeInTheDocument()
+    expect(onBack).not.toHaveBeenCalled()
+  })
+
   it('flushes pending edits before returning to the studio', async () => {
     const { updateDraft, onBack } = renderEditor()
 
@@ -812,6 +839,47 @@ describe('ChapterPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '展开' }))
     expect(await screen.findByText('L0 问题 0')).toBeInTheDocument()
+  })
+
+  it('lets authors edit and cancel analysis after automatic draft handoff', async () => {
+    const jobsCancel = vi.fn(async () => makeJob({ id: 'live', status: 'cancelled' }))
+    renderEditor({
+      view: draftView(DRAFT_CONTENT, 'running'),
+      generationJobId: 'live',
+      jobsGet: async () => makeJob({ id: 'live', type: 'generation', status: 'running', progress: 0.6 }),
+      jobsCancel
+    })
+    expect(await screen.findByText(/正文已保存，正在分析/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('正文'), { target: { value: '改后' } })
+    fireEvent.click(screen.getByRole('button', { name: '取消分析' }))
+    await waitFor(() => expect(jobsCancel).toHaveBeenCalledWith({ jobId: 'live' }))
+    expect(screen.getByLabelText('正文')).toHaveValue('改后')
+  })
+
+  it('saves an author correction without regenerating or mutating the chapter', async () => {
+    const updateSummary = vi.fn(async () => ({ ...draftView(), summary: '阿棠接过钥匙。' }))
+    const { updateDraft, analyze } = renderEditor({ updateSummary })
+    fireEvent.click(await screen.findByRole('button', { name: '修改摘要' }))
+    expect(screen.getByRole('button', { name: '定稿' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('修订摘要'), { target: { value: '阿棠接过钥匙。' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存摘要' }))
+    expect(await screen.findByText('阿棠接过钥匙。', { selector: 'p' })).toBeInTheDocument()
+    expect(updateSummary).toHaveBeenCalledWith({
+      chapterId: 'chapter-1', revisionId: 'rev-1', expectedContent: DRAFT_CONTENT,
+      expectedSummary: draftView().summary, summary: '阿棠接过钥匙。'
+    })
+    expect(updateDraft).not.toHaveBeenCalled()
+    expect(analyze).not.toHaveBeenCalled()
+  })
+
+  it('explains an empty analysis after filtering without declaring continuity verified', async () => {
+    renderEditor({ analysis: async () => readyAnalysis({
+      quality: { extracted: 9, badQuote: 5, badReference: 4, badRole: 0 },
+      candidates: { total: 0, pending: 0, accepted: 0, rejected: 0 }
+    }) })
+    expect(await screen.findByText('提取 9 条，过滤 9 条，审阅列表 0 条')).toBeInTheDocument()
+    expect(screen.getByText(/没有可审阅的记录/)).toBeInTheDocument()
+    expect(screen.queryByText(/L0 校验通过/)).not.toBeInTheDocument()
   })
 
   it('enables commit when analysis is ready with no blockers and a summary exists', async () => {

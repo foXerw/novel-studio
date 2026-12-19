@@ -1,5 +1,6 @@
 import {
   AppError,
+  DRAFT_SAVED_PROGRESS,
   type AiRoutingFeature,
   type ChapterGenerateInput,
   type JobRecord
@@ -57,7 +58,16 @@ export class ChapterJobService {
       throw new AppError('INVALID_INPUT', '已定稿章节不能重新生成')
     }
 
-    const jobInput = instruction === undefined ? { chapterId } : { chapterId, instruction }
+    // A stale studio or a lost job response must not generate over a saved draft.
+    const draftId = view.revision?.status === 'draft' ? view.revision.id : undefined
+    if (input.regenerateRevisionId !== draftId) {
+      throw new AppError('INVALID_INPUT', '已有草稿，请打开草稿重新分析，无需再次生成正文')
+    }
+    if (this.jobs.hasLiveActive()) {
+      throw new AppError('JOB_RUNNING', '请等待当前任务完成')
+    }
+
+    const jobInput = { chapterId, instruction, regenerateRevisionId: draftId }
 
     return this.jobs.start(
       'generation',
@@ -75,12 +85,12 @@ export class ChapterJobService {
           signal: ctx.signal,
           onUsage: (usage) => this.recordUsage(resolved, usage, 'generation')
         })
-        ctx.progress(0.6)
 
         if (generated.revision === null) {
           throw new AppError('INTERNAL', '章节草稿未保存')
         }
         const revisionId = generated.revision.id
+        ctx.progress(DRAFT_SAVED_PROGRESS)
 
         // Extraction is routed separately from generation: a job may draft
         // with a strong model and analyze with a cheaper one.
@@ -108,10 +118,11 @@ export class ChapterJobService {
   }
 
   private recordUsage(
-    resolved: { model: string; providerId: string },
+    resolved: { provider: AiProvider; model: string; providerId: string },
     usage: AiGenerationUsage,
     feature: 'generation' | 'extraction'
   ): void {
+    if (resolved.provider.recordsUsage) return
     this.usage.record({
       projectId: this.projectId,
       feature,

@@ -236,7 +236,7 @@ export function AiProviderForm({
           {saving ? '保存中…' : '保存设置'}
         </Button>
         <Button onClick={onTest} disabled={testDisabled}>
-          {testing ? '测试中…' : '测试连接'}
+          {testing ? '测试中…' : '检查模型列表'}
         </Button>
         <Button variant="ghost" onClick={onRequestClear} disabled={clearDisabled}>
           {clearing ? '清除中…' : '清除密钥'}

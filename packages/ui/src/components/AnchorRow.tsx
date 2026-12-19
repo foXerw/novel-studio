@@ -1,9 +1,9 @@
-import type { AnchorHardness, AnchorRow as AnchorRowData } from '@novel-studio/core'
+import type { AnchorWindow, AnchorHardness, AnchorRow as AnchorRowData } from '@novel-studio/core'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { Badge } from './Badge'
 import { Button } from './Button'
 
-export interface AnchorPatch {
+export interface AnchorPatch extends AnchorWindow {
   title: string
   description: string
   hardness: AnchorHardness
@@ -33,6 +33,8 @@ export function AnchorRow({ anchor, disabled, busy, onApprove, onSave }: AnchorR
   const [title, setTitle] = useState(anchor.title)
   const [description, setDescription] = useState(anchor.description)
   const [hardness, setHardness] = useState<AnchorHardness>(anchor.hardness)
+  const [start, setStart] = useState('')
+  const [end, setEnd] = useState('')
   const [saving, setSaving] = useState(false)
   const [fieldError, setFieldError] = useState<string | null>(null)
 
@@ -45,6 +47,8 @@ export function AnchorRow({ anchor, disabled, busy, onApprove, onSave }: AnchorR
   const actionsDisabled = disabled || busy || saving
 
   function startEditing() {
+    setStart(String(anchor.targetChapterStart ?? ''))
+    setEnd(String(anchor.targetChapterEnd ?? ''))
     setTitle(anchor.title)
     setDescription(anchor.description)
     setHardness(anchor.hardness)
@@ -65,12 +69,20 @@ export function AnchorRow({ anchor, disabled, busy, onApprove, onSave }: AnchorR
       return
     }
 
+    const from = start ? Number(start) : null
+    const to = end ? Number(end) : null
+    if (from != null && to != null && from > to) {
+      setFieldError('截止章不得早于生效章')
+      return
+    }
     setFieldError(null)
     setSaving(true)
     const saved = await onSave(anchor.id, {
       title: trimmedTitle,
       description: description.trim(),
-      hardness
+      hardness,
+      ...(from !== (anchor.targetChapterStart ?? null) ? { targetChapterStart: from } : {}),
+      ...(to !== (anchor.targetChapterEnd ?? null) ? { targetChapterEnd: to } : {})
     })
     setSaving(false)
     if (saved) {
@@ -134,6 +146,18 @@ export function AnchorRow({ anchor, disabled, busy, onApprove, onSave }: AnchorR
             </select>
           </label>
 
+          <label className="anchor-field">
+            <span>生效章</span>
+            <input type="number" min={1} step={1} placeholder="从第一章" value={start}
+              onChange={event => setStart(event.target.value)} />
+          </label>
+          <label className="anchor-field">
+            <span>截止章</span>
+            <input type="number" min={1} step={1} placeholder="不限" value={end}
+              onChange={event => setEnd(event.target.value)} />
+          </label>
+          <p className="anchor-row-description">全书连续编号，包含起止章。生效前仅允许铺垫。</p>
+
           {fieldError ? (
             <p className="anchor-field-error" role="alert">
               {fieldError}
@@ -161,6 +185,9 @@ export function AnchorRow({ anchor, disabled, busy, onApprove, onSave }: AnchorR
             </Badge>
           </div>
 
+          <p className="anchor-row-description">
+            第 {anchor.targetChapterStart ?? 1} 章起 · {anchor.targetChapterEnd ? '至第 ' + anchor.targetChapterEnd + ' 章' : '不限截止章'}
+          </p>
           {anchor.description.length > 0 ? (
             <p className="anchor-row-description">{anchor.description}</p>
           ) : (

@@ -46,7 +46,7 @@ describe('librarySchema', () => {
   it('bundles the library migration SQL for packaged builds', () => {
     // R9: the SQL is imported with `?raw` so it ships inside `out/main/index.js`;
     // there is no migrations directory next to the packaged entry point.
-    expect(LIBRARY_MIGRATIONS).toHaveLength(5)
+    expect(LIBRARY_MIGRATIONS).toHaveLength(7)
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE projects')
     expect(LIBRARY_MIGRATIONS[0].sql).toContain('CREATE TABLE backups')
     expect(LIBRARY_MIGRATIONS[1]).toMatchObject({
@@ -128,7 +128,9 @@ describe('librarySchema', () => {
         { version: 2, description: 'exports' },
         { version: 3, description: 'story doctor usage' },
         { version: 4, description: 'backup pin pre restore' },
-        { version: 5, description: 'restore audit' }
+        { version: 5, description: 'restore audit' },
+        { version: 6, description: 'canon counts' },
+        { version: 7, description: 'ai attempts' }
       ])
 
       const now = new Date().toISOString()
@@ -466,7 +468,9 @@ describe('librarySchema', () => {
         { version: 2, description: 'exports' },
         { version: 3, description: 'story doctor usage' },
         { version: 4, description: 'backup pin pre restore' },
-        { version: 5, description: 'restore audit' }
+        { version: 5, description: 'restore audit' },
+        { version: 6, description: 'canon counts' },
+        { version: 7, description: 'ai attempts' }
       ])
       expect(
         sqlite
@@ -571,6 +575,45 @@ describe('librarySchema', () => {
     }
   })
 
+  it('upgrades v5 in place and can retry an interrupted counts migration', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'studio-counts-'))
+    const db = openSqlite(join(dir, 'library.db'))
+    try {
+      applyMigrationList(db, LIBRARY_MIGRATIONS.slice(0, 5), 'library')
+      db.exec("INSERT INTO projects (id, name, folder_path, created_at, updated_at, word_count) VALUES ('old', '书', '/old', 'a', 'a', 120)")
+      const migration = LIBRARY_MIGRATIONS[5]!
+      expect(() => applyMigrationList(db, [{ ...migration, sql: migration.sql + 'INVALID' }], 'library')).toThrow()
+      expect(db.prepare('SELECT * FROM projects').get()).not.toHaveProperty('canon_word_count')
+      applyLibraryMigrations(db)
+      expect(db.prepare('SELECT * FROM projects').get()).toMatchObject({
+        id: 'old', word_count: 120, canon_word_count: null, canon_chapter_count: null
+      })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rolls back v7 and upgrades v6 with existing usage intact', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'studio-attempts-'))
+    const db = openSqlite(join(dir, 'library.db'))
+    try {
+      applyMigrationList(db, LIBRARY_MIGRATIONS.slice(0, 6), 'library')
+      db.exec(`INSERT INTO usage_ledger
+        (id, feature, input_tokens, output_tokens, cached_tokens, cost_estimate, created_at)
+        VALUES ('old', 'generation', 42, 1, 0, 3.2, '2026-12-01')`)
+      const migration = LIBRARY_MIGRATIONS[6]!
+      expect(() => applyMigrationList(db, [{ ...migration, sql: migration.sql + 'INVALID' }], 'library')).toThrow()
+      expect(db.pragma('table_info(ai_attempts)')).toEqual([])
+      applyLibraryMigrations(db)
+      expect(db.prepare('SELECT * FROM ai_attempts').all()).toEqual([])
+      expect(db.prepare('SELECT * FROM usage_ledger').get()).toMatchObject({ id: 'old', cost_estimate: 3.2 })
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('refuses a library database written by a newer schema', () => {
     const fixture = createLibraryFixture()
     try {
@@ -578,7 +621,7 @@ describe('librarySchema', () => {
         .prepare<[number, string, string]>(
           'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
         )
-        .run(6, 'future', new Date().toISOString())
+        .run(8, 'future', new Date().toISOString())
       let error: unknown
       try {
         applyLibraryMigrations(fixture.sqlite)
@@ -587,7 +630,7 @@ describe('librarySchema', () => {
       }
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect((error as AppError).message).toContain('版本 6')
+      expect((error as AppError).message).toContain('版本 8')
       expect(
         fixture.sqlite
           .prepare<[], { version: number }>(
@@ -595,7 +638,7 @@ describe('librarySchema', () => {
           )
           .all()
           .map((row) => row.version)
-      ).toEqual([1, 2, 3, 4, 5, 6])
+      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     } finally {
       dispose(fixture)
     }

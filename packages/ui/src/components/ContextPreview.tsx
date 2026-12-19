@@ -104,15 +104,24 @@ export function ContextPreview({
         </button>
       </div>
 
+      {preview.warnings?.map((warning, index) => (
+        <p className="context-dropped" key={index}>{warning}</p>
+      ))}
       {open ? (
         <div id={bodyId} className="context-preview-body">
+          <p className="studio-hint">展开各项查看原文。标记为已丢弃的内容不会用于本次写作。请人工核对同义改写的剧透。</p>
           <ul className="context-sections">
             {preview.sections.map((section) => (
               <li
                 key={section.id}
                 className={section.included ? 'context-section' : 'context-section dropped'}
               >
-                <span className="context-section-label">{section.label}</span>
+                <details className="context-section-label">
+                  <summary>{section.label}</summary>
+                  <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {section.content || '本章没有生效的条目'}
+                  </p>
+                </details>
                 <span className="context-section-tokens">
                   约 {formatTokens(section.estimatedTokens)} tokens
                 </span>

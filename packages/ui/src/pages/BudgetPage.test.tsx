@@ -120,9 +120,9 @@ describe('BudgetPage', () => {
     renderBudget({ getOverview: async () => OVERVIEW })
 
     expect(await screen.findByText('本月（2026-12）')).toBeInTheDocument()
-    expect(screen.getByText('项目本月花费 ¥12.50')).toBeInTheDocument()
+    expect(screen.getByText('项目本月已计价估算 ¥12.50')).toBeInTheDocument()
     expect(screen.getByText('有效预算 ¥50.00')).toBeInTheDocument()
-    expect(screen.getByText('全局本月花费 ¥30.00')).toBeInTheDocument()
+    expect(screen.getByText('全书库本月已计价估算 ¥30.00')).toBeInTheDocument()
     expect(screen.getByText('本月 Token 使用 40,000')).toBeInTheDocument()
     expect(screen.getByText('有效 Token 上限 1,000,000')).toBeInTheDocument()
     expect(screen.getByText('超预算处理：提醒模式')).toBeInTheDocument()
@@ -238,6 +238,35 @@ describe('BudgetPage', () => {
     expect(within(features).getByText('¥5.80')).toBeInTheDocument()
   })
 
+  it('distinguishes held estimates and missing usage from reported tokens', async () => {
+    const activity = vi.fn<UiApi['budget']['activity']>(async () => ({
+      month: '2026-12', spent: 0, unpriced: 0, limit: 10, held: 6,
+      attempts: [{
+        id: '1', createdAt: '2026-12-08T08:00:00Z', feature: 'generation', providerId: 'p',
+        model: 'm', kind: '首次请求', outcome: 'timeout', projectName: '甲', quote: 6,
+        inputTokens: null, outputTokens: null, cachedTokens: null, cost: null, held: 6
+      }]
+    }))
+    render(<BudgetPage api={mockApi({ budget: { activity } })} onBack={vi.fn()} />)
+    const summary = await screen.findByText('当前项目最近 50 次请求')
+    fireEvent.click(summary)
+    expect(activity).toHaveBeenCalledWith({ scope: 'project' })
+    const details = summary.closest('details')!
+    expect(details).toHaveTextContent('超时')
+    expect(details).toHaveTextContent('用量未知')
+    expect(details).toHaveTextContent('预留 ¥6')
+    expect(details).not.toHaveTextContent('¥0')
+  })
+
+  it('labels unpriced calls instead of displaying them as free', async () => {
+    renderBudget({ getOverview: async () => makeBudgetOverviewView({
+      unpricedCalls: 1, projectSpent: 0,
+      byFeature: [makeBudgetFeatureCost({ inputTokens: 10, costEstimate: 0, unpricedCalls: 1 })]
+    }) })
+    expect(await screen.findByText('项目本月已计价估算 无法估价')).toBeInTheDocument()
+    expect(screen.getByText('无法估价')).toBeInTheDocument()
+  })
+
   it('shows an empty state when there is no usage this month', async () => {
     renderBudget({ getOverview: async () => makeBudgetOverviewView({ byFeature: [] }) })
 
@@ -256,9 +285,9 @@ describe('BudgetPage', () => {
 
     expect(screen.getByLabelText('项目月度预算（元）')).toHaveValue('')
     expect(screen.getByLabelText('项目月度 Token 上限（tokens）')).toHaveValue('')
-    expect(screen.getByText('当前全局预算未设置限制。 项目预算留空时跟随全局预算。')).toBeInTheDocument()
-    expect(screen.getByText('当前全局 Token 上限未设置，项目 Token 上限留空时跟随全局。')).toBeInTheDocument()
-    expect(screen.getByText('模型价格与全局预算可在书库“设置”中修改。')).toBeInTheDocument()
+    expect(screen.getByText('当前项目默认预算未设置限制。 项目预算留空时跟随项目默认预算。')).toBeInTheDocument()
+    expect(screen.getByText('当前项目默认 Token 上限未设置，项目 Token 上限留空时跟随默认值。')).toBeInTheDocument()
+    expect(screen.getByText('模型价格与项目默认预算可在书库“设置”中修改。')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '保存项目预算' }))
     await waitFor(() =>
@@ -322,9 +351,9 @@ describe('BudgetPage', () => {
       saveProject
     })
     await screen.findByText('本月（2026-12）')
-    expect(screen.getByText('当前全局预算为每月 ¥100.00。 项目预算留空时跟随全局预算。')).toBeInTheDocument()
+    expect(screen.getByText('当前项目默认预算为每月 ¥100.00。 项目预算留空时跟随项目默认预算。')).toBeInTheDocument()
     expect(
-      screen.getByText('当前全局 Token 上限为每月 500,000 tokens，项目 Token 上限留空时跟随全局。')
+      screen.getByText('当前项目默认 Token 上限为每月 500,000 tokens，项目 Token 上限留空时跟随默认值。')
     ).toBeInTheDocument()
     expect(screen.getByLabelText('项目月度 Token 上限（tokens）')).toHaveValue('')
 

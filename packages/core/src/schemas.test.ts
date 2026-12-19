@@ -776,6 +776,24 @@ describe('BlueprintDraftSchema', () => {
     expect(BlueprintDraftSchema.parse(validDraft)).toEqual(validDraft)
   })
 
+  it('normalizes only omitted chapter children without mutating the model response', () => {
+    const volume = validDraft.plan[0]!
+    const leaf: Partial<(typeof volume.children)[number]> = { ...volume.children[0] }
+    delete leaf.children
+    const response = { ...validDraft, plan: [{ ...volume, children: [leaf] }] }
+    expect(BlueprintDraftSchema.parse(response)).toEqual(validDraft)
+    expect(leaf).not.toHaveProperty('children')
+    for (const level of ['volume', 'arc', 'invalid']) {
+      expect(DraftPlanItemSchema.safeParse({ ...leaf, level }).success).toBe(false)
+    }
+    for (const children of [null, {}, false, '[]', [null]]) {
+      expect(DraftPlanItemSchema.safeParse({ ...leaf, children }).success).toBe(false)
+    }
+    expect(BlueprintDraftSchema.safeParse({
+      ...response, plan: [{ ...volume, children: [leaf, leaf] }]
+    }).success).toBe(false)
+  })
+
   it('rejects a plan item with an unknown level', () => {
     const chapter = validDraft.plan[0].children[0]
     expect(DraftPlanItemSchema.safeParse({ ...chapter, level: 'scene' }).success).toBe(false)

@@ -54,8 +54,38 @@ export function isAbortError(error: unknown): boolean {
   return errorName(error) === 'AbortError'
 }
 
+// Limit diagnostics to schema paths. SDK errors can contain full manuscript data.
+export function blueprintStructureError(error: unknown): string | null {
+  let current = error
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
+    if ('issues' in current && Array.isArray(current.issues)) {
+      for (const issue of current.issues) {
+        const path: unknown = issue?.path
+        if (!Array.isArray(path) || path[0] !== 'plan' ||
+          typeof path[1] !== 'number' || path.at(-1) !== 'children') continue
+        if (path.slice(1).every((part) => part === 'children' || typeof part === 'number')) {
+          return '蓝图第 ' + (path[1] + 1) + ' 项的章节列表缺失或无效（' + path.join('.') + '）'
+        }
+      }
+    }
+    current = 'cause' in current ? current.cause : undefined
+  }
+  return null
+}
+
 export function isTimeoutError(error: unknown): boolean {
-  return errorName(error) === 'TimeoutError'
+  // Node fetch and the AI SDK wrap undici timeouts in TypeError/APICallError.
+  let current: unknown = error
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
+    if (errorName(current) === 'TimeoutError') return true
+    if ('code' in current && (
+      current.code === 'UND_ERR_HEADERS_TIMEOUT' ||
+      current.code === 'UND_ERR_BODY_TIMEOUT' ||
+      current.code === 'UND_ERR_CONNECT_TIMEOUT'
+    )) return true
+    current = 'cause' in current ? current.cause : null
+  }
+  return false
 }
 
 /** Maps SDK token usage from either v5 (`inputTokens`) or v4 (`promptTokens`) names. */
@@ -64,6 +94,8 @@ export function mapUsage(usage: ProviderUsageLike | undefined): AiGenerationUsag
   const outputTokens = usage?.outputTokens ?? usage?.completionTokens ?? 0
   const cachedTokens = usage?.cachedInputTokens ?? usage?.cachedTokens
   return {
+    ...((usage?.inputTokens ?? usage?.promptTokens) == null ||
+      (usage?.outputTokens ?? usage?.completionTokens) == null ? { missing: true } : {}),
     inputTokens,
     outputTokens,
     ...(typeof cachedTokens === 'number' && cachedTokens > 0 ? { cachedTokens } : {})
@@ -163,12 +195,12 @@ export function mapGenerationError(error: unknown, signal?: AbortSignal): AppErr
     const usage = error.usage === undefined ? undefined : mapUsage(error.usage)
     return new AppError(
       'AI_INVALID_OUTPUT',
-      'AI 返回内容不是有效的 JSON 或不符合结构要求',
+      blueprintStructureError(error) ?? 'AI 返回内容不是有效的 JSON 或不符合结构要求',
       usage === undefined ? undefined : { usage }
     )
   }
   if (TypeValidationError.isInstance(error) || JSONParseError.isInstance(error)) {
-    return new AppError('AI_INVALID_OUTPUT', 'AI 返回内容不是有效的 JSON 或不符合结构要求')
+    return new AppError('AI_INVALID_OUTPUT', blueprintStructureError(error) ?? 'AI 返回内容不是有效的 JSON 或不符合结构要求')
   }
   return new AppError('INTERNAL', `AI 调用失败：${errorMessage(error)}`)
 }

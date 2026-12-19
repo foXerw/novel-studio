@@ -111,8 +111,8 @@ function assertFactFromOverride(override: ActiveFactOverride): ExtractedFact | n
  * - `replace` overlays payload fields on every fact candidate whose current
  *   key matches `matchKey`, sets confidence 1, and changes its current key for
  *   subsequent overrides; the original quote is kept.
- * - `assert` appends a synthetic author-quoted fact when no remaining fact
- *   candidate has the asserted key.
+ * - `assert` supersedes matching unconfirmed model claims, then appends
+ *   the author-quoted fact unless a remaining candidate has the same key.
  *
  * Non-fact candidates pass through untouched at their positions. Output order
  * is deterministic: surviving candidates in order, followed by appended
@@ -120,7 +120,8 @@ function assertFactFromOverride(override: ActiveFactOverride): ExtractedFact | n
  */
 export function applyFactOverridesToCandidates(
   candidates: readonly ExtractionCandidate[],
-  overrides: readonly ActiveFactOverride[]
+  overrides: readonly ActiveFactOverride[],
+  needsConfirmation: ReadonlySet<ExtractionCandidate> = new Set()
 ): ExtractionCandidate[] {
   let current: ExtractionCandidate[] = [...candidates]
 
@@ -155,6 +156,12 @@ export function applyFactOverridesToCandidates(
       continue
     }
     const key = factSemanticKey(data)
+    // A matching model claim can be skipped on commit. Keep the author's
+    // original evidence and timing instead of letting it mask an assertion.
+    current = current.filter((candidate) =>
+      !needsConfirmation.has(candidate) || candidate.kind !== 'fact' ||
+      factSemanticKey(candidate.data) !== key
+    )
     const exists = current.some(
       (candidate) =>
         candidate.kind === 'fact' && factSemanticKey(candidate.data) === key

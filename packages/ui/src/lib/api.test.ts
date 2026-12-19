@@ -259,6 +259,12 @@ const INVOCATIONS: Invocation[] = [
     payload: { intake, direction }
   },
   {
+    name: 'blueprint.resume',
+    run: (api) => api.blueprint.resume(),
+    channel: 'blueprint:resume',
+    payload: undefined
+  },
+  {
     name: 'blueprint.get',
     run: (api) => api.blueprint.get(),
     channel: 'blueprint:get',
@@ -332,6 +338,12 @@ const INVOCATIONS: Invocation[] = [
     run: (api) => api.chapters.list(),
     channel: 'chapters:list',
     payload: undefined
+  },
+  {
+    name: 'chapters.append',
+    run: (api) => api.chapters.append({ title: '归来', summary: '' }),
+    channel: 'chapters:append',
+    payload: { title: '归来', summary: '' }
   },
   {
     name: 'chapters.get',
@@ -710,6 +722,12 @@ const INVOCATIONS: Invocation[] = [
       api.budget.setGlobal({ monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' }),
     channel: 'budget:setGlobal',
     payload: { monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' }
+  },
+  {
+    name: 'budget.activity',
+    run: (api) => api.budget.activity({ scope: 'project' }),
+    channel: 'budget:activity',
+    payload: { scope: 'project' }
   },
   {
     name: 'budget.getOverview',

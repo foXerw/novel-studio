@@ -264,6 +264,7 @@ describe('ManuscriptImportService.previewManuscript', () => {
         countCharacters('甲文。') +
         countCharacters('乙文。') +
         countCharacters('丙文。'),
+      previewId: expect.any(String),
       sourceKind: 'folder'
     })
   })
@@ -331,6 +332,7 @@ describe('ManuscriptImportService.previewManuscript', () => {
       ],
       totalWords:
         countCharacters('甲文。') + countCharacters('乙文。') + countCharacters('丙文。'),
+      previewId: expect.any(String),
       sourceKind: 'folder'
     })
   })
@@ -702,6 +704,37 @@ describe('ManuscriptImportService.importManuscript', () => {
     fixture.registry.close()
   })
 
+  it('retains committed imports when updating the library cache fails', () => {
+    const fixture = useFixture()
+    const path = writeSource(fixture, '旧稿.md', '# 第一章\n\n实际内容。')
+    vi.spyOn(fixture.registry, 'syncProjectSummary').mockImplementationOnce(() => { throw new Error('busy') })
+    const project = fixture.service.importManuscript({ path })
+    expect(fixture.registry.open(project.id)).toMatchObject({ chapterCount: 1, canonChapterCount: 1 })
+    const repo = new ChapterRepository(fixture.registry.getActive()!.db)
+    expect(repo.get(repo.list()[0]!.id).revision?.content).toBe('实际内容。')
+  })
+
+  it('uses natural order with a stable tie and imports the confirmed permutation', () => {
+    const fixture = useFixture()
+    const path = join(fixture.sourcesDir, '合集')
+    for (const n of ['10', '2', '1', '02']) {
+      writeSource(fixture, '合集/第' + n + '章.md', '# 标题' + n + '\n\n正文' + n)
+    }
+    const preview = fixture.service.previewManuscript(path)
+    expect(preview.chapters.map(c => c.title)).toEqual(['标题1', '标题02', '标题2', '标题10'])
+    const order = [3, 0, 1, 2]
+    const input = { path, order, previewId: preview.previewId }
+    expect(() => fixture.service.importManuscript({ ...input, order: [0, 1, 2, 2] })).toThrow()
+    const summary = fixture.service.importManuscript(input)
+    fixture.registry.open(summary.id)
+    const repo = new ChapterRepository(fixture.registry.getActive()!.db)
+    expect(repo.list().map(c => repo.get(c.id).revision?.content))
+      .toEqual(['正文10', '正文1', '正文02', '正文2'])
+    writeSource(fixture, '合集/第1章.md', '# 标题1\n\n内容1')
+    expect(() => fixture.service.importManuscript(input)).toThrow(/重新解析/)
+    expect(fixture.registry.list()).toHaveLength(1)
+  })
+
   it('imports a folder of manuscripts in sorted file order', () => {
     const fixture = useFixture()
     writeSource(fixture, '合集/02-第二章.md', '# 第二章\n\n第二章正文。')
@@ -807,16 +840,17 @@ describe('ManuscriptImportService.importManuscript', () => {
     const fixture = useFixture()
     const path = writeSource(
       fixture,
-      `${'长'.repeat(105)}.md`,
+      // 105 characters, under the 255-byte UTF-8 filename limit on Linux.
+      `${'长a'.repeat(52)}尾.md`,
       '# 第一章 起点\n正文'
     )
 
     const preview = fixture.service.previewManuscript(path)
-    expect(preview.suggestedTitle).toBe('长'.repeat(100))
+    expect(preview.suggestedTitle).toBe('长a'.repeat(50))
     expect(preview.suggestedTitle.length).toBe(100)
 
     const summary = fixture.service.importManuscript({ path })
-    expect(summary.name).toBe('长'.repeat(100))
+    expect(summary.name).toBe('长a'.repeat(50))
     expect(fixture.registry.list()).toHaveLength(1)
   })
 

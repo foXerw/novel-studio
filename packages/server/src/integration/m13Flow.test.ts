@@ -222,6 +222,7 @@ describe('M13 DOCX manuscript import flow', () => {
           ],
           totalWords:
             countCharacters('甲文。') + countCharacters('乙文。') + countCharacters('丙文。'),
+          previewId: expect.any(String),
           sourceKind: 'folder'
         }
       })
