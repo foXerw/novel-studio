@@ -12,6 +12,7 @@ import {
   type ChapterContextPreview,
   type ChapterPlan,
   type EntityRow,
+  type L1ContextTrimDroppedItems,
   type StyleProfileView
 } from '@novel-studio/core'
 import type { RecentChapterSummary } from '../repositories/chapterRepository'
@@ -539,6 +540,49 @@ function formatForeshadowLine(item: StateSlice['foreshadows'][number]): string {
   return `- 标题：${item.title}；状态：${item.status}；重要度：${item.importance}；埋设于：${planted}；计划回收：${due}；说明：${item.description ?? '无'}`
 }
 
+function droppedFactLabel(
+  fact: StateSlice['worldFacts'][number],
+  entities: ReadonlyMap<string, EntityRow>
+): string {
+  return `主体：${entityLabel(entities, fact.subjectId)}；谓词：${fact.predicate}；对象：${entityLabel(entities, fact.objectId)}；值：${fact.value ?? '无'}`
+}
+
+function droppedKnowledgeLabel(
+  item: StateSlice['knowledge'][number],
+  entities: ReadonlyMap<string, EntityRow>
+): string {
+  return `角色：${entityLabel(entities, item.characterId)}；目标：${entityLabel(entities, item.targetId)}；内容：${item.propositionText ?? '无'}`
+}
+
+function l1DroppedItemLabels(
+  key: L1CountedContextKey,
+  items: readonly unknown[],
+  dropCount: number,
+  fromStart: boolean,
+  entities: ReadonlyMap<string, EntityRow>
+): string[] {
+  if (dropCount === 0) return []
+  const dropped = fromStart ? items.slice(0, dropCount) : items.slice(items.length - dropCount)
+  switch (key) {
+    case 'recentSummaries':
+      return (dropped as RecentChapterSummary[]).map(
+        (summary) => `第 ${summary.chapterOrder} 章《${summary.chapterTitle}》`
+      )
+    case 'foreshadows':
+      return (dropped as StateSlice['foreshadows']).map((item) => item.title)
+    case 'claims':
+      return (dropped as StateSlice['claims']).map((fact) => droppedFactLabel(fact, entities))
+    case 'worldFacts':
+      return (dropped as StateSlice['worldFacts']).map((fact) => droppedFactLabel(fact, entities))
+    case 'knowledge':
+      return (dropped as StateSlice['knowledge']).map((item) =>
+        droppedKnowledgeLabel(item, entities)
+      )
+    case 'anchors':
+      return (dropped as AnchorRow[]).map((anchor) => anchor.title)
+  }
+}
+
 function renderLines<T>(
   items: readonly T[],
   format: (item: T) => string,
@@ -724,6 +768,8 @@ export interface L1ReviewBudgetResult {
   estimatedTokens: number
   budgetTokens: number
   dropped: L1ReviewDroppedContext
+  /** Labels of the dropped items, grouped like `dropped`. */
+  droppedItems: L1ContextTrimDroppedItems
 }
 
 interface L1WorkingContext {
@@ -829,6 +875,7 @@ export function buildBudgetedL1ReviewPrompt(
   const fits = (state: L1WorkingContext): boolean => estimateTokens(render(state)) <= budget
 
   let state = initial
+  const entityMap = new Map(input.entities.map((entity) => [entity.id, entity]))
   const dropped: L1ReviewDroppedContext = {
     recentSummaries: 0,
     foreshadows: 0,
@@ -838,12 +885,24 @@ export function buildBudgetedL1ReviewPrompt(
     anchors: 0,
     styleProfile: false
   }
+  const droppedItems: L1ContextTrimDroppedItems = {
+    recentSummaries: [],
+    foreshadows: [],
+    claims: [],
+    knowledge: [],
+    worldFacts: [],
+    anchors: []
+  }
 
   const dropCategory = (key: L1CountedContextKey, fromStart: boolean): void => {
     const items: readonly unknown[] = state[key]
     const count = items.length
     if (count === 0 || fits(state)) {
       return
+    }
+    const recordDropped = (dropCount: number): void => {
+      dropped[key] = dropCount
+      droppedItems[key] = l1DroppedItemLabels(key, items, dropCount, fromStart, entityMap)
     }
     const withDrop = (dropCount: number): L1WorkingContext =>
       ({
@@ -853,7 +912,7 @@ export function buildBudgetedL1ReviewPrompt(
     const allDropped = withDrop(count)
     if (!fits(allDropped)) {
       state = allDropped
-      dropped[key] = count
+      recordDropped(count)
       return
     }
     let lo = 1
@@ -867,7 +926,7 @@ export function buildBudgetedL1ReviewPrompt(
       }
     }
     state = withDrop(lo)
-    dropped[key] = lo
+    recordDropped(lo)
   }
 
   if (!fits(state)) {
@@ -884,7 +943,13 @@ export function buildBudgetedL1ReviewPrompt(
   }
 
   const prompt = render(state)
-  return { prompt, estimatedTokens: estimateTokens(prompt), budgetTokens: budget, dropped }
+  return {
+    prompt,
+    estimatedTokens: estimateTokens(prompt),
+    budgetTokens: budget,
+    dropped,
+    droppedItems
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -1700,6 +1700,14 @@ describe('ChapterReviewService L1 context budget', () => {
       expect(trim).not.toBeNull()
       expect(trim).toMatchObject({ budgetTokens: 1, trimmed: true })
       expect(trim!.estimatedTokens).toBeGreaterThan(1)
+      expect(trim!.droppedItems).toEqual({
+        recentSummaries: ['第 1 章《第一章 雨夜》'],
+        foreshadows: [],
+        claims: [],
+        knowledge: [],
+        worldFacts: [],
+        anchors: ['雨夜初遇']
+      })
       const droppedTotal =
         trim!.dropped.recentSummaries +
         trim!.dropped.foreshadows +
@@ -1751,6 +1759,14 @@ describe('ChapterReviewService L1 context budget', () => {
           worldFacts: 0,
           anchors: 0,
           styleProfile: false
+        },
+        droppedItems: {
+          recentSummaries: [],
+          foreshadows: [],
+          claims: [],
+          knowledge: [],
+          worldFacts: [],
+          anchors: []
         }
       })
       expect(trim!.estimatedTokens).toBeGreaterThan(0)
@@ -1767,13 +1783,29 @@ describe('ChapterReviewService L1 context budget', () => {
         '{broken',
         'null',
         JSON.stringify({ budgetTokens: -1 }),
-        JSON.stringify({ ...trim, extra: true })
+        JSON.stringify({ ...trim, extra: true }),
+        JSON.stringify({
+          ...trim,
+          droppedItems: { ...trim!.droppedItems, anchors: '雨夜初遇' }
+        })
       ]) {
         fixture.projectSqlite
           .prepare<[string]>("UPDATE review_runs SET context_trim_json = ? WHERE layer = 'L1'")
           .run(stored)
         expect(service.getView(fixture.chapterId, fixture.revisionId).runs[0]?.contextTrim).toBeNull()
       }
+      const legacyTrim = {
+        budgetTokens: trim!.budgetTokens,
+        estimatedTokens: trim!.estimatedTokens,
+        trimmed: trim!.trimmed,
+        dropped: trim!.dropped
+      }
+      fixture.projectSqlite
+        .prepare<[string]>("UPDATE review_runs SET context_trim_json = ? WHERE layer = 'L1'")
+        .run(JSON.stringify(legacyTrim))
+      const legacyRead = service.getView(fixture.chapterId, fixture.revisionId).runs[0]?.contextTrim
+      expect(legacyRead).toEqual(legacyTrim)
+      expect(legacyRead?.droppedItems).toBeUndefined()
       fixture.projectSqlite
         .prepare("UPDATE review_runs SET context_trim_json = NULL WHERE layer = 'L1'")
         .run()

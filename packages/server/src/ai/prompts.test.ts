@@ -848,6 +848,15 @@ describe('buildBudgetedL1ReviewPrompt', () => {
     styleProfile: false
   }
 
+  const emptyDroppedItems = {
+    recentSummaries: [],
+    foreshadows: [],
+    claims: [],
+    knowledge: [],
+    worldFacts: [],
+    anchors: []
+  }
+
   const longSummaries: RecentChapterSummary[] = [1, 2, 3].map((n) => ({
     chapterId: `chapter-${n}`,
     chapterOrder: n,
@@ -865,7 +874,8 @@ describe('buildBudgetedL1ReviewPrompt', () => {
       prompt: full,
       estimatedTokens: estimateTokens(full),
       budgetTokens: L1_REVIEW_CONTEXT_BUDGET_TOKENS,
-      dropped: noDrops
+      dropped: noDrops,
+      droppedItems: emptyDroppedItems
     })
     // Exact boundary: equal to the estimate still fits without trimming.
     expect(buildBudgetedL1ReviewPrompt(input, estimateTokens(full))).toEqual({
@@ -894,6 +904,10 @@ describe('buildBudgetedL1ReviewPrompt', () => {
     expect(result.prompt).toBe(afterOne)
     expect(result.estimatedTokens).toBe(budget)
     expect(result.dropped).toEqual({ ...noDrops, recentSummaries: 1 })
+    expect(result.droppedItems).toEqual({
+      ...emptyDroppedItems,
+      recentSummaries: ['第 1 章《第1章》']
+    })
     expect(result.prompt).not.toContain('摘要1：')
     expect(result.prompt).toContain('摘要2：')
     expect(result.prompt).toContain('摘要3：')
@@ -921,6 +935,11 @@ describe('buildBudgetedL1ReviewPrompt', () => {
     const result = buildBudgetedL1ReviewPrompt(input, budget)
     expect(result.estimatedTokens).toBeLessThanOrEqual(budget)
     expect(result.dropped).toEqual({ ...noDrops, recentSummaries: 3, foreshadows: 2 })
+    expect(result.droppedItems).toEqual({
+      ...emptyDroppedItems,
+      recentSummaries: ['第 1 章《第1章》', '第 2 章《第2章》', '第 3 章《第3章》'],
+      foreshadows: ['伏笔1', '伏笔2']
+    })
     expect(result.prompt).not.toContain('摘要1：')
     expect(result.prompt).not.toContain('伏笔1')
     expect(result.prompt).not.toContain('伏笔2')
@@ -947,6 +966,7 @@ describe('buildBudgetedL1ReviewPrompt', () => {
     const result = buildBudgetedL1ReviewPrompt(input, budget)
     expect(result.prompt).toBe(buildL1ReviewPrompt(withoutStyle))
     expect(result.dropped).toEqual({ ...noDrops, styleProfile: true })
+    expect(result.droppedItems).toEqual(emptyDroppedItems)
     expect(result.prompt).not.toContain('## 文风档案与禁用表达')
     expect(result.prompt).toContain('雨夜初遇')
     expect(result.prompt).toContain('中段转折')
@@ -966,6 +986,14 @@ describe('buildBudgetedL1ReviewPrompt', () => {
       worldFacts: 1,
       anchors: 1,
       styleProfile: true
+    })
+    expect(result.droppedItems).toEqual({
+      recentSummaries: ['第 1 章《第一章 雨夜》', '第 2 章《第二章 无光之城》'],
+      foreshadows: ['青铜钥匙的秘密'],
+      claims: ['主体：影（shadow-id）；谓词：knows；对象：无；值：被抹去的王国真相'],
+      knowledge: ['角色：林昼（hero-id）；目标：影（shadow-id）；内容：影拥有王国记忆'],
+      worldFacts: ['主体：林昼（hero-id）；谓词：has_ability；对象：无；值：听见影子说话'],
+      anchors: ['雨夜初遇']
     })
     expect(result.prompt).toContain(content)
     expect(result.prompt).toContain(plan.title)
@@ -1013,6 +1041,7 @@ describe('buildBudgetedL1ReviewPrompt', () => {
     const result = buildBudgetedL1ReviewPrompt(emptyInput, 1)
     expect(result.prompt).toBe(buildL1ReviewPrompt(emptyInput))
     expect(result.dropped).toEqual(noDrops)
+    expect(result.droppedItems).toEqual(emptyDroppedItems)
     expect(result.prompt).not.toContain('已省略')
     expect(result.prompt).toContain('无已批准锚点')
     expect(result.prompt).toContain('无近章摘要')

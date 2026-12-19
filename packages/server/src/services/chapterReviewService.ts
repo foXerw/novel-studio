@@ -164,7 +164,8 @@ export class ChapterReviewService {
       budgetTokens: budgeted.budgetTokens,
       estimatedTokens: budgeted.estimatedTokens,
       trimmed: isL1ContextTrimmed(budgeted.dropped),
-      dropped: { ...budgeted.dropped }
+      dropped: { ...budgeted.dropped },
+      droppedItems: budgeted.droppedItems
     }
 
     let runId: string | null = null
