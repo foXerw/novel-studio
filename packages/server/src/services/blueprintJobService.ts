@@ -92,6 +92,7 @@ export class BlueprintJobService {
         ctx.progress(0.2)
 
         const draft = await this.blueprint.generate({
+          seed: this.repo.seed(),
           intake,
           direction,
           provider: resolved.provider,
@@ -116,9 +117,10 @@ export class BlueprintJobService {
 
   private recordUsage(
     projectId: string | undefined,
-    resolved: { model: string; providerId: string },
+    resolved: { provider: AiProvider; model: string; providerId: string },
     usage: AiGenerationUsage
   ): void {
+    if (resolved.provider.recordsUsage) return
     this.usage.record({
       projectId: projectId ?? null,
       feature: 'blueprint',

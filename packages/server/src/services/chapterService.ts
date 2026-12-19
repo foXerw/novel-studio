@@ -106,6 +106,9 @@ export class ChapterService {
     }
 
     const preview = this.context.preview(input.chapterId, input.instruction)
+    if (preview.totalEstimatedTokens > preview.budgetTokens) {
+      throw new AppError('INVALID_INPUT', '必要上下文超过预算，请缩短章指令或精简必留设定后再试')
+    }
     const draft = await generateStructured({
       provider: input.provider,
       model: input.model,

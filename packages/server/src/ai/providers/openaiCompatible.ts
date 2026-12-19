@@ -54,6 +54,14 @@ export class OpenAiCompatibleProvider implements AiProvider {
 
     let primaryFailureUsage: AiGenerationUsage | undefined
     try {
+      if (req.probe === 'generation') {
+        const result = await generateText({
+          model: model,
+          system: req.system, prompt: req.prompt, maxOutputTokens: req.maxTokens,
+          abortSignal: req.signal, maxRetries: 0
+        })
+        return { object: { ok: result.text.trim().length > 0 } as T, usage: mapUsage(result.usage) }
+      }
       const result = await generateObject({
         model,
         schema: req.schema,
@@ -66,15 +74,16 @@ export class OpenAiCompatibleProvider implements AiProvider {
       })
       return { object: result.object as T, usage: mapUsage(result.usage) }
     } catch (error) {
-      if (!shouldFallbackToTextGeneration(error, req.signal)) {
+      if (req.probe || !shouldFallbackToTextGeneration(error, req.signal)) {
         throw mapGenerationError(error, req.signal)
       }
       // The failed structured attempt may still have consumed tokens; account
-      // for them together with the fallback call.
+      // separately at the guard or together for standalone callers.
       primaryFailureUsage = usageFromError(error)
     }
 
-    return this.generateAsText(req, model, primaryFailureUsage)
+    req.onFallback?.(primaryFailureUsage)
+    return this.generateAsText(req, model, req.onFallback ? undefined : primaryFailureUsage)
   }
 
   async testConnection(): Promise<void> {

@@ -207,7 +207,12 @@ export interface BibleEntryRow {
 }
 
 /** Persisted anchor row (M1 project database). */
-export interface AnchorRow {
+export interface AnchorWindow {
+  targetChapterStart?: number | null
+  targetChapterEnd?: number | null
+}
+
+export interface AnchorRow extends AnchorWindow {
   id: string
   title: string
   description: string
@@ -235,6 +240,7 @@ export interface PlanItemRow {
 
 /** Fully hydrated blueprint as consumed by the review UI. */
 export interface BlueprintView {
+  seed?: string
   premise: string
   storyContract: BlueprintDraft['storyContract']
   entities: EntityRow[]
@@ -341,6 +347,7 @@ export interface ChapterContextSection {
 
 /** Budgeted context preview shown before generation and sent to the prompt builder. */
 export interface ChapterContextPreview {
+  warnings?: string[]
   sections: ChapterContextSection[]
   totalEstimatedTokens: number
   budgetTokens: number
@@ -572,6 +579,7 @@ export interface CandidateView {
 
 /** One feature's token totals inside a project usage summary. */
 export interface UsageFeatureSummary {
+  unpricedCalls?: number
   feature: UsageFeature
   inputTokens: number
   outputTokens: number
@@ -1197,7 +1205,34 @@ export interface AiSetProviderEnabledInput {
 }
 
 /** Global monthly budget (CNY) and how over-budget projects are handled. */
+export interface BudgetAttempt {
+  projectName: string | null
+  quote: number | null
+  cachedTokens: number | null
+  id: string
+  createdAt: string
+  feature: UsageFeature
+  providerId: string | null
+  model: string
+  kind: string
+  outcome: string
+  inputTokens: number | null
+  outputTokens: number | null
+  cost: number | null
+  held: number | null
+}
+
+export interface BudgetActivity {
+  month: string
+  limit: number | null
+  spent: number
+  held: number
+  unpriced: number
+  attempts: BudgetAttempt[]
+}
+
 export interface GlobalBudgetView {
+  libraryMonthlyLimit?: number | null
   monthlyLimit: number | null
   /** Monthly token cap covering input + output tokens; null means unlimited. */
   monthlyTokenLimit: number | null
@@ -1205,6 +1240,7 @@ export interface GlobalBudgetView {
 }
 
 export interface GlobalBudgetInput {
+  libraryMonthlyLimit?: number | null
   monthlyLimit: number | null
   monthlyTokenLimit: number | null
   enforcement: BudgetEnforcement
@@ -1218,6 +1254,7 @@ export interface SaveProjectBudgetInput {
 
 /** One feature's token and cost totals inside the current month. */
 export interface BudgetFeatureCost {
+  unpricedCalls?: number
   feature: UsageFeature
   inputTokens: number
   outputTokens: number

@@ -1,3 +1,4 @@
+import { inWindow } from './disclosure'
 import {
   AppError,
   ChapterExtractionSchema,
@@ -211,7 +212,7 @@ export class ExtractionService {
       chapterTitle: input.chapter.chapter.title,
       content: input.content,
       entities: blueprint.entities,
-      anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null),
+      anchors: blueprint.anchors.filter((anchor) => anchor.approvedAt !== null && inWindow(anchor, input.chapter.chapter.order)),
       chapterOrder: input.chapter.chapter.order,
       priorStoryTime
     })

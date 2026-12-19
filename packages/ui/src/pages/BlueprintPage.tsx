@@ -353,6 +353,12 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
               subtitle="故事的起点，也是所有后续提案的锚。"
               actions={<RegenerateButton block="一句话核心" />}
             >
+              {state.view.seed && (
+                <details>
+                  <summary>核对作者原始种子与必留约束</summary>
+                  <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{state.view.seed}</p>
+                </details>
+              )}
               <p className="blueprint-premise">
                 {state.view.premise.length > 0
                   ? state.view.premise

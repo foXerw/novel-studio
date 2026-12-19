@@ -115,7 +115,7 @@ describe('retryAiProvider', () => {
     expect(result.object).toEqual({ answer: 'ok' })
     expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 5 })
     expect(calls).toHaveLength(3)
-    expect(calls.every((call) => call === req)).toBe(true)
+    expect(calls).toEqual([req, { ...req, retry: 1 }, { ...req, retry: 2 }])
     expect(sleeps).toEqual([DEFAULT_RETRY_BASE_DELAY_MS, DEFAULT_RETRY_BASE_DELAY_MS * 2])
   })
 

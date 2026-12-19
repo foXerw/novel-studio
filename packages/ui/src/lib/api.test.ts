@@ -724,6 +724,12 @@ const INVOCATIONS: Invocation[] = [
     payload: { monthlyLimit: 50, monthlyTokenLimit: 250_000, enforcement: 'block' }
   },
   {
+    name: 'budget.activity',
+    run: (api) => api.budget.activity({ scope: 'project' }),
+    channel: 'budget:activity',
+    payload: { scope: 'project' }
+  },
+  {
     name: 'budget.getOverview',
     run: (api) => api.budget.getOverview(),
     channel: 'budget:getOverview',

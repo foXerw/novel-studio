@@ -76,6 +76,7 @@ import type {
   AiSettingsInput,
   AiSettingsView,
   BudgetFeatureCost,
+  BudgetActivity,
   BudgetOverviewView,
   DeleteModelPriceInput,
   DismissInboxManyInput,
@@ -357,6 +358,9 @@ export const DraftAnchorSchema: z.ZodType<DraftAnchor> = z
     targetChapterEnd: z.number().int().positive().optional()
   })
   .strict()
+  .refine(a => !a.targetChapterStart || !a.targetChapterEnd || a.targetChapterStart <= a.targetChapterEnd, {
+    message: '锚点截止章不得早于生效章'
+  })
 
 export const DraftPlanItemSchema: z.ZodType<DraftPlanItem> = z.lazy(() =>
   z
@@ -500,6 +504,8 @@ export const AnchorRowSchema: z.ZodType<AnchorRow> = z
     description: z.string(),
     type: AnchorTypeSchema,
     hardness: AnchorHardnessSchema,
+    targetChapterStart: z.number().int().positive().nullable().optional(),
+    targetChapterEnd: z.number().int().positive().nullable().optional(),
     status: AnchorStatusSchema,
     approvedAt: z.string().nullable(),
     createdAt: z.string(),
@@ -524,6 +530,7 @@ export const PlanItemRowSchema: z.ZodType<PlanItemRow> = z
 
 export const BlueprintViewSchema: z.ZodType<BlueprintView> = z
   .object({
+    seed: z.string().optional(),
     premise: z.string(),
     storyContract: StoryContractSchema,
     entities: z.array(EntityRowSchema),
@@ -637,6 +644,7 @@ export const ChapterContextSectionSchema: z.ZodType<ChapterContextSection> = z
 
 export const ChapterContextPreviewSchema: z.ZodType<ChapterContextPreview> = z
   .object({
+    warnings: z.array(z.string()).optional(),
     sections: z.array(ChapterContextSectionSchema),
     totalEstimatedTokens: z.number().int().nonnegative(),
     budgetTokens: z.number().int().positive(),
@@ -884,6 +892,7 @@ export const CandidateViewSchema: z.ZodType<CandidateView> = z
 
 export const UsageFeatureSummarySchema: z.ZodType<UsageFeatureSummary> = z
   .object({
+    unpricedCalls: z.number().int().nonnegative().optional(),
     feature: UsageFeatureSchema,
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
@@ -1781,6 +1790,7 @@ export const AiSetProviderEnabledInputSchema: z.ZodType<AiSetProviderEnabledInpu
 
 export const GlobalBudgetViewSchema: z.ZodType<GlobalBudgetView> = z
   .object({
+    libraryMonthlyLimit: BudgetAmountSchema.nullable().optional(),
     monthlyLimit: BudgetAmountSchema.nullable(),
     monthlyTokenLimit: BudgetTokenLimitSchema.nullable(),
     enforcement: BudgetEnforcementSchema
@@ -1789,6 +1799,7 @@ export const GlobalBudgetViewSchema: z.ZodType<GlobalBudgetView> = z
 
 export const GlobalBudgetInputSchema: z.ZodType<GlobalBudgetInput> = z
   .object({
+    libraryMonthlyLimit: BudgetAmountSchema.nullable().optional(),
     monthlyLimit: BudgetAmountSchema.nullable(),
     monthlyTokenLimit: BudgetTokenLimitSchema.nullable(),
     enforcement: BudgetEnforcementSchema
@@ -1804,6 +1815,7 @@ export const SaveProjectBudgetInputSchema: z.ZodType<SaveProjectBudgetInput> = z
 
 export const BudgetFeatureCostSchema: z.ZodType<BudgetFeatureCost> = z
   .object({
+    unpricedCalls: z.number().int().nonnegative().optional(),
     feature: UsageFeatureSchema,
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
@@ -1811,6 +1823,23 @@ export const BudgetFeatureCostSchema: z.ZodType<BudgetFeatureCost> = z
     costEstimate: z.number().nonnegative()
   })
   .strict()
+
+export const BudgetActivitySchema: z.ZodType<BudgetActivity> = z.object({
+  month: z.string(),
+  limit: BudgetAmountSchema.nullable(),
+  spent: z.number().nonnegative(),
+  held: z.number().nonnegative(),
+  unpriced: z.number().int().nonnegative(),
+  attempts: z.array(z.object({
+    projectName: z.string().nullable(),
+    quote: z.number().nonnegative().nullable(),
+    cachedTokens: z.number().int().nonnegative().nullable(),
+    id: z.string(), createdAt: z.string(), feature: UsageFeatureSchema,
+    providerId: z.string().nullable(), model: z.string(), kind: z.string(), outcome: z.string(),
+    inputTokens: z.number().nonnegative().nullable(), outputTokens: z.number().nonnegative().nullable(),
+    cost: z.number().nonnegative().nullable(), held: z.number().nonnegative().nullable()
+  }).strict())
+}).strict()
 
 export const BudgetOverviewViewSchema: z.ZodType<BudgetOverviewView> = z
   .object({

@@ -706,7 +706,7 @@ export function StudioPage({
 
               <ContextPreview
                 preview={previewState.status === 'ready' ? previewState.preview : null}
-                loading={previewState.status === 'loading'}
+                loading={instruction.trim() !== previewInstruction || previewState.status === 'loading'}
                 error={previewState.status === 'error' ? previewState.message : null}
                 onRetry={() => setPreviewAttempt((value) => value + 1)}
               />

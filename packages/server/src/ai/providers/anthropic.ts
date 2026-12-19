@@ -1,6 +1,6 @@
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { AppError } from '@novel-studio/core'
-import { generateObject } from 'ai'
+import { generateObject, generateText } from 'ai'
 import type {
   AiGenerationRequest,
   AiGenerationResult,
@@ -39,6 +39,14 @@ export class AnthropicProvider implements AiProvider {
     })
 
     try {
+      if (req.probe === 'generation') {
+        const result = await generateText({
+          model: client(req.model),
+          system: req.system, prompt: req.prompt, maxOutputTokens: req.maxTokens,
+          abortSignal: req.signal, maxRetries: 0
+        })
+        return { object: { ok: result.text.trim().length > 0 } as T, usage: mapUsage(result.usage) }
+      }
       const result = await generateObject({
         model: client(req.model),
         schema: req.schema,

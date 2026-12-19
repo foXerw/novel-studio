@@ -6,6 +6,7 @@ import {
   newId,
   nowIso,
   type AnchorHardness,
+  type AnchorWindow,
   type AnchorRow,
   type BibleEntryRow,
   type BlueprintDraft,
@@ -34,7 +35,7 @@ import {
 import type { SqliteDatabase } from '../db/sqlite'
 
 /** Editable anchor fields for the blueprint review UI. */
-export interface BlueprintAnchorPatch {
+export interface BlueprintAnchorPatch extends AnchorWindow {
   title?: string
   description?: string
   hardness?: AnchorHardness
@@ -330,8 +331,7 @@ export class BlueprintRepository {
 
   /** Read only the newest attempt. Never resurrect an earlier seed's directions. */
   resume(): BlueprintResume {
-    const project = this.db.select({ seed: projectTable.seedText }).from(projectTable).get()
-    const seed = project?.seed ?? ''
+    const seed = this.seed()
     const latest = this.db.select({
       id: jobs.id, target: jobs.targetType, status: jobs.status,
       input: jobs.inputJson, output: jobs.outputJson
@@ -358,6 +358,10 @@ export class BlueprintRepository {
       return fallback
     }
     return fallback
+  }
+
+  seed(): string {
+    return this.db.select({ seed: projectTable.seedText }).from(projectTable).get()?.seed ?? ''
   }
 
   /**
@@ -448,6 +452,8 @@ export class BlueprintRepository {
       type: row.type,
       hardness: row.hardness,
       status: row.status,
+      ...(row.targetChapterStart != null ? { targetChapterStart: row.targetChapterStart } : {}),
+      ...(row.targetChapterEnd != null ? { targetChapterEnd: row.targetChapterEnd } : {}),
       approvedAt: row.approvedAt,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt
@@ -476,6 +482,7 @@ export class BlueprintRepository {
       mappedPlanItems.every((item) => item.status === 'approved')
 
     return {
+      ...(projectRow.seedText ? { seed: projectRow.seedText } : {}),
       premise: projectRow.premise ?? '',
       storyContract,
       entities: mappedEntities,
@@ -507,6 +514,17 @@ export class BlueprintRepository {
     if (patch.title !== undefined) values.title = patch.title
     if (patch.description !== undefined) values.description = patch.description
     if (patch.hardness !== undefined) values.hardness = patch.hardness
+
+    if (patch.targetChapterStart !== undefined || patch.targetChapterEnd !== undefined) {
+      const current = this.db.select().from(anchors).where(eq(anchors.id, id)).get()
+      if (!current) throw new AppError('NOT_FOUND', '锚点不存在')
+      const { targetChapterStart: start, targetChapterEnd: end } = { ...current, ...patch }
+      if (start != null && end != null && start > end) {
+        throw new AppError('INVALID_INPUT', '截止章不得早于生效章')
+      }
+      if (patch.targetChapterStart !== undefined) values.targetChapterStart = start
+      if (patch.targetChapterEnd !== undefined) values.targetChapterEnd = end
+    }
 
     const updated = this.db.update(anchors).set(values).where(eq(anchors.id, id)).run()
     if (updated.changes === 0) {

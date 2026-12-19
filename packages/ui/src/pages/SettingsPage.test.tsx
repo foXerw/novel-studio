@@ -131,7 +131,7 @@ describe('SettingsPage', () => {
     expect(screen.getByLabelText('API Key')).toHaveValue('')
     expect(screen.getByLabelText('默认模型')).toHaveValue('')
     expect(screen.getByText(/Ollama/)).toHaveTextContent('OpenAI 兼容')
-    expect(screen.getByRole('button', { name: '测试连接' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '检查模型列表' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '清除密钥' })).toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: '返回书库' }))
@@ -215,6 +215,39 @@ describe('SettingsPage', () => {
     expect(document.body.textContent).not.toContain('sk-renewed-secret-9876')
   })
 
+  it('discloses the destination and prompts before either paid probe is sent', async () => {
+    const testConnection = vi.fn<UiApi['ai']['testConnection']>(async () => ({ ok: true, message: '验证通过' }))
+    renderSettings({ getSettings: async () => savedSettings, testConnection })
+    const summary = await screen.findByText('测试已保存模型的生成能力（可能产生费用）')
+    fireEvent.click(summary)
+    const disclosure = summary.closest('details')!
+    expect(disclosure).toHaveTextContent('我的服务（https://api.example.com/v1）')
+    expect(disclosure).toHaveTextContent('gpt-4o-mini')
+    expect(disclosure).toHaveTextContent('请只回复 OK')
+    expect(disclosure).toHaveTextContent('请只返回 {"ok":true}')
+    expect(testConnection).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '发送生成测试' }))
+    await screen.findByText('验证通过')
+    expect(testConnection).toHaveBeenCalledWith({ providerId: 'p1', mode: 'generation' })
+    fireEvent.click(screen.getByRole('button', { name: '发送结构化测试' }))
+    await screen.findByText('验证通过')
+    expect(testConnection).toHaveBeenCalledWith({ providerId: 'p1', mode: 'structured' })
+  })
+
+  it('saves and clears the library cap independently of project defaults', async () => {
+    const setGlobal = vi.fn<UiApi['budget']['setGlobal']>(async input => input)
+    renderSettings({ setGlobal })
+    const cap = await screen.findByLabelText('全书库月度上限（元）')
+    fireEvent.change(cap, { target: { value: '10' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
+    await screen.findByText('全书库上限与项目默认预算已保存')
+    expect(setGlobal).toHaveBeenCalledWith(expect.objectContaining({ libraryMonthlyLimit: 10, monthlyLimit: null }))
+    fireEvent.change(cap, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
+    await screen.findByText('全书库上限与项目默认预算已保存')
+    expect(setGlobal).toHaveBeenLastCalledWith(expect.objectContaining({ libraryMonthlyLimit: null }))
+  })
+
   it('tests the saved connection and shows the Chinese success message', async () => {
     const testConnection = vi.fn<UiApi['ai']['testConnection']>(async () => ({
       ok: true,
@@ -224,7 +257,7 @@ describe('SettingsPage', () => {
     renderSettings({ getSettings: async () => savedSettings, testConnection })
     await screen.findByText('已保存 · sk-…abcd')
 
-    fireEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    fireEvent.click(screen.getByRole('button', { name: '检查模型列表' }))
 
     expect(await screen.findByText('连接成功')).toBeInTheDocument()
     expect(testConnection).toHaveBeenCalledWith({ providerId: 'p1' })
@@ -239,7 +272,7 @@ describe('SettingsPage', () => {
     renderSettings({ getSettings: async () => savedSettings, testConnection })
     await screen.findByText('已保存 · sk-…abcd')
 
-    fireEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    fireEvent.click(screen.getByRole('button', { name: '检查模型列表' }))
 
     expect(await screen.findByText('认证失败：API Key 无效或已过期')).toBeInTheDocument()
     expect(screen.getByText('连接异常')).toBeInTheDocument()
@@ -255,7 +288,7 @@ describe('SettingsPage', () => {
     renderSettings({ getSettings: async () => keylessSettings, testConnection })
 
     expect(await screen.findByText('尚未保存 API Key')).toBeInTheDocument()
-    const button = screen.getByRole('button', { name: '测试连接' })
+    const button = screen.getByRole('button', { name: '检查模型列表' })
     expect(button).toBeDisabled()
 
     fireEvent.click(button)
@@ -443,8 +476,8 @@ describe('SettingsPage M11 sections', () => {
       within(pricing).getByText('输入 ¥0 / 百万 · 输出 ¥0 / 百万')
     ).toBeInTheDocument()
 
-    expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('50')
-    expect(screen.getByLabelText('全局月度 Token 上限（tokens）')).toHaveValue('250000')
+    expect(screen.getByLabelText('项目默认月度预算（元）')).toHaveValue('50')
+    expect(screen.getByLabelText('项目默认月度 Token 上限（tokens）')).toHaveValue('250000')
     expect(screen.getByLabelText('超预算处理')).toHaveValue('block')
   })
 
@@ -774,9 +807,9 @@ describe('SettingsPage M11 sections', () => {
       })
     )
     renderSettings({ setGlobal })
-    await screen.findByRole('heading', { name: '全局预算' })
-    expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('')
-    expect(screen.getByLabelText('全局月度 Token 上限（tokens）')).toHaveValue('')
+    await screen.findByRole('heading', { name: '项目默认预算' })
+    expect(screen.getByLabelText('项目默认月度预算（元）')).toHaveValue('')
+    expect(screen.getByLabelText('项目默认月度 Token 上限（tokens）')).toHaveValue('')
     expect(screen.getByLabelText('超预算处理')).toHaveValue('warn')
 
     fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
@@ -787,17 +820,17 @@ describe('SettingsPage M11 sections', () => {
         enforcement: 'warn'
       })
     )
-    expect(await screen.findByText('全局预算已保存')).toBeInTheDocument()
+    expect(await screen.findByText('全书库上限与项目默认预算已保存')).toBeInTheDocument()
 
-    fireEvent.change(screen.getByLabelText('全局月度预算（元）'), { target: { value: '-5' } })
+    fireEvent.change(screen.getByLabelText('项目默认月度预算（元）'), { target: { value: '-5' } })
     fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('预算金额必须是 0 到 1000000000 之间的数字')
     expect(setGlobal).toHaveBeenCalledTimes(1)
 
-    fireEvent.change(screen.getByLabelText('全局月度预算（元）'), { target: { value: '50' } })
+    fireEvent.change(screen.getByLabelText('项目默认月度预算（元）'), { target: { value: '50' } })
     for (const invalidToken of ['1.5', '-1', '1000000001', 'abc']) {
-      fireEvent.change(screen.getByLabelText('全局月度 Token 上限（tokens）'), {
+      fireEvent.change(screen.getByLabelText('项目默认月度 Token 上限（tokens）'), {
         target: { value: invalidToken }
       })
       fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
@@ -809,7 +842,7 @@ describe('SettingsPage M11 sections', () => {
       expect(setGlobal).toHaveBeenCalledTimes(1)
     }
 
-    fireEvent.change(screen.getByLabelText('全局月度 Token 上限（tokens）'), {
+    fireEvent.change(screen.getByLabelText('项目默认月度 Token 上限（tokens）'), {
       target: { value: ' 250000 ' }
     })
     fireEvent.change(screen.getByLabelText('超预算处理'), { target: { value: 'block' } })
@@ -821,9 +854,9 @@ describe('SettingsPage M11 sections', () => {
         enforcement: 'block'
       })
     )
-    expect(await screen.findByText('全局预算已保存')).toBeInTheDocument()
-    expect(screen.getByLabelText('全局月度预算（元）')).toHaveValue('50')
-    expect(screen.getByLabelText('全局月度 Token 上限（tokens）')).toHaveValue('250000')
+    expect(await screen.findByText('全书库上限与项目默认预算已保存')).toBeInTheDocument()
+    expect(screen.getByLabelText('项目默认月度预算（元）')).toHaveValue('50')
+    expect(screen.getByLabelText('项目默认月度 Token 上限（tokens）')).toHaveValue('250000')
     expect(screen.getByLabelText('超预算处理')).toHaveValue('block')
   })
 
@@ -832,8 +865,8 @@ describe('SettingsPage M11 sections', () => {
       throw new Error('预算保存失败原因')
     })
     renderSettings({ setGlobal })
-    await screen.findByRole('heading', { name: '全局预算' })
-    fireEvent.change(screen.getByLabelText('全局月度预算（元）'), { target: { value: '10' } })
+    await screen.findByRole('heading', { name: '项目默认预算' })
+    fireEvent.change(screen.getByLabelText('项目默认月度预算（元）'), { target: { value: '10' } })
     fireEvent.click(screen.getByRole('button', { name: '保存预算' }))
 
     const alert = await screen.findByRole('alert')

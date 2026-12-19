@@ -1363,9 +1363,9 @@ describe('createIpcHandlers', () => {
     fixture = createFixture(options)
   }
 
-  it('registers exactly the 85 contracted channels', () => {
+  it('registers every contracted channel exactly once', () => {
     const channels = [...Object.values(IpcChannels)].sort()
-    expect(channels).toHaveLength(104)
+    expect(channels).toHaveLength(105)
     expect(Object.keys(fixture.handlers).sort()).toEqual(channels)
     for (const channel of channels) {
       expect(typeof fixture.handlers[channel]).toBe('function')

@@ -384,7 +384,7 @@ describe('buildExtractionPrompt', () => {
   })
 
   it('pins the extraction prompt version id', () => {
-    expect(EXTRACTION_PROMPT_VERSION_ID).toBe('chapter.extract.v1')
+    expect(EXTRACTION_PROMPT_VERSION_ID).toBe('chapter.extract.v2')
   })
 })
 

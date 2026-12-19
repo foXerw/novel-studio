@@ -1226,8 +1226,8 @@ describe('ChapterReviewService.getView', () => {
         cachedTokens: 3,
         costEstimate: 0,
         byFeature: [
-          { feature: 'generation', inputTokens: 10, outputTokens: 20, costEstimate: 0 },
-          { feature: 'review_l1', inputTokens: 5, outputTokens: 6, costEstimate: 0 }
+          { feature: 'generation', inputTokens: 10, outputTokens: 20, costEstimate: 0, unpricedCalls: 1 },
+          { feature: 'review_l1', inputTokens: 5, outputTokens: 6, costEstimate: 0, unpricedCalls: 1 }
         ]
       })
     } finally {

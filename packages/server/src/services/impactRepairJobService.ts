@@ -98,6 +98,9 @@ export class ImpactRepairJobService {
           this.loadRepairableTarget(impactItemId)
         const instruction = buildRepairInstruction(item)
         const preview = this.context.previewForRepair(chapterId, instruction)
+        if (preview.totalEstimatedTokens > preview.budgetTokens) {
+          throw new AppError('INVALID_INPUT', '必要上下文超过预算，请缩短章指令或精简必留设定后再试')
+        }
         const draft = await generateStructured({
           provider: resolved.provider,
           model: resolved.model,
@@ -201,10 +204,11 @@ export class ImpactRepairJobService {
   }
 
   private recordUsage(
-    resolved: { model: string; providerId: string },
+    resolved: { provider: AiProvider; model: string; providerId: string },
     usage: AiGenerationUsage,
     feature: 'impact' | 'extraction'
   ): void {
+    if (resolved.provider.recordsUsage) return
     this.usage.record({
       projectId: this.projectId,
       feature,

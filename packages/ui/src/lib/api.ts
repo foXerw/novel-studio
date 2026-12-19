@@ -105,6 +105,7 @@ export interface UiApi {
     deletePrice(input: IpcInput<'cost:deletePrice'>): Promise<IpcOutput<'cost:deletePrice'>>
   }
   budget: {
+    activity(input: IpcInput<'budget:activity'>): Promise<IpcOutput<'budget:activity'>>
     getGlobal(): Promise<IpcOutput<'budget:getGlobal'>>
     setGlobal(input: IpcInput<'budget:setGlobal'>): Promise<IpcOutput<'budget:setGlobal'>>
     getOverview(): Promise<IpcOutput<'budget:getOverview'>>
@@ -297,6 +298,7 @@ export function createUiApi(invoke: UiInvoke, saveBeforeUnload?: UiApi['saveBefo
       deletePrice: (input) => call('cost:deletePrice', input)
     },
     budget: {
+      activity: (input) => call('budget:activity', input),
       getGlobal: () => call('budget:getGlobal', undefined),
       setGlobal: (input) => call('budget:setGlobal', input),
       getOverview: () => call('budget:getOverview', undefined),

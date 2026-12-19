@@ -18,7 +18,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useJob } from '../hooks/useJob'
 import type { UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
-import { formatCurrency } from '../lib/format'
+import { formatEstimate } from '../lib/format'
 import { USAGE_FEATURE_LABELS, formatTokens } from '../lib/usageLabels'
 import { Badge, type BadgeTone } from './Badge'
 import { Button } from './Button'
@@ -938,11 +938,14 @@ export function ChapterReviewPanel({
     const usage = current.usage
     return (
       <div className="review-cost">
+        <p className="editor-hint">以下为当前项目累计实报用量和已计价估算。未返回用量的请求请到成本页查看。</p>
         <p className="review-cost-totals">
           <span>输入 {formatTokens(usage.inputTokens)} tokens</span>
           <span>输出 {formatTokens(usage.outputTokens)} tokens</span>
           <span>缓存 {formatTokens(usage.cachedTokens)} tokens</span>
-          <span>估算花费 {formatCurrency(usage.costEstimate)}</span>
+          <span>估算花费 {usage.byFeature.length || usage.costEstimate
+            ? formatEstimate(usage.costEstimate, usage.byFeature.some(row => row.unpricedCalls) ? 1 : 0)
+            : '暂无已计价支出'}</span>
         </p>
 
         <section className="review-cost-section">
@@ -960,7 +963,7 @@ export function ChapterReviewPanel({
                     输入 {formatTokens(row.inputTokens)} · 输出{' '}
                     {formatTokens(row.outputTokens)} tokens
                   </span>
-                  <span className="review-cost-amount">{formatCurrency(row.costEstimate)}</span>
+                  <span className="review-cost-amount">{formatEstimate(row.costEstimate, row.unpricedCalls)}</span>
                 </li>
               ))}
             </ul>

@@ -28,6 +28,7 @@ import {
   ExportSnapshotInputSchema,
   PdfLayoutOptionsSchema,
   FactCorrectionRequestSchema,
+  BudgetActivitySchema,
   GlobalBudgetInputSchema,
   GlobalBudgetViewSchema,
   ImpactPreviewSchema,
@@ -258,7 +259,9 @@ const AnchorPatchSchema = z
   .object({
     title: z.string().min(1).optional(),
     description: z.string().optional(),
-    hardness: AnchorHardnessSchema.optional()
+    hardness: AnchorHardnessSchema.optional(),
+    targetChapterStart: z.number().int().positive().nullable().optional(),
+    targetChapterEnd: z.number().int().positive().nullable().optional()
   })
   .strict()
 const EntityPatchSchema = z
@@ -569,7 +572,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     // the stored retry policy, so routing, budgets, and retries compose.
     const resolveAi = async (feature: AiRoutingFeature): Promise<AiResolvedProvider> => {
       const resolved = await deps.aiSettings.resolveForFeature(feature, activeDb)
-      const guarded = guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId)
+      const guarded = guardAiProvider(resolved.provider, deps.budget, activeDb, activeProjectId, feature, resolved.providerId)
       return {
         ...resolved,
         provider: retryAiProvider(guarded, () => deps.aiSettings.getMaxRetries())
@@ -931,9 +934,28 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
     ),
 
     [IpcChannels.aiTestConnection]: handle(
-      ProviderIdInput,
+      ProviderIdInput.extend({ mode: z.enum(['generation', 'structured']).optional() }),
       ConnectionResultSchema,
-      (input) => deps.aiSettings.testConnection(input.providerId)
+      async (input) => {
+        if (!input.mode) return deps.aiSettings.testConnection(input.providerId)
+        const resolved = await deps.aiSettings.resolve(input.providerId)
+        const provider = guardAiProvider(resolved.provider, deps.budget, null, null, 'other', resolved.providerId)
+        const structured = input.mode === 'structured'
+        const label = structured ? '结构化输出' : '文本生成'
+        const schema = z.object({ ok: z.literal(true) }).strict()
+        try {
+          const result = await provider.generateObject({
+            probe: input.mode, model: resolved.model, schema, system: '连接测试',
+            prompt: structured ? '请只返回 {"ok":true}' : '请只回复 OK',
+            maxTokens: 64, signal: AbortSignal.timeout(20_000)
+          })
+          const ok = schema.safeParse(result.object).success
+          return { ok, message: ok ? label + '可用' : label + '未通过验证' }
+        } catch (error) {
+          if (error instanceof AppError && error.code === 'BUDGET_EXCEEDED') throw error
+          return { ok: false, message: label + '测试失败，请核对模型、权限和协议支持。' }
+        }
+      }
     ),
 
     [IpcChannels.aiDeleteProvider]: handle(
@@ -1034,6 +1056,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       DeleteModelPriceInputSchema,
       ModelPriceListOutput,
       (input) => deps.pricing.delete(input.model)
+    ),
+
+    [IpcChannels.budgetActivity]: handle(
+      z.object({ scope: z.enum(['project', 'library']) }).strict(),
+      BudgetActivitySchema,
+      (input) => deps.budget.activity(input.scope === 'project' ? requireActiveProject().summary.id : undefined)
     ),
 
     [IpcChannels.budgetGetGlobal]: handle(VoidInput, GlobalBudgetViewOutput, () =>

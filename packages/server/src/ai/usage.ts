@@ -163,6 +163,7 @@ export class UsageRepository {
           input_tokens: number
           output_tokens: number
           cached_tokens: number
+          unpriced_calls: number
           cost_estimate: number
         }
       >(
@@ -170,6 +171,7 @@ export class UsageRepository {
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
                 COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COUNT(CASE WHEN cost_estimate IS NULL AND input_tokens + output_tokens > 0 THEN 1 END) AS unpriced_calls,
                 COALESCE(SUM(cost_estimate), 0) AS cost_estimate
          FROM usage_ledger
          WHERE project_id = ?
@@ -191,6 +193,7 @@ export class UsageRepository {
         feature: row.feature,
         inputTokens: row.input_tokens,
         outputTokens: row.output_tokens,
+        ...(row.unpriced_calls ? { unpricedCalls: row.unpriced_calls } : {}),
         costEstimate: roundCost(row.cost_estimate)
       })
     }

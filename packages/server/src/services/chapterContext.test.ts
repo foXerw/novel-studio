@@ -12,6 +12,7 @@ import {
   type TruthStatus
 } from '@novel-studio/core'
 import { afterEach, describe, expect, it } from 'vitest'
+import { buildChapterPrompt } from '../ai/prompts'
 import { estimateTokens } from '../ai/tokens'
 import { applyProjectMigrations } from '../db/projectMigrations'
 import { openSqlite, type SqliteDatabase } from '../db/sqlite'
@@ -714,6 +715,47 @@ describe('ChapterContextService.preview', () => {
     expect(preview.totalEstimatedTokens).toBe(
       preview.sections.reduce((sum, section) => sum + section.estimatedTokens, 0)
     )
+  })
+
+  it('keeps future anchors out of early prompts, then expires them after the inclusive window', () => {
+    const { context, blueprint, chapterIds } = createContextFixture()
+    const id = blueprint.get()!.anchors[0]!.id
+    blueprint.updateAnchor(id, { title: '守卫是内鬼', description: '银匙藏在井底', targetChapterStart: 2, targetChapterEnd: 2 })
+    blueprint.saveSeed('必留：主角绝不说谎。\n银匙藏在井底')
+    const before = context.preview(chapterIds[0]!, '提前写守卫是内鬼')
+    const early = buildChapterPrompt(before)
+    expect(early).not.toContain('守卫是内鬼')
+    expect(early).not.toContain('银匙藏在井底')
+    expect(early).toContain('主角绝不说谎')
+    expect(early).toContain('铺垫')
+    expect(before.warnings?.join('')).toContain('作者指令')
+    expect(buildChapterPrompt(context.preview(chapterIds[1]!))).toContain('守卫是内鬼')
+    expect(buildChapterPrompt(context.preview(chapterIds[2]!))).not.toContain('守卫是内鬼')
+    expect(() => blueprint.updateAnchor(id, { targetChapterStart: 3 })).toThrow()
+    expect(blueprint.get()!.anchors[0]?.targetChapterStart).toBe(2)
+  })
+
+  it('hides the disclosed clause when the entity bio omits the character and reporting verb', () => {
+    const { context, blueprint, chapterIds } = createContextFixture({ previousEnding: '桥下有一扇门。' })
+    blueprint.updateAnchor(blueprint.get()!.anchors[0]!.id, {
+      title: '旧桥的秘密', description: '苏唯得知桥下有一扇门。', targetChapterStart: 2
+    })
+    blueprint.updateEntity(blueprint.get()!.entities[0]!.id, { summary: '桥下有一扇门。' })
+    const early = context.preview(chapterIds[0]!, '写出桥下有一扇门的线索')
+    expect(JSON.stringify(early)).not.toContain('桥下有一扇门')
+    expect(early.warnings?.join('')).toContain('实体')
+    expect(buildChapterPrompt(context.preview(chapterIds[1]!))).toContain('桥下有一扇门')
+    expect(() => context.previewForRepair(chapterIds[0]!)).toThrow('已停止自动修复')
+  })
+
+  it('keeps marked author constraints under pressure without forwarding an unbounded seed', () => {
+    const { context, blueprint, chapterIds } = createContextFixture({ budgetTokens: 25 })
+    blueprint.saveSeed('雨'.repeat(60000) + '\n必留：铜铃不能响。')
+    const preview = context.preview(chapterIds[1]!, '只写对话')
+    expect(buildChapterPrompt(preview)).toContain('铜铃不能响')
+    expect(buildChapterPrompt(preview)).not.toContain('雨'.repeat(4000))
+    expect(preview.warnings?.length).toBeGreaterThan(0)
+    expect(preview.droppedFor).toContain('预算仍超出')
   })
 
   it('orders must anchors before should anchors', () => {

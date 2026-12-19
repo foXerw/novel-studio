@@ -7,13 +7,14 @@ import type {
   ProjectProviderView
 } from '@novel-studio/core'
 import { useEffect, useId, useState } from 'react'
+import { BudgetActivityPanel } from '../components/BudgetActivityPanel'
 import { AppShell } from '../components/AppShell'
 import { Button } from '../components/Button'
 import { Statusbar } from '../components/Statusbar'
 import { Topbar } from '../components/Topbar'
 import type { UiApi } from '../lib/api'
 import { errorMessage } from '../lib/errors'
-import { formatCurrency } from '../lib/format'
+import { formatCurrency, formatEstimate } from '../lib/format'
 import { USAGE_FEATURE_LABELS, formatTokens } from '../lib/usageLabels'
 
 export interface BudgetPageProps {
@@ -375,7 +376,8 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
 
               <div className="budget-stats">
                 <p className="budget-stat">
-                  项目本月花费 {formatCurrency(overview.projectSpent)}
+                  项目本月已计价估算 {overview.byFeature.length || overview.projectSpent
+                    ? formatEstimate(overview.projectSpent, overview.unpricedCalls) : '暂无已计价支出'}
                 </p>
                 <p className="budget-stat">
                   有效预算{' '}
@@ -384,7 +386,7 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                     : formatCurrency(overview.effectiveLimit)}
                 </p>
                 <p className="budget-stat">
-                  全局本月花费 {formatCurrency(overview.globalSpent)}
+                  全书库本月已计价估算 {overview.globalSpent ? formatEstimate(overview.globalSpent) : '暂无已计价支出'}
                 </p>
                 <p className="budget-stat">{`本月 Token 使用 ${formatTokens(overview.tokensUsed)}`}</p>
                 <p className="budget-stat">
@@ -416,6 +418,8 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
               ) : null}
             </section>
 
+            <BudgetActivityPanel api={api} scope="project" />
+
             <section className="import-card" aria-label="按功能花费">
               <div className="backup-section-head">
                 <h2 className="import-section-title">按功能花费</h2>
@@ -434,7 +438,7 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                         缓存 {formatTokens(row.cachedTokens)} tokens
                       </span>
                       <span className="budget-feature-cost">
-                        {formatCurrency(row.costEstimate)}
+                        {formatEstimate(row.costEstimate, row.unpricedCalls)}
                       </span>
                     </li>
                   ))}
@@ -447,17 +451,17 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                 <h2 className="import-section-title">项目预算</h2>
                 <p className="import-hint-text">
                   {overview.globalMonthlyLimit === null
-                    ? '当前全局预算未设置限制。 项目预算留空时跟随全局预算。'
-                    : `当前全局预算为每月 ${formatCurrency(
+                    ? '当前项目默认预算未设置限制。 项目预算留空时跟随项目默认预算。'
+                    : `当前项目默认预算为每月 ${formatCurrency(
                         overview.globalMonthlyLimit
-                      )}。 项目预算留空时跟随全局预算。`}
+                      )}。 项目预算留空时跟随项目默认预算。`}
                 </p>
                 <p className="import-hint-text">
                   {overview.globalMonthlyTokenLimit === null
-                    ? '当前全局 Token 上限未设置，项目 Token 上限留空时跟随全局。'
-                    : `当前全局 Token 上限为每月 ${formatTokens(
+                    ? '当前项目默认 Token 上限未设置，项目 Token 上限留空时跟随默认值。'
+                    : `当前项目默认 Token 上限为每月 ${formatTokens(
                         overview.globalMonthlyTokenLimit
-                      )} tokens，项目 Token 上限留空时跟随全局。`}
+                      )} tokens，项目 Token 上限留空时跟随默认值。`}
                 </p>
               </div>
 
@@ -485,7 +489,7 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                     className="import-input budget-override-input"
                     inputMode="decimal"
                     autoComplete="off"
-                    placeholder="留空跟随全局预算"
+                    placeholder="留空跟随项目默认预算"
                     value={overrideInput}
                     disabled={overrideSaving}
                     onChange={(event) => {
@@ -506,7 +510,7 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                     className="import-input budget-override-input"
                     inputMode="numeric"
                     autoComplete="off"
-                    placeholder="留空跟随全局上限"
+                    placeholder="留空跟随项目默认上限"
                     value={tokenOverrideInput}
                     disabled={overrideSaving}
                     onChange={(event) => {
@@ -524,7 +528,7 @@ export function BudgetPage({ api, onBack }: BudgetPageProps) {
                     {overrideSaving ? '保存中…' : '保存项目预算'}
                   </Button>
                 </div>
-                <p className="import-hint-text">模型价格与全局预算可在书库“设置”中修改。</p>
+                <p className="import-hint-text">模型价格与项目默认预算可在书库“设置”中修改。</p>
               </div>
             </section>
 

@@ -968,6 +968,7 @@ export interface MockCostOverrides {
 export interface MockBudgetOverrides {
   getGlobal?: UiApi['budget']['getGlobal']
   setGlobal?: UiApi['budget']['setGlobal']
+  activity?: UiApi['budget']['activity']
   getOverview?: UiApi['budget']['getOverview']
   saveProject?: UiApi['budget']['saveProject']
 }
@@ -1242,10 +1243,14 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
       budgetOverrides.setGlobal ??
       (async (input) =>
         makeGlobalBudgetView({
+          libraryMonthlyLimit: input.libraryMonthlyLimit,
           monthlyLimit: input.monthlyLimit,
           monthlyTokenLimit: input.monthlyTokenLimit,
           enforcement: input.enforcement
         })),
+    activity: budgetOverrides.activity ?? (async () => ({
+      month: '2026-12', limit: null, spent: 0, held: 0, unpriced: 0, attempts: []
+    })),
     getOverview: budgetOverrides.getOverview ?? (async () => makeBudgetOverviewView()),
     saveProject:
       budgetOverrides.saveProject ??

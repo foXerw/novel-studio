@@ -90,9 +90,10 @@ export class ChapterAnalysisJobService {
   }
 
   private recordUsage(
-    resolved: { model: string; providerId: string },
+    resolved: { provider: AiProvider; model: string; providerId: string },
     usage: AiGenerationUsage
   ): void {
+    if (resolved.provider.recordsUsage) return
     this.usage.record({
       projectId: this.projectId,
       feature: 'extraction',

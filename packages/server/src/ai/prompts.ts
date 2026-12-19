@@ -25,19 +25,19 @@ import type { StoryDoctorContext } from '../services/storyDoctorContext'
  * Prompt versions recorded with generated artifacts. Bump a version whenever
  * the corresponding system/user prompt changes so old outputs can be traced.
  */
-export const PROMPT_VERSIONS = { intake: 1, blueprint: 1 } as const
+export const PROMPT_VERSIONS = { intake: 1, blueprint: 2 } as const
 
 /** Prompt version recorded on every AI-generated chapter draft. */
-export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v1'
+export const CHAPTER_PROMPT_VERSION_ID = 'chapter.generate.v2'
 
 /** Prompt version recorded on every AI-generated impact repair draft. */
-export const REPAIR_PROMPT_VERSION_ID = 'chapter.repair.v1'
+export const REPAIR_PROMPT_VERSION_ID = 'chapter.repair.v2'
 
 /** Prompt version recorded on every chapter extraction run. */
-export const EXTRACTION_PROMPT_VERSION_ID = 'chapter.extract.v1'
+export const EXTRACTION_PROMPT_VERSION_ID = 'chapter.extract.v2'
 
 /** Prompt version recorded on every chapter-level (L1) review run. */
-export const L1_REVIEW_PROMPT_VERSION_ID = 'chapter.reviewL1.v1'
+export const L1_REVIEW_PROMPT_VERSION_ID = 'chapter.reviewL1.v2'
 
 /** Prompt version recorded on every volume-level (L2) review run. */
 export const L2_REVIEW_PROMPT_VERSION_ID = 'volume.reviewL2.v1'
@@ -151,13 +151,19 @@ JSON 必须严格符合以下结构：
 - storyContract 必须完整包含 genre、tone、themes、audience、endingDirection。
 - entities 数量为 4–12 个，key 稳定且唯一（e1、e2…）。
 - bibleEntries 数量为 5–15 条；entityKey 必须引用已存在的 entities.key，或为 null。
-- anchors 的 hardness 同时包含 must 与 should；targetChapterStart、targetChapterEnd 为可选章节序号。
+- anchors 的 hardness 同时包含 must 与 should。延迟揭晓的剧情必须填写 targetChapterStart 与 targetChapterEnd，使用全书从 1 开始的章序，起止章都包含在内。
+- 严格保留原始种子中的“必留”条目，写进 constraint 类型的设定。秘密只写在对应锚点中，故事核心、人物简介、通用设定和前期计划中仅写可见线索。
 - plan 为 1–3 卷；每卷的 children 中放 3–8 章；每章 children 为空数组，beats 为 1–4 条。
 - 计划项使用稳定 key：卷为 v1、v2…，章为 v1c1、v1c2…（父级 key + c + 序号）；使用嵌套 children 表达层级。
 - 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值（例如 must、should、event、character、trait、volume、chapter），不要翻译这些值。`
 
+const DISCLOSURE_RULES = `以本章可见信息为限。锚点在指定范围内只兑现一次，先核对前文。铺垫只能描写线索，不得提前揭晓。
+只有明确标为“知道”或亲历并理解的角色才可使用该信息。世界事实、他人所知、怀疑、误信、未知均不得当作该角色已知的事实。遵守作者必留约束。`
+
 /** System prompt for chapter draft generation (`ChapterDraft`). */
 export const CHAPTER_SYSTEM = `你是资深中文小说作者。你会收到本章已批准的规划、故事核心、Bible 设定、实体、锚点与近章上下文，请据此写出本章正文并给出本章摘要。
+
+${DISCLOSURE_RULES}
 
 ${JSON_ONLY_RULE}
 
@@ -175,6 +181,8 @@ JSON 必须严格符合以下结构：
 
 /** System prompt for minimal impact-driven chapter repair drafts (`ChapterDraft`). */
 export const REPAIR_SYSTEM = `你是资深中文小说作者与连续性修订编辑。你会收到上游修订造成的章节一致性影响说明（位于“作者指令”一节），以及本章已批准的规划、故事核心、Bible 设定、实体、锚点、状态切片、近章摘要与“本章现有正文”一节中的当前定稿正文。请以“本章现有正文”为基础做最小幅度修订，消除所指出的一致性问题。
+
+${DISCLOSURE_RULES}
 
 ${JSON_ONLY_RULE}
 
@@ -281,7 +289,7 @@ ${EXTRACTION_ENUM_LINES}
 - event 的 participantIds 可以为空数组；locationId 未知时用 null。
 - 语言要求：叙事内容使用中文；但枚举与结构字段的值必须使用上面列出的英文原值，不要翻译。`
 
-export const SUMMARY_EXTRACTION_VERSION_ID = 'chapter.extract.with-summary.v1'
+export const SUMMARY_EXTRACTION_VERSION_ID = 'chapter.extract.with-summary.v2'
 export const SUMMARY_EXTRACTION_SYSTEM = EXTRACTION_SYSTEM.replace(
   '  "facts": [',
   '  "summary": "只根据本次正文重写 150–250 字中文摘要，保留关键转折和结尾状态",\n  "facts": ['
@@ -298,9 +306,11 @@ ${seed}
 /** User prompt for blueprint generation, including the chosen direction. */
 export function buildBlueprintPrompt(
   intake: BlueprintIntake,
-  direction: BlueprintDirection
+  direction: BlueprintDirection,
+  seed?: string
 ): string {
-  return `故事种子大纲：
+  const original = seed?.trim() ? `作者原始种子（优先保留“必留”约束）：\n${seed}\n\n` : ''
+  return `${original}故事种子大纲：
 ${JSON.stringify(intake, null, 2)}
 
 选定的创作方向：

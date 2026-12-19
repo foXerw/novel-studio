@@ -233,7 +233,7 @@ async function captureAppError(promise: Promise<unknown>): Promise<AppError> {
 
 describe('blueprint prompts', () => {
   it('exposes versioned prompt constants', () => {
-    expect(PROMPT_VERSIONS).toEqual({ intake: 1, blueprint: 1 })
+    expect(PROMPT_VERSIONS).toEqual({ intake: 1, blueprint: 2 })
   })
 
   it('states the JSON-only rule and the intake schema in Chinese', () => {

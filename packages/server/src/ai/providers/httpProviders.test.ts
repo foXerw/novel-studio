@@ -156,6 +156,29 @@ describe('OpenAiCompatibleProvider', () => {
     expect(captured[0]?.url).toBe('https://api.example.com/v1/chat/completions')
   })
 
+  it('marks SDK responses without token counts as unknown', async () => {
+    installFetch(async () => {
+      const response = await openAiCompletion('{"title":"a","count":1}').json() as JsonRecord
+      delete response.usage
+      return jsonResponse(response)
+    })
+    const result = await createAiProvider(OPENAI_CONFIG, 'test').generateObject({
+      schema, system: 's', prompt: 'p', model: 'gpt-test'
+    })
+    expect(result.usage.missing).toBe(true)
+  })
+
+  it('uses ordinary text for a generation probe and never hides structured probe failure via fallback', async () => {
+    const captured = installFetch(() => openAiCompletion('OK'))
+    const provider = createAiProvider(OPENAI_CONFIG, 'sk-test-key')
+    const request = { schema: z.object({ ok: z.literal(true) }), system: '连接测试', prompt: '请只回复 OK', model: 'gpt-test' }
+    await expect(provider.generateObject({ ...request, probe: 'generation' })).resolves.toMatchObject({ object: { ok: true } })
+    await expect(provider.generateObject({ ...request, probe: 'structured' })).rejects.toMatchObject({ code: 'AI_INVALID_OUTPUT' })
+    expect(captured).toHaveLength(2)
+    expect(requestBody(captured[0]).response_format).toBeUndefined()
+    expect(requestBody(captured[1]).response_format).toBeDefined()
+  })
+
   it('falls back to text generation when the SDK cannot parse structured output', async () => {
     let calls = 0
     const captured = installFetch(() => {
@@ -179,6 +202,18 @@ describe('OpenAiCompatibleProvider', () => {
     // The failed structured attempt and the text fallback both consumed the
     // same 11/7 usage reported by the mock.
     expect(result.usage).toEqual({ inputTokens: 22, outputTokens: 14 })
+  })
+
+  it('settles each HTTP call separately when a budget guard handles fallback', async () => {
+    const captured = installFetch(request => request.body?.response_format
+      ? openAiCompletion('bad') : openAiCompletion('{"title":"a","count":1}'))
+    const onFallback = vi.fn()
+    const result = await createAiProvider(OPENAI_CONFIG, 'test').generateObject({
+      schema, system: 's', prompt: 'p', model: 'gpt-test', onFallback
+    })
+    expect(captured).toHaveLength(2)
+    expect(onFallback).toHaveBeenCalledExactlyOnceWith({ inputTokens: 11, outputTokens: 7 })
+    expect(result.usage).toEqual({ inputTokens: 11, outputTokens: 7 })
   })
 
   it('keeps the summed usage when the text fallback output is also invalid', async () => {

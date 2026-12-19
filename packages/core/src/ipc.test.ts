@@ -52,6 +52,7 @@ const EXPECTED_CHANNELS = [
   'cost:deletePrice',
   'budget:getGlobal',
   'budget:setGlobal',
+  'budget:activity',
   'budget:getOverview',
   'budget:saveProject',
   'style:get',
@@ -131,9 +132,9 @@ describe('IpcChannels', () => {
     }
   })
 
-  it('exposes exactly the 104-channel contract', () => {
-    expect(values).toHaveLength(104)
-    expect(EXPECTED_CHANNELS).toHaveLength(104)
+  it('exposes exactly the 105-channel contract', () => {
+    expect(values).toHaveLength(105)
+    expect(EXPECTED_CHANNELS).toHaveLength(105)
     expect([...values].sort()).toEqual([...EXPECTED_CHANNELS].sort())
   })
 })

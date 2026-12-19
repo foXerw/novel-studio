@@ -602,7 +602,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
     const flow = createM4Flow()
     try {
       // --- Real databases and approved 2-chapter blueprint -----------------
-      expect(flow.librarySchemaVersion()).toBe(6)
+      expect(flow.librarySchemaVersion()).toBe(7)
       expect(flow.projectSchemaVersion()).toBe(9)
 
       const chapters = flow.chapterService.list()
@@ -644,7 +644,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
         status: 'draft',
         source: 'ai',
         model: FAKE_MODEL,
-        promptVersionId: 'chapter.generate.v1',
+        promptVersionId: 'chapter.generate.v2',
         analysisStatus: 'ready',
         analysisError: null
       })
@@ -718,7 +718,7 @@ describe('M4 review end-to-end flow with a fake provider', () => {
         id: firstOutput.runId,
         status: 'done',
         model: FAKE_MODEL,
-        promptVersionId: 'chapter.reviewL1.v1',
+        promptVersionId: 'chapter.reviewL1.v2',
         inputTokens: 60,
         outputTokens: 20
       })
@@ -756,8 +756,8 @@ describe('M4 review end-to-end flow with a fake provider', () => {
       const secondL1Runs = afterSecondReview.runs.filter((run) => run.layer === 'L1')
       expect(secondL1Runs).toHaveLength(2)
       expect(secondL1Runs.map((run) => [run.status, run.inputTokens, run.outputTokens, run.promptVersionId])).toEqual([
-        ['done', 40, 10, 'chapter.reviewL1.v1'],
-        ['done', 60, 20, 'chapter.reviewL1.v1']
+        ['done', 40, 10, 'chapter.reviewL1.v2'],
+        ['done', 60, 20, 'chapter.reviewL1.v2']
       ])
 
       const mediumKey = l1Key(chapter1.id, 'style', RELATION_QUOTE)
@@ -908,9 +908,9 @@ describe('M4 review end-to-end flow with a fake provider', () => {
         cachedTokens: 5,
         costEstimate: 0,
         byFeature: [
-          { feature: 'generation', inputTokens: 120, outputTokens: 80, costEstimate: 0 },
-          { feature: 'extraction', inputTokens: 70, outputTokens: 25, costEstimate: 0 },
-          { feature: 'review_l1', inputTokens: 100, outputTokens: 30, costEstimate: 0 }
+          { feature: 'generation', inputTokens: 120, outputTokens: 80, costEstimate: 0, unpricedCalls: 1 },
+          { feature: 'extraction', inputTokens: 70, outputTokens: 25, costEstimate: 0, unpricedCalls: 1 },
+          { feature: 'review_l1', inputTokens: 100, outputTokens: 30, costEstimate: 0, unpricedCalls: 2 }
         ]
       })
     } finally {

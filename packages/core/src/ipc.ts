@@ -19,12 +19,14 @@ import type {
   AiSetProviderEnabledInput,
   AiSettingsInput,
   AiSettingsView,
+  AnchorWindow,
   AppInfo,
   BackupListView,
   BlueprintDirection,
   BlueprintResume,
   BlueprintIntake,
   BlueprintView,
+  BudgetActivity,
   BudgetOverviewView,
   ChapterAnalysisView,
   ChapterGenerateInput,
@@ -132,6 +134,7 @@ export const IpcChannels = {
   costDeletePrice: 'cost:deletePrice',
   budgetGetGlobal: 'budget:getGlobal',
   budgetSetGlobal: 'budget:setGlobal',
+  budgetActivity: 'budget:activity',
   budgetGetOverview: 'budget:getOverview',
   budgetSaveProject: 'budget:saveProject',
   styleGet: 'style:get',
@@ -220,7 +223,10 @@ export type IpcContract = {
   [IpcChannels.aiGetSettings]: IpcMethod<void, AiSettingsView>
   [IpcChannels.aiSaveSettings]: IpcMethod<AiSettingsInput, AiSettingsView>
   [IpcChannels.aiClearKey]: IpcMethod<{ providerId: string }, AiSettingsView>
-  [IpcChannels.aiTestConnection]: IpcMethod<{ providerId: string }, AiConnectionTestResult>
+  [IpcChannels.aiTestConnection]: IpcMethod<
+    { providerId: string; mode?: 'generation' | 'structured' },
+    AiConnectionTestResult
+  >
   [IpcChannels.aiDeleteProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
   [IpcChannels.aiSetDefaultProvider]: IpcMethod<AiProviderIdInput, AiSettingsView>
   [IpcChannels.aiSetProviderEnabled]: IpcMethod<AiSetProviderEnabledInput, AiSettingsView>
@@ -242,6 +248,7 @@ export type IpcContract = {
   [IpcChannels.costDeletePrice]: IpcMethod<DeleteModelPriceInput, ModelPriceView[]>
   [IpcChannels.budgetGetGlobal]: IpcMethod<void, GlobalBudgetView>
   [IpcChannels.budgetSetGlobal]: IpcMethod<GlobalBudgetInput, GlobalBudgetView>
+  [IpcChannels.budgetActivity]: IpcMethod<{ scope: 'library' | 'project' }, BudgetActivity>
   [IpcChannels.budgetGetOverview]: IpcMethod<void, BudgetOverviewView>
   [IpcChannels.budgetSaveProject]: IpcMethod<SaveProjectBudgetInput, BudgetOverviewView>
   [IpcChannels.styleGet]: IpcMethod<void, StyleProfileView | null>
@@ -255,7 +262,7 @@ export type IpcContract = {
   [IpcChannels.blueprintGet]: IpcMethod<void, BlueprintView | null>
   [IpcChannels.blueprintApproveAnchor]: IpcMethod<{ anchorId: string }, BlueprintView>
   [IpcChannels.blueprintUpdateAnchor]: IpcMethod<
-    { id: string; patch: { title?: string; description?: string; hardness?: AnchorHardness } },
+    { id: string; patch: AnchorWindow & { title?: string; description?: string; hardness?: AnchorHardness } },
     BlueprintView
   >
   [IpcChannels.blueprintUpdateEntity]: IpcMethod<

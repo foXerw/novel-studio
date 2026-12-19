@@ -2,6 +2,7 @@ import {
   USAGE_FEATURES,
   AppError,
   nowIso,
+  type BudgetActivity,
   type BudgetEnforcement,
   type BudgetFeatureCost,
   type BudgetOverviewView,
@@ -9,9 +10,11 @@ import {
   type GlobalBudgetView,
   type UsageFeature
 } from '@novel-studio/core'
+import { AttemptLedger } from './attemptLedger'
 import type { SqliteDatabase } from '../db/sqlite'
 
 /** `library.db.app_settings` keys for the global monthly budget. */
+const LIBRARY_LIMIT_KEY = 'budget.libraryMonthlyLimit'
 export const BUDGET_MONTHLY_LIMIT_KEY = 'budget.monthlyLimit'
 export const BUDGET_MONTHLY_TOKEN_LIMIT_KEY = 'budget.monthlyTokenLimit'
 export const BUDGET_ENFORCEMENT_KEY = 'budget.enforcement'
@@ -85,19 +88,27 @@ interface FeatureAggregateRow {
  * month-to-date in UTC (`YYYY-MM`) and only priced ledger rows contribute.
  */
 export class BudgetService {
+  readonly attempts: AttemptLedger
   private readonly library: SqliteDatabase
   private readonly now: () => string
 
   constructor(library: SqliteDatabase, now: () => string = nowIso) {
+    this.attempts = new AttemptLedger(library, now, () => this.getGlobal().libraryMonthlyLimit ?? null)
     this.library = library
     this.now = now
   }
 
+  activity(projectId?: string): BudgetActivity {
+    return this.attempts.activity(projectId)
+  }
+
   getGlobal(): GlobalBudgetView {
+    const cap = this.readSetting(LIBRARY_LIMIT_KEY)
     const limit = this.readSetting(BUDGET_MONTHLY_LIMIT_KEY)
     const tokenLimit = this.readSetting(BUDGET_MONTHLY_TOKEN_LIMIT_KEY)
     const enforcement = this.readSetting(BUDGET_ENFORCEMENT_KEY)
     return {
+      ...(isValidBudgetAmount(cap) ? { libraryMonthlyLimit: cap } : {}),
       monthlyLimit: isValidBudgetAmount(limit) ? limit : null,
       monthlyTokenLimit: isValidTokenLimit(tokenLimit) ? tokenLimit : null,
       enforcement: isEnforcement(enforcement) ? enforcement : 'warn'
@@ -105,6 +116,9 @@ export class BudgetService {
   }
 
   setGlobal(input: GlobalBudgetInput): GlobalBudgetView {
+    if (input.libraryMonthlyLimit != null && !isValidBudgetAmount(input.libraryMonthlyLimit)) {
+      throw new AppError('INVALID_INPUT', BUDGET_INVALID_MESSAGE)
+    }
     if (input.monthlyLimit !== null && !isValidBudgetAmount(input.monthlyLimit)) {
       throw new AppError('INVALID_INPUT', BUDGET_INVALID_MESSAGE)
     }
@@ -116,6 +130,9 @@ export class BudgetService {
     }
     const updatedAt = this.now()
     const write = this.library.transaction(() => {
+      if (input.libraryMonthlyLimit !== undefined) {
+        this.writeSetting(LIBRARY_LIMIT_KEY, input.libraryMonthlyLimit, updatedAt)
+      }
       this.writeSetting(BUDGET_MONTHLY_LIMIT_KEY, input.monthlyLimit, updatedAt)
       this.writeSetting(BUDGET_MONTHLY_TOKEN_LIMIT_KEY, input.monthlyTokenLimit, updatedAt)
       this.writeSetting(BUDGET_ENFORCEMENT_KEY, input.enforcement, updatedAt)
@@ -221,6 +238,7 @@ export class BudgetService {
         inputTokens: row.input_tokens,
         outputTokens: row.output_tokens,
         cachedTokens: row.cached_tokens,
+        ...(row.unpriced_calls ? { unpricedCalls: row.unpriced_calls } : {}),
         costEstimate: roundCost(row.cost_estimate)
       })
     }

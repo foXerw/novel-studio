@@ -64,6 +64,8 @@ export function mapUsage(usage: ProviderUsageLike | undefined): AiGenerationUsag
   const outputTokens = usage?.outputTokens ?? usage?.completionTokens ?? 0
   const cachedTokens = usage?.cachedInputTokens ?? usage?.cachedTokens
   return {
+    ...((usage?.inputTokens ?? usage?.promptTokens) == null ||
+      (usage?.outputTokens ?? usage?.completionTokens) == null ? { missing: true } : {}),
     inputTokens,
     outputTokens,
     ...(typeof cachedTokens === 'number' && cachedTokens > 0 ? { cachedTokens } : {})

@@ -2,6 +2,10 @@ import type { AiProtocol } from '@novel-studio/core'
 
 /** A single structured-output generation request. */
 export interface AiGenerationRequest<T> {
+  repair?: boolean
+  retry?: number
+  probe?: 'generation' | 'structured'
+  onFallback?: (usage?: AiGenerationUsage) => void
   schema: import('zod').ZodType<T>
   system: string
   prompt: string
@@ -12,6 +16,7 @@ export interface AiGenerationRequest<T> {
 }
 
 export interface AiGenerationUsage {
+  missing?: boolean
   inputTokens: number
   outputTokens: number
   cachedTokens?: number
@@ -27,6 +32,7 @@ export interface AiGenerationResult<T> {
  * `AppError` with a typed code (`AI_CANCELLED`, `AI_HTTP_401`, ...).
  */
 export interface AiProvider {
+  readonly recordsUsage?: boolean
   generateObject<T>(req: AiGenerationRequest<T>): Promise<AiGenerationResult<T>>
   testConnection(): Promise<void>
 }

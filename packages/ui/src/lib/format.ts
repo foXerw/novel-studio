@@ -53,6 +53,12 @@ export function formatCurrency(amount: number): string {
   return `${sign}¥${Math.abs(amount).toFixed(2)}`
 }
 
+export function formatEstimate(value: number, unknown = 0): string {
+  if (unknown && !value) return '无法估价'
+  const amount = value > 0 && value < 0.01 ? '低于 ¥0.01' : formatCurrency(value)
+  return unknown ? amount + '（部分未定价）' : amount
+}
+
 /** Human-readable file size: B, KB (one decimal), or MB (one decimal). */
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'

@@ -30,6 +30,7 @@ export interface BlueprintIntakeInput {
 }
 
 export interface BlueprintGenerateInput {
+  seed?: string
   intake: BlueprintIntake
   direction: BlueprintDirection
   provider: AiProvider
@@ -79,7 +80,7 @@ export class BlueprintService {
       model: input.model,
       schema: BlueprintDraftSchema,
       system: BLUEPRINT_SYSTEM,
-      prompt: buildBlueprintPrompt(input.intake, input.direction),
+      prompt: buildBlueprintPrompt(input.intake, input.direction, input.seed),
       label: '故事蓝图',
       signal: input.signal,
       onUsage: input.onUsage

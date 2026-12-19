@@ -225,6 +225,12 @@ describe('BlueprintPage', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '编辑锚点：雨夜相遇' }))
 
+    fireEvent.change(screen.getByLabelText('生效章'), { target: { value: '3' } })
+    fireEvent.change(screen.getByLabelText('截止章'), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(screen.getByText('截止章不得早于生效章')).toBeInTheDocument()
+    expect(updateAnchor).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('截止章'), { target: { value: '4' } })
     fireEvent.change(screen.getByLabelText('标题'), { target: { value: '雨夜重逢' } })
     fireEvent.change(screen.getByLabelText('描述'), {
       target: { value: '林昼在雨夜与旧友重逢。' }
@@ -236,6 +242,8 @@ describe('BlueprintPage', () => {
       expect(updateAnchor).toHaveBeenCalledWith({
         id: 'a1',
         patch: {
+          targetChapterStart: 3,
+          targetChapterEnd: 4,
           title: '雨夜重逢',
           description: '林昼在雨夜与旧友重逢。',
           hardness: 'should'
