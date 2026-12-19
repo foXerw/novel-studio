@@ -475,6 +475,16 @@ describe('StudioPage', () => {
     expect(await screen.findByText(/上下文约 200 tokens/)).toBeInTheDocument()
   })
 
+  it('opens the saved manuscript while its generation job is still analyzing', async () => {
+    const jobsGet = vi.fn(async () =>
+      makeJob({ id: 'job-1', type: 'generation', status: 'running', progress: 0.6 })
+    )
+    const { onOpenChapter, generate } = renderStudio({ chapters: plannedChapters(), jobsGet })
+    fireEvent.click(await screen.findByRole('button', { name: '生成本章' }))
+    await waitFor(() => expect(onOpenChapter).toHaveBeenCalledWith('chapter-1', 'job-1'))
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
   it('opens the chapter when generation finishes', async () => {
     const jobsGet = vi.fn(async () =>
       makeJob({ id: 'job-1', type: 'generation', status: 'done' })

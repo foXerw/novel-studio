@@ -14,6 +14,7 @@ import {
   type ChapterRevisionView,
   type ChapterStatus,
   type ChapterTime,
+  type ChapterUpdateSummaryInput,
   type ChapterView,
   type ExtractedEvent,
   type ExtractedFact,
@@ -1200,6 +1201,34 @@ export class ChapterRepository {
     })
 
     return this.get(chapterId)
+  }
+
+  /** Correct only the staged summary of the body the author reviewed. */
+  updateSummary(input: ChapterUpdateSummaryInput): ChapterView {
+    const { chapterId, revisionId, expectedContent, expectedSummary } = input
+    const summary = input.summary.trim()
+    return this.db.transaction((tx) => {
+      const { revision, chapter } = this.get(chapterId)
+      if (!summary || chapter.status === 'canon' || revision?.id !== revisionId ||
+        revision.status !== 'draft' || revision.analysisStatus !== 'ready' ||
+        revision.content !== expectedContent) {
+        throw new AppError('INVALID_INPUT', '需要当前草稿的最新分析和非空摘要，请核对正文后再试')
+      }
+      const now = nowIso()
+      const changed = tx.update(summaries)
+        .set({ content: summary, model: null, updatedAt: now })
+        .where(and(
+          eq(summaries.scope, 'chapter'),
+          eq(summaries.level, 1),
+          eq(summaries.targetId, chapterId),
+          eq(summaries.status, 'draft'),
+          eq(summaries.sourceRevisionIdsJson, [revisionId]),
+          eq(summaries.content, expectedSummary)
+        )).run()
+      if (changed.changes !== 1) throw new AppError('INVALID_INPUT', '摘要已变化，请重新核对')
+      tx.update(chapters).set({ updatedAt: now }).where(eq(chapters.id, chapterId)).run()
+      return this.get(chapterId)
+    })
   }
 
   /**

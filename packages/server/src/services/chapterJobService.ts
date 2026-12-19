@@ -1,5 +1,6 @@
 import {
   AppError,
+  DRAFT_SAVED_PROGRESS,
   type AiRoutingFeature,
   type ChapterGenerateInput,
   type JobRecord
@@ -84,12 +85,12 @@ export class ChapterJobService {
           signal: ctx.signal,
           onUsage: (usage) => this.recordUsage(resolved, usage, 'generation')
         })
-        ctx.progress(0.6)
 
         if (generated.revision === null) {
           throw new AppError('INTERNAL', '章节草稿未保存')
         }
         const revisionId = generated.revision.id
+        ctx.progress(DRAFT_SAVED_PROGRESS)
 
         // Extraction is routed separately from generation: a job may draft
         // with a strong model and analyze with a cheaper one.

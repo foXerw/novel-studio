@@ -1016,6 +1016,7 @@ export interface MockChaptersOverrides {
   get?: UiApi['chapters']['get']
   previewContext?: UiApi['chapters']['previewContext']
   generate?: UiApi['chapters']['generate']
+  updateSummary?: UiApi['chapters']['updateSummary']
   updateDraft?: UiApi['chapters']['updateDraft']
   commit?: UiApi['chapters']['commit']
   analysis?: UiApi['chapters']['analysis']
@@ -1317,6 +1318,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     generate:
       chapters.generate ??
       (async () => makeJob({ id: 'job-chapter', type: 'generation' })),
+    updateSummary: chapters.updateSummary ?? (async (input) => makeChapterView({ summary: input.summary })),
     updateDraft:
       chapters.updateDraft ??
       (async (input) =>

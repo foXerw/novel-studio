@@ -1218,6 +1218,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): IpcHandlers {
       (input) => getRuntime().chapterJobs.startGenerate(input)
     ),
 
+    [IpcChannels.chaptersUpdateSummary]: handle(
+      ChapterCommitInput.extend({
+        expectedContent: z.string().max(200_000),
+        expectedSummary: z.string(),
+        summary: z.string().trim().min(1).max(4000)
+      }),
+      ChapterViewOutput,
+      (input) => getRuntime().chapterService.updateSummary(input)
+    ),
+
     [IpcChannels.chaptersUpdateDraft]: handle(
       ChapterUpdateDraftInput,
       ChapterViewOutput,

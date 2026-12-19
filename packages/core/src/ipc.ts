@@ -35,6 +35,7 @@ import type {
   ChapterListItem,
   ChapterReviewView,
   ChapterRevisionView,
+  ChapterUpdateSummaryInput,
   ChapterView,
   ConsistencyOverview,
   DeleteModelPriceInput,
@@ -88,6 +89,9 @@ export interface IpcMethod<Input = unknown, Output = unknown> {
   input: Input
   output: Output
 }
+
+// A running generation past this point has persisted the editable draft.
+export const DRAFT_SAVED_PROGRESS = 0.6
 
 export const IpcChannels = {
   appGetInfo: 'app:getInfo',
@@ -158,6 +162,7 @@ export const IpcChannels = {
   chaptersGet: 'chapters:get',
   chaptersPreviewContext: 'chapters:previewContext',
   chaptersGenerate: 'chapters:generate',
+  chaptersUpdateSummary: 'chapters:updateSummary',
   chaptersUpdateDraft: 'chapters:updateDraft',
   chaptersCommit: 'chapters:commit',
   chaptersAnalysis: 'chapters:analysis',
@@ -308,6 +313,7 @@ export type IpcContract = {
     ChapterContextPreview
   >
   [IpcChannels.chaptersGenerate]: IpcMethod<ChapterGenerateInput, JobRecord>
+  [IpcChannels.chaptersUpdateSummary]: IpcMethod<ChapterUpdateSummaryInput, ChapterView>
   [IpcChannels.chaptersUpdateDraft]: IpcMethod<
     { chapterId: string; revisionId: string; content: string },
     ChapterView

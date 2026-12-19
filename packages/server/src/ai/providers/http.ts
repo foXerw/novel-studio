@@ -55,7 +55,18 @@ export function isAbortError(error: unknown): boolean {
 }
 
 export function isTimeoutError(error: unknown): boolean {
-  return errorName(error) === 'TimeoutError'
+  // Node fetch and the AI SDK wrap undici timeouts in TypeError/APICallError.
+  let current: unknown = error
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
+    if (errorName(current) === 'TimeoutError') return true
+    if ('code' in current && (
+      current.code === 'UND_ERR_HEADERS_TIMEOUT' ||
+      current.code === 'UND_ERR_BODY_TIMEOUT' ||
+      current.code === 'UND_ERR_CONNECT_TIMEOUT'
+    )) return true
+    current = 'cause' in current ? current.cause : null
+  }
+  return false
 }
 
 /** Maps SDK token usage from either v5 (`inputTokens`) or v4 (`promptTokens`) names. */

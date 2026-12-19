@@ -6,6 +6,7 @@ import {
   type ChapterContextPreview,
   type ChapterListItem,
   type ChapterRevisionView,
+  type ChapterUpdateSummaryInput,
   type ChapterUpdateDraftInput,
   type ChapterView
 } from '@novel-studio/core'
@@ -143,6 +144,10 @@ export class ChapterService {
       // inspector can explain what the model actually saw.
       contextJson: JSON.stringify(preview)
     })
+  }
+
+  updateSummary(input: ChapterUpdateSummaryInput): ChapterView {
+    return this.chapters.updateSummary(input)
   }
 
   updateDraft(input: ChapterUpdateDraftInput): ChapterView {

@@ -274,6 +274,18 @@ describe('OpenAiCompatibleProvider', () => {
     ).rejects.toMatchObject({ code: 'AI_HTTP_401' })
   })
 
+  it('recognizes a nested undici response header timeout without a fallback call', async () => {
+    const calls = installFetch(() => {
+      const cause = Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' })
+      throw new TypeError('fetch failed', { cause })
+    })
+    const provider = createAiProvider(OPENAI_CONFIG, 'test')
+    await expect(
+      provider.generateObject({ schema, system: 's', prompt: 'p', model: 'gpt-test' })
+    ).rejects.toMatchObject({ code: 'AI_HTTP_TIMEOUT' })
+    expect(calls).toHaveLength(1)
+  })
+
   it('maps generation timeouts to AI_HTTP_TIMEOUT', async () => {
     installFetch(() => {
       throw new DOMException('The operation timed out', 'TimeoutError')

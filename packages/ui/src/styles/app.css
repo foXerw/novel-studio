@@ -2203,6 +2203,23 @@
   font-size: var(--text-lg);
 }
 
+.summary-correction textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  line-height: var(--leading-body);
+  color: inherit;
+  padding: 0.75rem;
+  border: 1px solid var(--ink-muted);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.summary-correction > div {
+  display: flex;
+  gap: 0.5rem;
+}
+
 .editor-summary-text {
   color: var(--ink-muted);
   line-height: var(--leading-body);

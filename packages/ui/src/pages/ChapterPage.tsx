@@ -27,6 +27,7 @@ import { formatLastOpened, formatWordCount } from '../lib/format'
 import { diffLines, type DiffLineKind } from '../lib/textDiff'
 
 export interface ChapterPageProps {
+  generationJobId?: string | null
   api: UiApi
   chapterId: string
   onBack: () => void
@@ -210,11 +211,14 @@ function commitGateReason(
  * `onBack`. A failed flush keeps the author on the page with the typed error
  * and the body editable, so a debounce window can never silently drop edits.
  */
-export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
+export function ChapterPage({ api, chapterId, onBack, generationJobId = null }: ChapterPageProps) {
   const [loadState, setLoadState] = useState<ChapterLoadState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [content, setContent] = useState('')
   const [lastSavedContent, setLastSavedContent] = useState('')
+  const [summaryDraft, setSummaryDraft] = useState<string | null>(null)
+  const [savingSummary, setSavingSummary] = useState(false)
+  const [summaryError, setSummaryError] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<SaveState>('未修改')
   const [frozen, setFrozen] = useState(false)
   const [committing, setCommitting] = useState(false)
@@ -353,6 +357,9 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   useEffect(() => {
     let active = true
     clearSaveTimer()
+    setSummaryDraft(null)
+    setSummaryError(null)
+    setSavingSummary(false)
     setLoadState({ status: 'loading' })
     setCommitting(false)
     setStartingRevision(false)
@@ -369,7 +376,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     setCancellingAnalysis(false)
     setAnalysisActionError(null)
     setAnalysisJobError(null)
-    analysisTargetRef.current = null
+    analysisTargetRef.current = generationJobId ? { chapterId } : null
     handledAnalysisJobRef.current = null
     setHistoryOpen(false)
     setHistoryState({ status: 'idle' })
@@ -387,6 +394,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       .then((next) => {
         if (!active) return
         applyLoadedView(next, false, false)
+        setAnalysisJobId(generationJobId)
       })
       .catch((error: unknown) => {
         if (!active) return
@@ -396,7 +404,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     return () => {
       active = false
     }
-  }, [api, chapterId, attempt])
+  }, [api, chapterId, attempt, generationJobId])
 
   // Impact preview describes one revision only; switching chapters or loading
   // another revision drops it and invalidates any in-flight preview response.
@@ -530,6 +538,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
    * who kept typing during the job never loses those edits.
    */
   async function reloadAfterAnalysis(target: AnalysisTarget): Promise<void> {
+    const priorView = viewRef.current
     try {
       const [nextView, nextAnalysis] = await Promise.all([
         api.chapters.get({ chapterId: target.chapterId }),
@@ -537,6 +546,8 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       ])
       if (!mountedRef.current || activeChapterRef.current !== target.chapterId) return
 
+      // A save may have completed while this older IPC response was in flight.
+      if (viewRef.current !== priorView) return
       if (!savingRef.current && contentRef.current === lastSavedContentRef.current) {
         applyLoadedView(nextView, false, false)
       } else {
@@ -708,6 +719,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
   // Canon content is non-empty by plan constraint; block the button here too so
   // an empty body never reaches the server's commit guard.
   const commitDisabled =
+    summaryDraft !== null ||
     committing ||
     frozen ||
     saveState === '保存中' ||
@@ -1158,7 +1170,38 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
     }
   }
 
+  async function saveSummary() {
+    const original = viewRef.current
+    const draft = original?.revision
+    if (summaryDraft === null || !original?.summary || !draft || savingSummary || isDirty) return
+    setSavingSummary(true)
+    setSummaryError(null)
+    try {
+      const next = await api.chapters.updateSummary({
+        chapterId,
+        revisionId: draft.id,
+        expectedContent: draft.content,
+        expectedSummary: original.summary,
+        summary: summaryDraft.trim()
+      })
+      if (!mountedRef.current || activeChapterRef.current !== chapterId) return
+      if (viewRef.current !== original) {
+        setSummaryError('章节已变化，请重新核对摘要。')
+        return
+      }
+      viewRef.current = next
+      setLoadState({ status: 'ready', view: next })
+      setSummaryDraft(null)
+      setSaveState('已保存')
+    } catch (error) {
+      if (activeChapterRef.current === chapterId) setSummaryError(errorMessage(error))
+    } finally {
+      if (activeChapterRef.current === chapterId) setSavingSummary(false)
+    }
+  }
+
   async function handleCommit() {
+    if (summaryDraft !== null) return
     const current = viewRef.current
     const currentRevision = current !== null ? current.revision : null
     if (
@@ -1300,6 +1343,11 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
    * navigate directly, and the navigating guard prevents double navigation.
    */
   async function handleBack(leave = true) {
+    if (summaryDraft !== null) {
+      if (leave) setSummaryError('请先保存或取消摘要修改。')
+      else await saveSummary()
+      return
+    }
     if (navigatingRef.current || commitInFlightRef.current) return
     clearSaveTimer()
 
@@ -1370,6 +1418,12 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
 
   useEffect(() => {
     function beforeUnload(event: BeforeUnloadEvent) {
+      if (summaryDraft !== null) {
+        event.preventDefault()
+        event.returnValue = false
+        setSummaryError('请先保存或取消摘要修改。')
+        return
+      }
       const revisionId = editableRevisionId()
       const latest = contentRef.current
       if (!revisionId || (!savingRef.current && latest === lastSavedContentRef.current)) return
@@ -1395,9 +1449,11 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
       window.removeEventListener('beforeunload', beforeUnload)
       window.removeEventListener('keydown', saveShortcut)
     }
-  }, [api, chapterId])
+  }, [api, chapterId, summaryDraft, savingSummary])
 
-  const editorHint = committing
+  const editorHint = summaryDraft !== null
+    ? '正在修改摘要。保存或取消后可继续编辑正文。'
+    : committing
     ? '正在定稿，请稍候…'
     : isCanon
       ? '本章已定稿，只能阅读。'
@@ -1770,7 +1826,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                     id={contentId}
                     className="editor-textarea"
                     value={content}
-                    readOnly={readOnly}
+                    readOnly={readOnly || summaryDraft !== null}
                     rows={18}
                     placeholder={canEdit ? '从这里开始写这一章的正文……' : undefined}
                     onChange={handleContentChange}
@@ -1783,7 +1839,36 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
                     <h2 id={summaryHeadingId} className="editor-section-title">
                       本章摘要
                     </h2>
-                    <p className="editor-summary-text">{summary}</p>
+                    {summaryDraft === null ? (
+                      <>
+                        <p className="editor-summary-text">{summary}</p>
+                        {canEdit && !isDirty && !committing && !analysisBusy &&
+                          revision?.analysisStatus === 'ready' && saveState !== '保存中' ? (
+                          <Button size="sm" onClick={() => {
+                            setSummaryError(null)
+                            setSummaryDraft(summary)
+                          }}>修改摘要</Button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="summary-correction">
+                        <textarea
+                          aria-label="修订摘要"
+                          rows={5}
+                          maxLength={4000}
+                          value={summaryDraft}
+                          disabled={savingSummary}
+                          onChange={(event) => setSummaryDraft(event.target.value)}
+                        />
+                        <p className="editor-hint">定稿后将用于后续章节。只改摘要不会调用 AI。</p>
+                        {summaryError ? <p role="alert">{summaryError}</p> : null}
+                        <div>
+                          <Button size="sm" variant="primary" disabled={savingSummary || !summaryDraft.trim() || summaryDraft.length > 4000}
+                            onClick={() => void saveSummary()}>保存摘要</Button>
+                          <Button size="sm" disabled={savingSummary} onClick={() => setSummaryDraft(null)}>取消修改</Button>
+                        </div>
+                      </div>
+                    )}
                   </section>
                 ) : null}
               </div>
@@ -1922,7 +2007,7 @@ export function ChapterPage({ api, chapterId, onBack }: ChapterPageProps) {
 
                 {analysisJobRunning && analysisPollError === null ? (
                   <GenerationProgress
-                    title="正在重新分析本章"
+                    title={analysisJobId === generationJobId ? '正文已保存，正在分析，可继续编辑' : '正在重新分析本章'}
                     description="AI 会重新抽取本章事实，然后运行 L0 校验。"
                     progress={analysisJob?.progress ?? 0}
                     status={analysisJob?.status}

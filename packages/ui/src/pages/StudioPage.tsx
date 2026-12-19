@@ -1,3 +1,4 @@
+import { DRAFT_SAVED_PROGRESS } from '@novel-studio/core'
 import type {
   ChapterContextPreview,
   ChapterGenerateInput,
@@ -22,7 +23,7 @@ import { formatWordCount } from '../lib/format'
 
 export interface StudioPageProps {
   api: UiApi
-  onOpenChapter: (chapterId: string) => void
+  onOpenChapter: (chapterId: string, generationJobId?: string) => void
   onBlueprint: () => void
   onBack: () => void
   onConsistency?: () => void
@@ -326,7 +327,7 @@ export function StudioPage({
   // Terminal job handling is idempotent and only navigates for the chapter the
   // job was started for. Cancelled jobs are ignored if a late snapshot arrives.
   useEffect(() => {
-    if (job === null) return
+    if (job === null || job.id !== jobId) return
     if (ignoredJobsRef.current.has(job.id)) {
       setJobId(null)
       setGenerationChapterId(null)
@@ -334,6 +335,14 @@ export function StudioPage({
     }
     const key = `${job.id}:${job.status}`
     if (handledJobRef.current === key) return
+
+    if (job.status === 'running' && job.progress >= DRAFT_SAVED_PROGRESS && generationChapterId) {
+      handledJobRef.current = key
+      setJobId(null)
+      setGenerationChapterId(null)
+      onOpenChapter(generationChapterId, job.id)
+      return
+    }
 
     if (job.status === 'done') {
       handledJobRef.current = key
@@ -355,7 +364,7 @@ export function StudioPage({
         }
       })
     }
-  }, [job, generationChapterId, onOpenChapter])
+  }, [job, jobId, generationChapterId, onOpenChapter])
 
   const selectedChapter =
     chaptersState.status === 'ready'

@@ -367,6 +367,14 @@ export interface ChapterUpdateDraftInput {
   content: string
 }
 
+export interface ChapterUpdateSummaryInput {
+  chapterId: string
+  revisionId: string
+  expectedContent: string
+  expectedSummary: string
+  summary: string
+}
+
 export interface ChapterCommitInput {
   chapterId: string
   revisionId: string

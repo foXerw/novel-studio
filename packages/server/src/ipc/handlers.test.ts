@@ -2583,6 +2583,29 @@ describe('createIpcHandlers', () => {
     expect(countJobs(fixture.activeDb)).toBe(0)
   })
 
+  it('corrects only a ready current draft summary and guards stale edits without new jobs', async () => {
+    fixture.seedChapter('p1')
+    const repo = new ChapterRepository(fixture.activeDb)
+    const draft = repo.createDraft('p1', { content: '阿棠开柜。', summary: '许青开柜。' }, DRAFT_META)
+    const revisionId = draft.revision!.id
+    const input = {
+      chapterId: 'p1', revisionId, expectedContent: '阿棠开柜。',
+      expectedSummary: '许青开柜。', summary: '阿棠用钥匙开柜。'
+    }
+    const correct = fixture.handlers[IpcChannels.chaptersUpdateSummary]
+    expect(await correct(input)).toMatchObject({ ok: false })
+    markAnalysisReady(fixture.activeDb, 'p1', revisionId)
+    expect(await correct({ ...input, expectedContent: '旧正文' })).toMatchObject({ ok: false })
+    expect(await correct({ ...input, summary: '  ' })).toMatchObject({ ok: false })
+    expect(await correct(input)).toMatchObject({
+      ok: true, data: { summary: input.summary, revision: { id: revisionId, analysisStatus: 'ready', content: input.expectedContent } }
+    })
+    expect(await correct({ ...input, summary: '晚到的版本' })).toMatchObject({ ok: false })
+    expect(repo.commit('p1', revisionId).summary).toBe(input.summary)
+    expect(await correct({ ...input, expectedSummary: input.summary })).toMatchObject({ ok: false })
+    expect(countJobs(fixture.activeDb)).toBe(0)
+  })
+
   it('updates and commits a draft through IPC', async () => {
     fixture.seedChapter('p1')
     const chapterRepo = new ChapterRepository(fixture.activeDb)

@@ -39,6 +39,7 @@ interface Banner {
 export function App({ api }: { api: UiApi }) {
   const [resume, setResume] = useState<(BlueprintResume & { id: string; title: string }) | null>(null)
   const [view, setView] = useState<AppView>('library')
+  const [generationJobId, setGenerationJobId] = useState<string | null>(null)
   const [activeChapterId, setActiveChapterId] = useState<string | null>(null)
   const [banner, setBanner] = useState<Banner | null>(null)
 
@@ -71,7 +72,8 @@ export function App({ api }: { api: UiApi }) {
     }
   }
 
-  function openChapter(chapterId: string) {
+  function openChapter(chapterId: string, jobId?: string) {
+    setGenerationJobId(jobId ?? null)
     setActiveChapterId(chapterId)
     navigate('chapter')
   }
@@ -238,7 +240,7 @@ export function App({ api }: { api: UiApi }) {
     return (
       <>
         {bannerNode}
-        <ChapterPage api={api} chapterId={activeChapterId} onBack={() => navigate('studio')} />
+        <ChapterPage api={api} generationJobId={generationJobId} chapterId={activeChapterId} onBack={() => navigate('studio')} />
       </>
     )
   }

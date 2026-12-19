@@ -157,6 +157,7 @@ export interface UiApi {
       input: IpcInput<'chapters:previewContext'>
     ): Promise<IpcOutput<'chapters:previewContext'>>
     generate(input: IpcInput<'chapters:generate'>): Promise<IpcOutput<'chapters:generate'>>
+    updateSummary(input: IpcInput<'chapters:updateSummary'>): Promise<IpcOutput<'chapters:updateSummary'>>
     updateDraft(
       input: IpcInput<'chapters:updateDraft'>
     ): Promise<IpcOutput<'chapters:updateDraft'>>
@@ -330,6 +331,7 @@ export function createUiApi(invoke: UiInvoke, saveBeforeUnload?: UiApi['saveBefo
       get: (input) => call('chapters:get', input),
       previewContext: (input) => call('chapters:previewContext', input),
       generate: (input) => call('chapters:generate', input),
+      updateSummary: (input) => call('chapters:updateSummary', input),
       updateDraft: (input) => call('chapters:updateDraft', input),
       commit: (input) => call('chapters:commit', input),
       analysis: (input) => call('chapters:analysis', input),
