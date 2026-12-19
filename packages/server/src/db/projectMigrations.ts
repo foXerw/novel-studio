@@ -6,6 +6,7 @@ import reviewPromptVersionSql from './migrations/project/005_review_prompt_versi
 import revisionSql from './migrations/project/006_revision.sql?raw'
 import qualitySql from './migrations/project/007_quality.sql?raw'
 import storyDoctorSql from './migrations/project/008_story_doctor.sql?raw'
+import reviewContextTrimSql from './migrations/project/009_review_context_trim.sql?raw'
 import { applyMigrationList, type SqlMigration } from './migrate'
 import type { SqliteDatabase } from './sqlite'
 
@@ -29,7 +30,13 @@ export const PROJECT_MIGRATIONS: readonly SqlMigration[] = [
   },
   { version: 6, description: 'revision', sql: revisionSql, name: '006_revision.sql' },
   { version: 7, description: 'quality', sql: qualitySql, name: '007_quality.sql' },
-  { version: 8, description: 'story doctor', sql: storyDoctorSql, name: '008_story_doctor.sql' }
+  { version: 8, description: 'story doctor', sql: storyDoctorSql, name: '008_story_doctor.sql' },
+  {
+    version: 9,
+    description: 'review context trim',
+    sql: reviewContextTrimSql,
+    name: '009_review_context_trim.sql'
+  }
 ]
 
 /** Applies the bundled project DB migrations to `db` (forward-only, idempotent). */

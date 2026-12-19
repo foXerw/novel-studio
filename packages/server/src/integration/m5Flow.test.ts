@@ -870,7 +870,7 @@ describe('M5 revision end-to-end flow with a fake provider', () => {
     const flow = createM5Flow()
     try {
       expect(flow.librarySchemaVersion()).toBe(5)
-      expect(flow.projectSchemaVersion()).toBe(8)
+      expect(flow.projectSchemaVersion()).toBe(9)
       const ch1 = flow.chapterIds[0]!
       const ch2 = flow.chapterIds[1]!
       const ch3 = flow.chapterIds[2]!

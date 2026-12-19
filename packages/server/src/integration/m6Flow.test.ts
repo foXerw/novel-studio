@@ -920,7 +920,7 @@ describe('M6 long-form review, style, and export flow with a fake provider', () 
     const flow = createM6Flow()
     try {
       expect(flow.librarySchemaVersion()).toBe(5)
-      expect(flow.projectSchemaVersion()).toBe(8)
+      expect(flow.projectSchemaVersion()).toBe(9)
 
       const ch1 = flow.chapterIds.c1
       const draft = flow.chapters.createDraft(

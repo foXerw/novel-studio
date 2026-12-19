@@ -447,7 +447,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(active).not.toBeNull()
       const db = active!.db
       expect(schemaVersion(library)).toBe(5)
-      expect(schemaVersion(db)).toBe(8)
+      expect(schemaVersion(db)).toBe(9)
 
       const blueprintRepo = new BlueprintRepository(db)
       const blueprint = blueprintRepo.get()
@@ -864,7 +864,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       expect(active).not.toBeNull()
       const db = active!.db
       expect(schemaVersion(library)).toBe(5)
-      expect(schemaVersion(db)).toBe(8)
+      expect(schemaVersion(db)).toBe(9)
       expect(
         queryRow<{ id: string; title: string; genre: string | null }>(
           db,
@@ -1071,7 +1071,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
       const db = active!.db
       const projectFolder = active!.summary.folderPath
       const projectId = active!.summary.id
-      expect(schemaVersion(db)).toBe(8)
+      expect(schemaVersion(db)).toBe(9)
       expect(schemaVersion(library)).toBe(5)
 
       const chapters = new ChapterRepository(db)

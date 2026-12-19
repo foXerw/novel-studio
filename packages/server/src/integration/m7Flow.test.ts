@@ -888,7 +888,7 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
     const flow = createM7Flow()
     try {
       expect(flow.librarySchemaVersion()).toBe(5)
-      expect(flow.projectSchemaVersion()).toBe(8)
+      expect(flow.projectSchemaVersion()).toBe(9)
       expect(STORY_DOCTOR_PROMPT_VERSION_ID).toBe('story.doctor.v1')
       const ch1 = flow.chapterIds.c1
       const ch2 = flow.chapterIds.c2
@@ -1725,7 +1725,7 @@ describe('M7 story doctor and rollback flow with a fake provider', () => {
     const flow = createM7Flow()
     try {
       expect(flow.librarySchemaVersion()).toBe(5)
-      expect(flow.projectSchemaVersion()).toBe(8)
+      expect(flow.projectSchemaVersion()).toBe(9)
       const ch1 = flow.chapterIds.c1
       const ch2 = flow.chapterIds.c2
 

@@ -4,13 +4,15 @@ import {
   L1ReviewSchema,
   type ChapterReviewView,
   type ConsistencyExceptionScope,
+  type L1ContextTrimView,
   type L1IssuePayload
 } from '@novel-studio/core'
 import {
   L1_REVIEW_PROMPT_VERSION_ID,
   L1_REVIEW_RUBRIC,
   L1_REVIEW_SYSTEM,
-  buildBudgetedL1ReviewPrompt
+  buildBudgetedL1ReviewPrompt,
+  type L1ReviewDroppedContext
 } from '../ai/prompts'
 import { generateStructured } from '../ai/structured'
 import type { AiGenerationUsage, AiProvider } from '../ai/types'
@@ -77,6 +79,19 @@ function l1DedupKey(chapterId: string, issue: L1IssuePayload): string {
  * reaching the panel. Re-runs supersede prior open L1 issues and never
  * re-report a finding the author already dismissed.
  */
+/** True when the budgeted L1 prompt dropped any optional context. */
+function isL1ContextTrimmed(dropped: L1ReviewDroppedContext): boolean {
+  return (
+    dropped.styleProfile ||
+    dropped.recentSummaries > 0 ||
+    dropped.foreshadows > 0 ||
+    dropped.claims > 0 ||
+    dropped.knowledge > 0 ||
+    dropped.worldFacts > 0 ||
+    dropped.anchors > 0
+  )
+}
+
 export class ChapterReviewService {
   private readonly projectId: string
   private readonly chapters: ChapterRepository
@@ -117,8 +132,9 @@ export class ChapterReviewService {
     const content = revision.content
     // The prompt is bounded to the L1 context budget: optional context is
     // trimmed deterministically while the chapter body, plan, rubric, and
-    // output rules always stay verbatim.
-    const prompt = buildBudgetedL1ReviewPrompt(
+    // output rules always stay verbatim. The trimming outcome is persisted on
+    // the run row so the review panel can show what was dropped.
+    const budgeted = buildBudgetedL1ReviewPrompt(
       {
         chapter: {
           order: chapterView.chapter.order,
@@ -138,7 +154,14 @@ export class ChapterReviewService {
         styleProfile: this.styleProfiles?.get() ?? null
       },
       this.l1ContextBudgetTokens
-    ).prompt
+    )
+    const prompt = budgeted.prompt
+    const contextTrim: L1ContextTrimView = {
+      budgetTokens: budgeted.budgetTokens,
+      estimatedTokens: budgeted.estimatedTokens,
+      trimmed: isL1ContextTrimmed(budgeted.dropped),
+      dropped: { ...budgeted.dropped }
+    }
 
     let runId: string | null = null
     let inputTokens = 0
@@ -149,7 +172,8 @@ export class ChapterReviewService {
         chapterId,
         revisionId,
         model: input.model,
-        promptVersionId: L1_REVIEW_PROMPT_VERSION_ID
+        promptVersionId: L1_REVIEW_PROMPT_VERSION_ID,
+        contextTrim
       })
 
       const review = await generateStructured({

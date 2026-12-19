@@ -201,7 +201,7 @@ describe('M9 backup, restore, and project archive flow', () => {
       expect(backups.map((backup) => backup.reason)).toEqual(['daily'])
       expect(backups[0]).toMatchObject({
         projectId: project.id,
-        schemaVersion: 8,
+        schemaVersion: 9,
         createdAt: DAY1,
         exists: true,
         fileName: backups[0]?.path.split(/[\\/]/).pop()
@@ -293,7 +293,7 @@ describe('M9 backup, restore, and project archive flow', () => {
       expect(libraryRow).toEqual({
         chapter_count: 2,
         word_count: TOTAL_WORDS,
-        schema_version: 8
+        schema_version: 9
       })
 
       // Retention: keep the newest 2 and prune the rest (rows and files).
@@ -559,7 +559,7 @@ describe('M9 backup, restore, and project archive flow', () => {
       expectAppError(
         () => envB.registry.importArchive(newerZip),
         'SCHEMA_TOO_NEW',
-        '[project] 数据库 schema 版本 999 高于当前应用支持的版本 8，请升级 Novel Studio 后再打开'
+        '[project] 数据库 schema 版本 999 高于当前应用支持的版本 9，请升级 Novel Studio 后再打开'
       )
       expect(workspaceListing(envB.workspaceDir)).toEqual(listingBefore)
       expect(libraryProjectCount(envB.library)).toBe(countBefore)

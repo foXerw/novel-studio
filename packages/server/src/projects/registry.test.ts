@@ -641,7 +641,8 @@ describe('ProjectRegistry.open', () => {
         { version: 5 },
         { version: 6 },
         { version: 7 },
-        { version: 8 }
+        { version: 8 },
+        { version: 9 }
       ])
 
       expect(readLock(created.folderPath)).toMatchObject({
@@ -664,7 +665,7 @@ describe('ProjectRegistry.open', () => {
           .prepare<[number, string, string]>(
             'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
           )
-          .run(9, 'future', START)
+          .run(10, 'future', START)
       } finally {
         database.close()
       }
@@ -672,7 +673,7 @@ describe('ProjectRegistry.open', () => {
       const error = captureError(() => fixture.registry.open(created.id))
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect(libraryRow(fixture.library, created.id).last_error).toContain('版本 9')
+      expect(libraryRow(fixture.library, created.id).last_error).toContain('版本 10')
       expect(fixture.registry.getActive()).toBeNull()
       expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(false)
 
@@ -1482,7 +1483,8 @@ describe('ProjectRegistry.importFolder', () => {
         { version: 5 },
         { version: 6 },
         { version: 7 },
-        { version: 8 }
+        { version: 8 },
+        { version: 9 }
       ])
       expect(
         active?.db
@@ -1849,7 +1851,8 @@ describe('backupProjectDatabase', () => {
           { version: 5 },
           { version: 6 },
           { version: 7 },
-          { version: 8 }
+          { version: 8 },
+          { version: 9 }
         ])
         // VACUUM INTO takes a WAL-consistent snapshot, including committed writes.
         expect(copy.prepare<[], { name: string }>('SELECT name FROM entities').all()).toEqual([
@@ -1867,7 +1870,7 @@ describe('backupProjectDatabase', () => {
         project_id: created.id,
         path: backupPath,
         reason: 'manual',
-        schema_version: 8,
+        schema_version: 9,
         size_bytes: statSync(backupPath).size
       })
       expect(Number.isFinite(Date.parse(manualRow?.created_at ?? ''))).toBe(true)
@@ -2370,7 +2373,7 @@ describe('ProjectRegistry backup lifecycle', () => {
       expect(backups[0]).toMatchObject({
         projectId: created.id,
         reason: 'daily',
-        schemaVersion: 8,
+        schemaVersion: 9,
         createdAt: START,
         exists: true
       })
@@ -2492,7 +2495,7 @@ describe('ProjectRegistry backup lifecycle', () => {
           .prepare<[], { version: number }>('SELECT version FROM schema_migrations ORDER BY version')
           .all()
           .map((row) => row.version)
-      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
 
       const backups = fixture.registry.listBackups(legacyId)
       expect(backups).toHaveLength(1)
@@ -2668,7 +2671,7 @@ describe('ProjectRegistry backup lifecycle', () => {
       expect(libraryRow(fixture.library, created.id)).toMatchObject({
         chapter_count: 1,
         word_count: 12,
-        schema_version: 8
+        schema_version: 9
       })
       expect(existsSync(join(created.folderPath, PROJECT_LOCK_FILE))).toBe(true)
 
@@ -2735,7 +2738,7 @@ describe('ProjectRegistry backup lifecycle', () => {
 
       const restored = fixture.registry.restoreBackup('backup-legacy')
       expect(restored.id).toBe(created.id)
-      expect(libraryRow(fixture.library, created.id).schema_version).toBe(8)
+      expect(libraryRow(fixture.library, created.id).schema_version).toBe(9)
       const migrated = openSqlite(join(created.folderPath, PROJECT_DB_FILE))
       try {
         expect(
@@ -2745,7 +2748,7 @@ describe('ProjectRegistry backup lifecycle', () => {
             )
             .all()
             .map((row) => row.version)
-        ).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+        ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
         expect(migrated.prepare<[], { id: string; title: string }>('SELECT id, title FROM project').get()).toEqual({
           id: created.id,
           title: '恢复校验'
@@ -2811,7 +2814,7 @@ describe('ProjectRegistry backup lifecycle', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 8 })
+      ).toEqual({ version: 9 })
       expect(readdirSync(created.folderPath).some((name) => name.startsWith('.restore-'))).toBe(
         false
       )

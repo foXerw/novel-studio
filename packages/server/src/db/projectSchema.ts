@@ -672,7 +672,9 @@ export const reviewRuns = sqliteTable(
     error: text('error'),
     createdAt: text('created_at').notNull(),
     /** Prompt version added by migration v5; L0 (deterministic) runs keep null. */
-    promptVersionId: text('prompt_version_id')
+    promptVersionId: text('prompt_version_id'),
+    /** L1 context trim summary JSON added by migration v9; L0/legacy rows keep null. */
+    contextTrimJson: text('context_trim_json')
   },
   (table) => [
     index('idx_review_runs_target_id').on(table.targetId),

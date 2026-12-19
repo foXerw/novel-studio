@@ -22,6 +22,8 @@ import {
   type ReviewIssueSeverity,
   type ReviewIssueStatus,
   type ReviewIssueView,
+  L1ContextTrimViewSchema,
+  type L1ContextTrimView,
   type ReviewRunView
 } from '@novel-studio/core'
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
@@ -100,6 +102,22 @@ export interface StartL1ReviewRunInput {
   revisionId: string
   model: string | null
   promptVersionId: string | null
+  /** Context-budget outcome computed before the provider call (M32); omitted → null. */
+  contextTrim?: L1ContextTrimView
+}
+
+/** Parses the persisted trim summary defensively; malformed or legacy values → null. */
+function parseL1ContextTrim(raw: string | null): L1ContextTrimView | null {
+  if (raw === null) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    const result = L1ContextTrimViewSchema.safeParse(parsed)
+    return result.success ? result.data : null
+  } catch {
+    return null
+  }
 }
 
 /** One deduplicated L1 finding ready to persist. */
@@ -718,7 +736,9 @@ export class ConsistencyRepository {
         startedAt: now,
         finishedAt: null,
         error: null,
-        createdAt: now
+        createdAt: now,
+        contextTrimJson:
+          input.contextTrim === undefined ? null : JSON.stringify(input.contextTrim)
       })
       .run()
     return id
@@ -864,7 +884,8 @@ export class ConsistencyRepository {
         inputTokens: reviewRuns.inputTokens,
         outputTokens: reviewRuns.outputTokens,
         createdAt: reviewRuns.createdAt,
-        finishedAt: reviewRuns.finishedAt
+        finishedAt: reviewRuns.finishedAt,
+        contextTrimJson: reviewRuns.contextTrimJson
       })
       .from(reviewRuns)
       .where(
@@ -876,6 +897,10 @@ export class ConsistencyRepository {
       )
       .orderBy(desc(reviewRuns.createdAt), sql`review_runs.rowid desc`)
       .all()
+      .map(({ contextTrimJson, ...run }) => ({
+        ...run,
+        contextTrim: parseL1ContextTrim(contextTrimJson)
+      }))
   }
 
   /**

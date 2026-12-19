@@ -12,7 +12,11 @@ import {
   type L1IssuePayload
 } from '@novel-studio/core'
 import { describe, expect, it } from 'vitest'
-import { L1_REVIEW_PROMPT_VERSION_ID, L1_REVIEW_RUBRIC } from '../ai/prompts'
+import {
+  L1_REVIEW_CONTEXT_BUDGET_TOKENS,
+  L1_REVIEW_PROMPT_VERSION_ID,
+  L1_REVIEW_RUBRIC
+} from '../ai/prompts'
 import { FakeAiProvider } from '../ai/providers/fake'
 import type {
   AiGenerationRequest,
@@ -1691,6 +1695,89 @@ describe('ChapterReviewService L1 context budget', () => {
       expect(prompt).not.toContain('第一章摘要：林昼在雨夜听见影说话。')
       expect(prompt).not.toContain('雨夜初遇')
       expect(prompt).not.toContain('未批准锚点')
+
+      const trim = view.runs[0]?.contextTrim
+      expect(trim).not.toBeNull()
+      expect(trim).toMatchObject({ budgetTokens: 1, trimmed: true })
+      expect(trim!.estimatedTokens).toBeGreaterThan(1)
+      const droppedTotal =
+        trim!.dropped.recentSummaries +
+        trim!.dropped.foreshadows +
+        trim!.dropped.claims +
+        trim!.dropped.knowledge +
+        trim!.dropped.worldFacts +
+        trim!.dropped.anchors
+      expect(droppedTotal + (trim!.dropped.styleProfile ? 1 : 0)).toBeGreaterThan(0)
+      const row = fixture.projectSqlite
+        .prepare<[], { context_trim_json: string | null }>(
+          "SELECT context_trim_json FROM review_runs WHERE layer = 'L1' ORDER BY rowid DESC LIMIT 1"
+        )
+        .get()
+      expect(JSON.parse(row?.context_trim_json ?? 'null')).toEqual(trim)
+    } finally {
+      dispose(fixture)
+    }
+  })
+
+  it('persists an untrimmed context trim summary on the default-budget L1 run', async () => {
+    const fixture = createFixture()
+    try {
+      const service = new ChapterReviewService({
+        projectId: fixture.projectId,
+        chapters: fixture.chapters,
+        blueprints: fixture.blueprints,
+        consistency: fixture.consistency,
+        usage: fixture.usage
+      })
+      const provider = makeProvider([])
+
+      const view = await service.run({
+        chapterId: fixture.chapterId,
+        revisionId: fixture.revisionId,
+        provider,
+        model: 'review-model'
+      })
+
+      const trim = view.runs[0]?.contextTrim
+      expect(trim).toEqual({
+        budgetTokens: L1_REVIEW_CONTEXT_BUDGET_TOKENS,
+        estimatedTokens: expect.any(Number),
+        trimmed: false,
+        dropped: {
+          recentSummaries: 0,
+          foreshadows: 0,
+          claims: 0,
+          knowledge: 0,
+          worldFacts: 0,
+          anchors: 0,
+          styleProfile: false
+        }
+      })
+      expect(trim!.estimatedTokens).toBeGreaterThan(0)
+      expect(trim!.estimatedTokens).toBeLessThanOrEqual(L1_REVIEW_CONTEXT_BUDGET_TOKENS)
+      const row = fixture.projectSqlite
+        .prepare<[], { context_trim_json: string | null }>(
+          "SELECT context_trim_json FROM review_runs WHERE layer = 'L1' ORDER BY rowid DESC LIMIT 1"
+        )
+        .get()
+      expect(JSON.parse(row?.context_trim_json ?? 'null')).toEqual(trim)
+
+      // Legacy, corrupted, or invalid stored trim summaries read back as null.
+      for (const stored of [
+        '{broken',
+        'null',
+        JSON.stringify({ budgetTokens: -1 }),
+        JSON.stringify({ ...trim, extra: true })
+      ]) {
+        fixture.projectSqlite
+          .prepare<[string]>("UPDATE review_runs SET context_trim_json = ? WHERE layer = 'L1'")
+          .run(stored)
+        expect(service.getView(fixture.chapterId, fixture.revisionId).runs[0]?.contextTrim).toBeNull()
+      }
+      fixture.projectSqlite
+        .prepare("UPDATE review_runs SET context_trim_json = NULL WHERE layer = 'L1'")
+        .run()
+      expect(service.getView(fixture.chapterId, fixture.revisionId).runs[0]?.contextTrim).toBeNull()
     } finally {
       dispose(fixture)
     }

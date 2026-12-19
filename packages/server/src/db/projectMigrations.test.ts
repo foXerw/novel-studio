@@ -156,7 +156,7 @@ function indexNames(db: SqliteDatabase): string[] {
 }
 
 describe('applyProjectMigrations', () => {
-  it('creates exactly the v8 project tables from bundled SQL', () => {
+  it('creates exactly the v9 project tables from bundled SQL', () => {
     const fixture = createFixture()
     try {
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
@@ -167,7 +167,7 @@ describe('applyProjectMigrations', () => {
 
       // The migration SQL is imported as a string by Vite (`?raw`), not read from
       // a filesystem path that would be missing under electron-vite's `out/`.
-      expect(PROJECT_MIGRATIONS).toHaveLength(8)
+      expect(PROJECT_MIGRATIONS).toHaveLength(9)
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE entities')
       expect(PROJECT_MIGRATIONS[0]!.sql).toContain('CREATE TABLE jobs')
       expect(PROJECT_MIGRATIONS[0]!.sql).not.toContain('CREATE TABLE chapters')
@@ -254,9 +254,19 @@ describe('applyProjectMigrations', () => {
       expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE INDEX idx_jobs_status')
       expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE INDEX idx_jobs_type')
       expect(PROJECT_MIGRATIONS[7]!.sql).toContain('CREATE INDEX idx_jobs_created_at')
+      expect(PROJECT_MIGRATIONS[8]).toMatchObject({
+        version: 9,
+        description: 'review context trim',
+        name: '009_review_context_trim.sql'
+      })
+      // v9 only adds a nullable context trim column; it creates no new tables.
+      expect(PROJECT_MIGRATIONS[8]!.sql).toContain(
+        'ALTER TABLE review_runs ADD COLUMN context_trim_json TEXT'
+      )
+      expect(PROJECT_MIGRATIONS[8]!.sql).not.toContain('CREATE TABLE')
 
       const rows = migrationRows(fixture.sqlite)
-      expect(rows).toHaveLength(8)
+      expect(rows).toHaveLength(9)
       expect(rows[0]).toMatchObject({ version: 1, description: 'init' })
       expect(rows[1]).toMatchObject({ version: 2, description: 'chapters' })
       expect(rows[2]).toMatchObject({ version: 3, description: 'consistency' })
@@ -265,6 +275,7 @@ describe('applyProjectMigrations', () => {
       expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
       expect(rows[6]).toMatchObject({ version: 7, description: 'quality' })
       expect(rows[7]).toMatchObject({ version: 8, description: 'story doctor' })
+      expect(rows[8]).toMatchObject({ version: 9, description: 'review context trim' })
       expect(Number.isFinite(Date.parse(rows[0]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[1]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[2]!.applied_at))).toBe(true)
@@ -273,6 +284,7 @@ describe('applyProjectMigrations', () => {
       expect(Number.isFinite(Date.parse(rows[5]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[6]!.applied_at))).toBe(true)
       expect(Number.isFinite(Date.parse(rows[7]!.applied_at))).toBe(true)
+      expect(Number.isFinite(Date.parse(rows[8]!.applied_at))).toBe(true)
     } finally {
       dispose(fixture)
     }
@@ -437,7 +449,8 @@ describe('applyProjectMigrations', () => {
         'finished_at',
         'error',
         'created_at',
-        'prompt_version_id'
+        'prompt_version_id',
+        'context_trim_json'
       ])
       expect(columnNames(fixture.sqlite, 'review_issues')).toEqual([
         'id',
@@ -1558,8 +1571,9 @@ describe('applyProjectMigrations', () => {
         .prepare<[], Record<string, unknown>>('SELECT * FROM jobs ORDER BY id')
         .all()
       expect(after).toEqual(before)
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
       expect(migrationRows(db)[7]).toMatchObject({ version: 8, description: 'story doctor' })
+      expect(migrationRows(db)[8]).toMatchObject({ version: 9, description: 'review context trim' })
       expect(tableNames(db)).toEqual(PROJECT_TABLES)
 
       // Rebuilt indexes still exist and serve queries.
@@ -1694,7 +1708,7 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('migrates v1 to v8 with chapter, volume, revision, summary, and consistency tables', () => {
+  it('migrates v1 to v9 with chapter, volume, revision, summary, and consistency tables', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v2-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1726,7 +1740,7 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 8 })
+      ).toEqual({ version: 9 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -1766,14 +1780,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 8 })
+      ).toEqual({ version: 9 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v2 database to v8 without losing data', () => {
+  it('upgrades an existing v2 database to v9 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v3-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1817,14 +1831,14 @@ describe('applyProjectMigrations', () => {
             'SELECT MAX(version) AS version FROM schema_migrations'
           )
           .get()
-      ).toEqual({ version: 8 })
+      ).toEqual({ version: 9 })
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('upgrades an existing v3 database to v8 without losing data', () => {
+  it('upgrades an existing v3 database to v9 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v4-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1848,7 +1862,7 @@ describe('applyProjectMigrations', () => {
 
       applyProjectMigrations(db)
 
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
       expect(
         db
           .prepare<
@@ -1878,7 +1892,7 @@ describe('applyProjectMigrations', () => {
     }
   })
 
-  it('upgrades an existing v5 database to v8 without losing data', () => {
+  it('upgrades an existing v5 database to v9 without losing data', () => {
     const dir = mkdtempSync(join(tmpdir(), 'novel-studio-migrations-v6-upgrade-'))
     const db = openSqlite(join(dir, 'project.db'))
     try {
@@ -1913,10 +1927,11 @@ describe('applyProjectMigrations', () => {
       applyProjectMigrations(db)
 
       const rows = migrationRows(db)
-      expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+      expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
       expect(rows[5]).toMatchObject({ version: 6, description: 'revision' })
       expect(rows[6]).toMatchObject({ version: 7, description: 'quality' })
       expect(rows[7]).toMatchObject({ version: 8, description: 'story doctor' })
+      expect(rows[8]).toMatchObject({ version: 9, description: 'review context trim' })
       expect(tableNames(db)).toEqual(PROJECT_TABLES)
       for (const table of V6_REVISION_TABLES) {
         expect(
@@ -2008,7 +2023,7 @@ describe('applyProjectMigrations', () => {
       applyProjectMigrations(db)
       db.prepare<[number, string, string]>(
         'INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)'
-      ).run(9, 'future', nowIso())
+      ).run(10, 'future', nowIso())
 
       let error: unknown
       try {
@@ -2019,8 +2034,8 @@ describe('applyProjectMigrations', () => {
 
       expect(error).toBeInstanceOf(AppError)
       expect((error as AppError).code).toBe('SCHEMA_TOO_NEW')
-      expect((error as AppError).message).toContain('版本 9')
-      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
+      expect((error as AppError).message).toContain('版本 10')
+      expect(migrationRows(db).map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     } finally {
       db.close()
       rmSync(dir, { recursive: true, force: true })
@@ -2267,7 +2282,7 @@ describe('applyProjectMigrations', () => {
 
       expect(() => applyProjectMigrations(fixture.sqlite)).not.toThrow()
       expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([
-        1, 2, 3, 4, 5, 6, 7, 8
+        1, 2, 3, 4, 5, 6, 7, 8, 9
       ])
       expect(tableNames(fixture.sqlite)).toEqual(PROJECT_TABLES)
       expect(fixture.db.select().from(entities).all()).toHaveLength(1)
@@ -2539,18 +2554,18 @@ describe('applyProjectMigrations', () => {
           'project'
         )
 
-      apply(9, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
+      apply(10, 'CREATE TABLE bundled_ok (id TEXT PRIMARY KEY);')
       expect(tableNames(fixture.sqlite)).toContain('bundled_ok')
 
       expect(() =>
         apply(
-          10,
+          11,
           'CREATE TABLE bundled_bad (id TEXT PRIMARY KEY); INSERT INTO missing (id) VALUES (1);'
         )
-      ).toThrow(/010_test\.sql/)
+      ).toThrow(/011_test\.sql/)
       expect(tableNames(fixture.sqlite)).not.toContain('bundled_bad')
       expect(migrationRows(fixture.sqlite).map((row) => row.version)).toEqual([
-        1, 2, 3, 4, 5, 6, 7, 8, 9
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10
       ])
     } finally {
       dispose(fixture)
