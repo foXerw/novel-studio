@@ -64,6 +64,7 @@ import type {
   ExportSnapshotInput,
   PdfLayoutOptions,
   RestoreAuditView,
+  L1ContextTrimView,
   ReviewRunView,
   SaveModelPriceInput,
   SaveProjectBudgetInput,
@@ -154,6 +155,8 @@ import {
   ExportSnapshotInputSchema,
   PdfLayoutOptionsSchema,
   RestoreAuditViewSchema,
+  L1ContextTrimDroppedSchema,
+  L1ContextTrimViewSchema,
   ReviewRunViewSchema,
   SaveModelPriceInputSchema,
   SaveProjectBudgetInputSchema,
@@ -629,6 +632,21 @@ const validChapterFactsView: ChapterFactsView = {
   ]
 }
 
+const validL1ContextTrim: L1ContextTrimView = {
+  budgetTokens: 16_000,
+  estimatedTokens: 12_000,
+  trimmed: true,
+  dropped: {
+    recentSummaries: 2,
+    foreshadows: 1,
+    claims: 0,
+    knowledge: 3,
+    worldFacts: 4,
+    anchors: 1,
+    styleProfile: true
+  }
+}
+
 const validReviewRunView: ReviewRunView = {
   id: 'review-run-1',
   layer: 'L1',
@@ -638,7 +656,8 @@ const validReviewRunView: ReviewRunView = {
   inputTokens: 16000,
   outputTokens: 2000,
   createdAt: '2026-01-01T00:00:00.000Z',
-  finishedAt: '2026-01-01T00:00:05.000Z'
+  finishedAt: '2026-01-01T00:00:05.000Z',
+  contextTrim: null
 }
 
 const validCandidateView: CandidateView = {
@@ -1065,13 +1084,60 @@ describe('ReviewRunViewSchema', () => {
     expect(ReviewRunViewSchema.parse(validReviewRunView)).toEqual(validReviewRunView)
   })
 
-  it('rejects negative tokens and unknown statuses', () => {
+  it('accepts an L1 run with a context trim summary', () => {
+    const trimmedRun: ReviewRunView = { ...validReviewRunView, contextTrim: validL1ContextTrim }
+    expect(ReviewRunViewSchema.parse(trimmedRun)).toEqual(trimmedRun)
+    expect(L1ContextTrimViewSchema.parse(validL1ContextTrim)).toEqual(validL1ContextTrim)
+    expect(
+      L1ContextTrimViewSchema.parse({
+        ...validL1ContextTrim,
+        trimmed: false,
+        dropped: {
+          recentSummaries: 0,
+          foreshadows: 0,
+          claims: 0,
+          knowledge: 0,
+          worldFacts: 0,
+          anchors: 0,
+          styleProfile: false
+        }
+      })
+    ).toMatchObject({ trimmed: false })
+  })
+
+  it('rejects negative tokens, unknown statuses, and malformed context trims', () => {
     expect(ReviewRunViewSchema.safeParse({ ...validReviewRunView, inputTokens: -1 }).success).toBe(
       false
     )
     expect(ReviewRunViewSchema.safeParse({ ...validReviewRunView, status: 'ok' }).success).toBe(
       false
     )
+    expect(ReviewRunViewSchema.safeParse({ ...validReviewRunView, contextTrim: undefined }).success).toBe(
+      false
+    )
+    const invalidTrims: unknown[] = [
+      { ...validL1ContextTrim, budgetTokens: -1 },
+      { ...validL1ContextTrim, estimatedTokens: 1.5 },
+      { ...validL1ContextTrim, trimmed: 'yes' },
+      { ...validL1ContextTrim, dropped: { ...validL1ContextTrim.dropped, recentSummaries: -1 } },
+      { ...validL1ContextTrim, dropped: { ...validL1ContextTrim.dropped, claims: 0.5 } },
+      { ...validL1ContextTrim, dropped: { ...validL1ContextTrim.dropped, styleProfile: 1 } },
+      { ...validL1ContextTrim, dropped: { recentSummaries: 0 } },
+      { ...validL1ContextTrim, extra: true },
+      { ...validL1ContextTrim, dropped: null },
+      'none'
+    ]
+    for (const trim of invalidTrims) {
+      expect(
+        ReviewRunViewSchema.safeParse({ ...validReviewRunView, contextTrim: trim }).success
+      ).toBe(false)
+    }
+    expect(
+      ReviewRunViewSchema.safeParse({ ...validReviewRunView, contextTrim: { ...validL1ContextTrim, extra: true } }).success
+    ).toBe(false)
+    expect(
+      L1ContextTrimDroppedSchema.safeParse({ ...validL1ContextTrim.dropped, knowledge: -2 }).success
+    ).toBe(false)
   })
 })
 

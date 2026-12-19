@@ -157,6 +157,8 @@ import type {
   ReviewInboxView,
   ReviewInboxVolumeView,
   ReviewIssueView,
+  L1ContextTrimDropped,
+  L1ContextTrimView,
   ReviewRunView,
   BackupAutoBackupView,
   ExportSnapshotInput,
@@ -814,6 +816,27 @@ export const ReviewIssueViewSchema: z.ZodType<ReviewIssueView> = z
   })
   .strict()
 
+export const L1ContextTrimDroppedSchema: z.ZodType<L1ContextTrimDropped> = z
+  .object({
+    recentSummaries: z.number().int().nonnegative(),
+    foreshadows: z.number().int().nonnegative(),
+    claims: z.number().int().nonnegative(),
+    knowledge: z.number().int().nonnegative(),
+    worldFacts: z.number().int().nonnegative(),
+    anchors: z.number().int().nonnegative(),
+    styleProfile: z.boolean()
+  })
+  .strict()
+
+export const L1ContextTrimViewSchema: z.ZodType<L1ContextTrimView> = z
+  .object({
+    budgetTokens: z.number().int().nonnegative(),
+    estimatedTokens: z.number().int().nonnegative(),
+    trimmed: z.boolean(),
+    dropped: L1ContextTrimDroppedSchema
+  })
+  .strict()
+
 export const ReviewRunViewSchema: z.ZodType<ReviewRunView> = z
   .object({
     id: ExtractionIdSchema,
@@ -824,7 +847,8 @@ export const ReviewRunViewSchema: z.ZodType<ReviewRunView> = z
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
     createdAt: z.string(),
-    finishedAt: z.string().nullable()
+    finishedAt: z.string().nullable(),
+    contextTrim: L1ContextTrimViewSchema.nullable()
   })
   .strict()
 

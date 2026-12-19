@@ -498,6 +498,25 @@ export interface ReviewIssueView {
   createdAt: string
 }
 
+/** One L1 context-budget trimming summary persisted with a review run. */
+export interface L1ContextTrimDropped {
+  recentSummaries: number
+  foreshadows: number
+  claims: number
+  knowledge: number
+  worldFacts: number
+  anchors: number
+  styleProfile: boolean
+}
+
+/** Budget outcome of the L1 prompt build for one review run (M32). */
+export interface L1ContextTrimView {
+  budgetTokens: number
+  estimatedTokens: number
+  trimmed: boolean
+  dropped: L1ContextTrimDropped
+}
+
 /** One persisted review run shown with the chapter review panel. */
 export interface ReviewRunView {
   id: string
@@ -509,6 +528,8 @@ export interface ReviewRunView {
   outputTokens: number
   createdAt: string
   finishedAt: string | null
+  /** L1 context budget outcome; null for deterministic L0 runs and legacy rows. */
+  contextTrim: L1ContextTrimView | null
 }
 
 /** Pending or resolved extraction candidate for the current revision. */
