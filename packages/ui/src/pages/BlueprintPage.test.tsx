@@ -813,3 +813,105 @@ describe('BlueprintPage plan structure editing', () => {
     expect(screen.getByText('第一章 · 相遇')).toBeInTheDocument()
   })
 })
+
+function reparentView() {
+  return reviseBlueprintView(baseView(), {
+    planItems: [
+      makePlanItem({ id: 'v1', parentId: null, level: 'volume', title: '第一卷 · 雨夜', order: 0 }),
+      makePlanItem({ id: 'c1', parentId: 'v1', level: 'chapter', title: '第一章 · 相遇', order: 0 }),
+      makePlanItem({ id: 'c2', parentId: 'v1', level: 'chapter', title: '第二章 · 反目', order: 1 }),
+      makePlanItem({ id: 'v2', parentId: null, level: 'volume', title: '第二卷 · 归途', order: 1 }),
+      makePlanItem({ id: 'c3', parentId: 'v2', level: 'chapter', title: '第三章 · 归途', order: 0 })
+    ]
+  })
+}
+
+describe('BlueprintPage plan reparenting', () => {
+  it('reparents a chapter under another volume through reparentPlanItem', async () => {
+    let view = reparentView()
+    const reparentPlanItem = vi.fn(
+      async ({ id, parentId }: { id: string; parentId: string | null }) => {
+        view = reviseBlueprintView(view, {
+          planItems: view.planItems.map((item) =>
+            item.id === id ? { ...item, parentId, order: 0 } : item
+          )
+        })
+        return view
+      }
+    )
+    renderPage({
+      api: mockApi({ blueprint: { get: async () => view, reparentPlanItem } })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: '移动规划：第一章 · 相遇' }))
+    expect(screen.getByRole('heading', { name: '移动规划' })).toBeInTheDocument()
+    const select = screen.getByLabelText('新的父节点')
+    expect(select).toHaveValue('')
+    expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      '请选择新的父节点',
+      '第二卷 · 归途'
+    ])
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('请选择新的父节点')
+    expect(reparentPlanItem).not.toHaveBeenCalled()
+
+    fireEvent.change(select, { target: { value: 'v2' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(reparentPlanItem).toHaveBeenCalledWith({ id: 'c1', parentId: 'v2' })
+    )
+    const movedTitle = await screen.findByText('第一章 · 相遇')
+    expect(movedTitle.closest('li')?.parentElement?.closest('li')).toHaveTextContent(
+      '第二卷 · 归途'
+    )
+    expect(screen.queryByLabelText('新的父节点')).not.toBeInTheDocument()
+  })
+
+  it('offers volumes and arcs as targets for chapters and only other volumes for arcs', async () => {
+    const view = reviseBlueprintView(reparentView(), {
+      planItems: [
+        makePlanItem({ id: 'v1', parentId: null, level: 'volume', title: '第一卷 · 雨夜', order: 0 }),
+        makePlanItem({ id: 'a1', parentId: 'v1', level: 'arc', title: '第一条弧线', order: 0 }),
+        makePlanItem({ id: 'c1', parentId: 'v1', level: 'chapter', title: '第一章 · 相遇', order: 1 }),
+        makePlanItem({ id: 'v2', parentId: null, level: 'volume', title: '第二卷 · 归途', order: 1 })
+      ]
+    })
+    renderPage({ api: mockApi({ blueprint: { get: async () => view } }) })
+
+    fireEvent.click(await screen.findByRole('button', { name: '移动规划：第一章 · 相遇' }))
+    const chapterSelect = screen.getByLabelText('新的父节点')
+    expect(
+      within(chapterSelect).getAllByRole('option').map((option) => option.textContent)
+    ).toEqual(['请选择新的父节点', '第一条弧线', '第二卷 · 归途'])
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '移动规划：第一条弧线' }))
+    const arcSelect = screen.getByLabelText('新的父节点')
+    expect(within(arcSelect).getAllByRole('option').map((option) => option.textContent)).toEqual(
+      ['请选择新的父节点', '第二卷 · 归途']
+    )
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByLabelText('新的父节点')).not.toBeInTheDocument()
+  })
+
+  it('keeps the reparent form open on failure and cancels with Escape', async () => {
+    const reparentPlanItem = vi.fn(async () => {
+      throw new Error('移动失败原因')
+    })
+    renderPage({
+      api: mockApi({ blueprint: { get: async () => reparentView(), reparentPlanItem } })
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: '移动规划：第一章 · 相遇' }))
+    fireEvent.change(screen.getByLabelText('新的父节点'), { target: { value: 'v2' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('移动规划失败：移动失败原因')
+    expect(screen.getByLabelText('新的父节点')).toHaveValue('v2')
+
+    fireEvent.keyDown(screen.getByLabelText('新的父节点'), { key: 'Escape' })
+    expect(screen.queryByLabelText('新的父节点')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移动规划：第一章 · 相遇' })).toBeInTheDocument()
+  })
+})

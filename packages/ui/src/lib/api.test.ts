@@ -304,6 +304,12 @@ const INVOCATIONS: Invocation[] = [
     payload: { parentId: 'v1', level: 'chapter', title: '新章', beats: ['节拍'] }
   },
   {
+    name: 'blueprint.reparentPlanItem',
+    run: (api) => api.blueprint.reparentPlanItem({ id: 'c1', parentId: 'v2' }),
+    channel: 'blueprint:reparentPlanItem',
+    payload: { id: 'c1', parentId: 'v2' }
+  },
+  {
     name: 'blueprint.deletePlanItem',
     run: (api) => api.blueprint.deletePlanItem({ id: 'v1' }),
     channel: 'blueprint:deletePlanItem',

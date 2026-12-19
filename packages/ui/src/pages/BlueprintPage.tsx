@@ -217,6 +217,23 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
     }
   }
 
+  async function reparentPlanItem(itemId: string, parentId: string | null): Promise<boolean> {
+    if (view === null || view.approved || busy) return false
+
+    setActionError(null)
+    setPending(`plan-reparent:${itemId}`)
+    try {
+      const next = await api.blueprint.reparentPlanItem({ id: itemId, parentId })
+      setState({ status: 'ready', view: next })
+      return true
+    } catch (error) {
+      setActionError(`移动规划失败：${errorMessage(error)}`)
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
   async function approveBlueprint() {
     if (!readyToApprove || busy) return
 
@@ -466,6 +483,7 @@ export function BlueprintPage({ api, onApproved, onBack }: BlueprintPageProps) {
                 onAdd={addPlanItem}
                 onDelete={deletePlanItem}
                 onMove={movePlanItem}
+                onReparent={reparentPlanItem}
               />
             </BlueprintSection>
           </div>

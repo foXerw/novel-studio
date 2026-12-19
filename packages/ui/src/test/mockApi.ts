@@ -987,6 +987,7 @@ export interface MockBlueprintOverrides {
   addPlanItem?: UiApi['blueprint']['addPlanItem']
   deletePlanItem?: UiApi['blueprint']['deletePlanItem']
   movePlanItem?: UiApi['blueprint']['movePlanItem']
+  reparentPlanItem?: UiApi['blueprint']['reparentPlanItem']
   approve?: UiApi['blueprint']['approve']
 }
 
@@ -1281,6 +1282,7 @@ export function mockApi(overrides: MockApiOverrides = {}): UiApi {
     addPlanItem: blueprint.addPlanItem ?? (async () => makeBlueprintView()),
     deletePlanItem: blueprint.deletePlanItem ?? (async () => makeBlueprintView()),
     movePlanItem: blueprint.movePlanItem ?? (async () => makeBlueprintView()),
+    reparentPlanItem: blueprint.reparentPlanItem ?? (async () => makeBlueprintView()),
     approve: blueprint.approve ?? (async () => makeBlueprintView())
   }
 

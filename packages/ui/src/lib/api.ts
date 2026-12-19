@@ -137,6 +137,9 @@ export interface UiApi {
     movePlanItem(
       input: IpcInput<'blueprint:movePlanItem'>
     ): Promise<IpcOutput<'blueprint:movePlanItem'>>
+    reparentPlanItem(
+      input: IpcInput<'blueprint:reparentPlanItem'>
+    ): Promise<IpcOutput<'blueprint:reparentPlanItem'>>
     approve(): Promise<IpcOutput<'blueprint:approve'>>
   }
   chapters: {
@@ -305,6 +308,7 @@ export function createUiApi(invoke: UiInvoke): UiApi {
       addPlanItem: (input) => call('blueprint:addPlanItem', input),
       deletePlanItem: (input) => call('blueprint:deletePlanItem', input),
       movePlanItem: (input) => call('blueprint:movePlanItem', input),
+      reparentPlanItem: (input) => call('blueprint:reparentPlanItem', input),
       approve: () => call('blueprint:approve', undefined)
     },
     chapters: {

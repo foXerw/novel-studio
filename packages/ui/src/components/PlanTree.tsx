@@ -31,6 +31,7 @@ export interface PlanTreeProps {
   onAdd?(input: PlanItemAddInput): Promise<boolean>
   onDelete?(itemId: string): Promise<boolean>
   onMove?(itemId: string, direction: PlanMoveDirection): Promise<boolean>
+  onReparent?(itemId: string, parentId: string | null): Promise<boolean>
 }
 
 export interface PlanNode {
@@ -111,6 +112,35 @@ export function buildPlanTree(items: PlanItemRow[]): PlanNode[] {
   }
 
   return build(null)
+}
+
+/** Flattens the plan tree in DFS pre-order (the order shown in the UI). */
+function orderedPlanItems(nodes: PlanNode[]): PlanItemRow[] {
+  const ordered: PlanItemRow[] = []
+  const visit = (list: PlanNode[]): void => {
+    for (const node of list) {
+      ordered.push(node.item)
+      visit(node.children)
+    }
+  }
+  visit(nodes)
+  return ordered
+}
+
+/**
+ * Valid new parents for a node: arcs move under other volumes; chapters move
+ * under other volumes or any arc. The current parent and the node itself are
+ * excluded, so an empty list means the node cannot be reparented in the UI.
+ */
+function reparentCandidatesFor(item: PlanItemRow, ordered: PlanItemRow[]): PlanItemRow[] {
+  if (item.level === 'volume') return []
+  const allowedLevels: PlanLevel[] = item.level === 'arc' ? ['volume'] : ['volume', 'arc']
+  return ordered.filter(
+    (candidate) =>
+      candidate.id !== item.id &&
+      candidate.id !== item.parentId &&
+      allowedLevels.includes(candidate.level)
+  )
 }
 
 interface PlanItemFormProps {
@@ -270,10 +300,12 @@ interface PlanNodeViewProps {
   busy: boolean
   isFirst: boolean
   isLast: boolean
+  orderedItems: PlanItemRow[]
   onSave?: (itemId: string, patch: PlanItemPatch) => Promise<boolean>
   onAdd?: (input: PlanItemAddInput) => Promise<boolean>
   onDelete?: (itemId: string) => Promise<boolean>
   onMove?: (itemId: string, direction: PlanMoveDirection) => Promise<boolean>
+  onReparent?: (itemId: string, parentId: string | null) => Promise<boolean>
 }
 
 function PlanNodeView({
@@ -282,33 +314,43 @@ function PlanNodeView({
   busy,
   isFirst,
   isLast,
+  orderedItems,
   onSave,
   onAdd,
   onDelete,
-  onMove
+  onMove,
+  onReparent
 }: PlanNodeViewProps) {
   const { item, children } = node
+  const parentFieldId = useId()
   const [editing, setEditing] = useState(false)
   const [addingLevel, setAddingLevel] = useState<PlanLevel | null>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [moving, setMoving] = useState(false)
+  const [reparenting, setReparenting] = useState(false)
+  const [reparentTarget, setReparentTarget] = useState('')
+  const [reparentError, setReparentError] = useState<string | null>(null)
+  const [reparentBusy, setReparentBusy] = useState(false)
 
   useEffect(() => {
     if (disabled) {
       setEditing(false)
       setAddingLevel(null)
       setConfirmingDelete(false)
+      setReparenting(false)
     }
   }, [disabled])
 
-  const locked = disabled || busy || deleting || moving
+  const locked = disabled || busy || deleting || moving || reparentBusy
   const childLevels = childLevelsOf(item.level)
+  const candidates = reparentCandidatesFor(item, orderedItems)
 
   function startEditing() {
     if (onSave === undefined) return
     setAddingLevel(null)
     setConfirmingDelete(false)
+    setReparenting(false)
     setEditing(true)
   }
 
@@ -316,7 +358,35 @@ function PlanNodeView({
     if (onAdd === undefined) return
     setEditing(false)
     setConfirmingDelete(false)
+    setReparenting(false)
     setAddingLevel(level)
+  }
+
+  function startReparenting() {
+    if (onReparent === undefined) return
+    setEditing(false)
+    setAddingLevel(null)
+    setConfirmingDelete(false)
+    setReparentTarget('')
+    setReparentError(null)
+    setReparenting(true)
+  }
+
+  async function handleReparentSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (onReparent === undefined || reparentBusy) return
+    if (reparentTarget === '') {
+      setReparentError('请选择新的父节点')
+      return
+    }
+    setReparentError(null)
+    setReparentBusy(true)
+    const ok = await onReparent(item.id, reparentTarget)
+    setReparentBusy(false)
+    if (ok) {
+      setReparenting(false)
+      setReparentTarget('')
+    }
   }
 
   async function handleMove(direction: PlanMoveDirection) {
@@ -351,6 +421,55 @@ function PlanNodeView({
             }}
             onCancel={() => setEditing(false)}
           />
+        ) : reparenting ? (
+          <form
+            className="anchor-edit"
+            onSubmit={(event) => {
+              void handleReparentSubmit(event)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                if (!reparentBusy) setReparenting(false)
+              }
+            }}
+          >
+            <div className="plan-node-head">
+              <h3 className="plan-node-title">移动规划</h3>
+            </div>
+            <label className="anchor-field" htmlFor={parentFieldId}>
+              <span>新的父节点</span>
+              <select
+                id={parentFieldId}
+                value={reparentTarget}
+                disabled={reparentBusy || busy}
+                onChange={(event) => {
+                  setReparentTarget(event.target.value)
+                  setReparentError(null)
+                }}
+              >
+                <option value="">请选择新的父节点</option>
+                {candidates.map((candidate) => (
+                  <option key={candidate.id} value={candidate.id}>
+                    {candidate.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {reparentError ? (
+              <p className="anchor-field-error" role="alert">
+                {reparentError}
+              </p>
+            ) : null}
+            <div className="anchor-edit-actions">
+              <Button type="submit" variant="primary" size="sm" disabled={reparentBusy || busy}>
+                保存
+              </Button>
+              <Button size="sm" disabled={reparentBusy} onClick={() => setReparenting(false)}>
+                取消
+              </Button>
+            </div>
+          </form>
         ) : (
           <>
             <div className="plan-node-head">
@@ -388,6 +507,18 @@ function PlanNodeView({
                 >
                   下移
                 </Button>
+                {candidates.length > 0 ? (
+                  <Button
+                    size="sm"
+                    disabled={
+                      locked || confirmingDelete || reparenting || onReparent === undefined
+                    }
+                    onClick={startReparenting}
+                    aria-label={`移动规划：${item.title}`}
+                  >
+                    移动
+                  </Button>
+                ) : null}
                 <Button
                   size="sm"
                   disabled={locked || onDelete === undefined}
@@ -477,10 +608,12 @@ function PlanNodeView({
               busy={busy}
               isFirst={index === 0}
               isLast={index === children.length - 1}
+              orderedItems={orderedItems}
               onSave={onSave}
               onAdd={onAdd}
               onDelete={onDelete}
               onMove={onMove}
+              onReparent={onReparent}
             />
           ))}
         </ul>
@@ -496,7 +629,8 @@ export function PlanTree({
   onSave,
   onAdd,
   onDelete,
-  onMove
+  onMove,
+  onReparent
 }: PlanTreeProps) {
   const [addingRoot, setAddingRoot] = useState(false)
 
@@ -507,6 +641,7 @@ export function PlanTree({
   }, [disabled])
 
   const tree = buildPlanTree(items)
+  const orderedItems = orderedPlanItems(tree)
 
   return (
     <div className="plan-tree-wrap">
@@ -532,10 +667,12 @@ export function PlanTree({
               busy={busy}
               isFirst={index === 0}
               isLast={index === tree.length - 1}
+              orderedItems={orderedItems}
               onSave={onSave}
               onAdd={onAdd}
               onDelete={onDelete}
               onMove={onMove}
+              onReparent={onReparent}
             />
           ))}
         </ul>
