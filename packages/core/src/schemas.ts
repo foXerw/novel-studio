@@ -362,17 +362,34 @@ export const DraftAnchorSchema: z.ZodType<DraftAnchor> = z
     message: '锚点截止章不得早于生效章'
   })
 
+// Recursive JSON schemas may leave nested chapter shapes unspecified. A chapter
+// is a leaf. Never infer missing descendants of a volume or an arc.
+function normalizeChapterLeaf(value: unknown): unknown {
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'level' in value &&
+    value.level === 'chapter' &&
+    !('children' in value)
+  ) {
+    return { ...value, children: [] }
+  }
+  return value
+}
+
 export const DraftPlanItemSchema: z.ZodType<DraftPlanItem> = z.lazy(() =>
-  z
-    .object({
+  z.preprocess(
+    normalizeChapterLeaf,
+    z.object({
       key: z.string().min(1),
       level: PlanLevelSchema,
       title: z.string().min(1),
       summary: z.string(),
       beats: z.array(z.string()),
       children: z.array(DraftPlanItemSchema)
-    })
-    .strict()
+    }).strict()
+  ) as z.ZodType<DraftPlanItem>
 )
 
 export const StoryContractSchema: z.ZodType<StoryContract> = z

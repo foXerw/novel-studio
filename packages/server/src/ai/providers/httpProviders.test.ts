@@ -1,4 +1,4 @@
-import { AppError } from '@novel-studio/core'
+import { AppError, BlueprintDraftSchema } from '@novel-studio/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { AnthropicProvider } from './anthropic'
@@ -154,6 +154,22 @@ describe('OpenAiCompatibleProvider', () => {
     await provider.generateObject({ schema, system: 's', prompt: 'p', model: 'gpt-test' })
 
     expect(captured[0]?.url).toBe('https://api.example.com/v1/chat/completions')
+  })
+
+  it('accepts chapter leaves without a children array on the first structured response', async () => {
+    const chapter = { key: 'c1', level: 'chapter', title: '窗口', summary: '交接', beats: [] }
+    const draft = {
+      premise: '旧电影院',
+      storyContract: { genre: '现实', tone: '沉静', themes: [], audience: '', endingDirection: '' },
+      entities: [], bibleEntries: [], anchors: [],
+      plan: [{ ...chapter, key: 'v1', level: 'volume', children: [chapter] }]
+    }
+    const captured = installFetch(() => openAiCompletion(JSON.stringify(draft)))
+    const result = await createAiProvider(OPENAI_CONFIG, 'test').generateObject({
+      schema: BlueprintDraftSchema, system: 's', prompt: 'p', model: 'gpt-test'
+    })
+    expect(captured).toHaveLength(1)
+    expect(result.object.plan[0]?.children[0]).toEqual({ ...chapter, children: [] })
   })
 
   it('marks SDK responses without token counts as unknown', async () => {
