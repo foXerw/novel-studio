@@ -952,6 +952,53 @@ describe('buildBudgetedL1ReviewPrompt', () => {
     expect(result.prompt.match(/已省略/g)).toHaveLength(2)
   })
 
+  it('records only the dropped tail entries of a partially trimmed category in original order', () => {
+    const facts = [1, 2, 3].map((n) => ({
+      ...stateSlice.worldFacts[0]!,
+      id: `fact-${n}`,
+      value: `事实${n}`
+    }))
+    const input = budgetInput({
+      recentSummaries: [],
+      anchors: [],
+      styleProfile: null,
+      stateSlice: { ...stateSlice, claims: [], knowledge: [], foreshadows: [], worldFacts: facts }
+    })
+
+    const keepLeadingTwo = buildL1ReviewPrompt({
+      ...input,
+      stateSlice: { ...input.stateSlice, worldFacts: facts.slice(0, 2) }
+    })
+    const dropOne = buildBudgetedL1ReviewPrompt(input, estimateTokens(keepLeadingTwo))
+    expect(dropOne.prompt).toBe(keepLeadingTwo)
+    expect(dropOne.dropped).toEqual({ ...noDrops, worldFacts: 1 })
+    expect(dropOne.droppedItems).toEqual({
+      ...emptyDroppedItems,
+      worldFacts: ['主体：林昼（hero-id）；谓词：has_ability；对象：无；值：事实3']
+    })
+    expect(dropOne.prompt).toContain('事实1')
+    expect(dropOne.prompt).toContain('事实2')
+    expect(dropOne.prompt).not.toContain('事实3')
+
+    const keepLeadingOne = buildL1ReviewPrompt({
+      ...input,
+      stateSlice: { ...input.stateSlice, worldFacts: facts.slice(0, 1) }
+    })
+    const dropTwo = buildBudgetedL1ReviewPrompt(input, estimateTokens(keepLeadingOne))
+    expect(dropTwo.prompt).toBe(keepLeadingOne)
+    expect(dropTwo.dropped).toEqual({ ...noDrops, worldFacts: 2 })
+    expect(dropTwo.droppedItems).toEqual({
+      ...emptyDroppedItems,
+      worldFacts: [
+        '主体：林昼（hero-id）；谓词：has_ability；对象：无；值：事实2',
+        '主体：林昼（hero-id）；谓词：has_ability；对象：无；值：事实3'
+      ]
+    })
+    expect(dropTwo.prompt).toContain('事实1')
+    expect(dropTwo.prompt).not.toContain('事实2')
+    expect(dropTwo.prompt).not.toContain('事实3')
+  })
+
   it('drops the style profile section before world facts and anchors', () => {
     const input = budgetInput({
       recentSummaries: [],
