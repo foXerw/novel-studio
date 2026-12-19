@@ -1,6 +1,6 @@
 # Novel Studio
 
-Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M34 PDF 横向纸张与恢复默认版式**
+Novel Studio 是一个本地优先的 AI 长篇小说创作工作室。本仓库当前处于 **M35 L1 审阅上下文预算设置项**
 阶段：在 M1 的库首页与项目生命周期、AI 服务配置，以及“故事种子 → AI 理解 → 方向选择 →
 故事蓝图 → 锚点/蓝图审批”闭环，M2 的“批准蓝图 → 章节草稿 → 编辑 → 原子定稿”首章流程，
 M3 的章节抽取、确定性 L0 硬冲突、候选持久化、Canon 应用高置信度事实与下一章状态切片，
@@ -162,13 +162,19 @@ M32 再加入 L1 裁剪明细持久化与展示：`project.db` 从 v8 升至 v9�
 `pdfExport` 在横向时交换纸张宽高（A4 842×595、A5 595×420 pt），省略或纵向时输出与 M28 逐字节一致；导出
 manifest 与版式偏好始终包含 `orientation`（缺失/损坏/非法回退 `portrait`，非法值在导出与保存偏好时返回
 `PDF 版式参数无效`）；一致性页“导出”区新增 `方向` 下拉（`纵向`/`横向`，默认纵向，随偏好载入/保存并随 PDF 导出
-提交）与 `恢复默认版式` 按钮（本地重置为 A4 纵向、12、64、72 并清除提示/告警，不调用 API，保存或导出中禁用）。
+提交）与 `恢复默认版式` 按钮（本地重置为 A4 纵向、12、64、72 并清除提示/告警，不调用 API，保存或导出中禁用），
+M35 再加入 L1 审阅上下文预算设置项：库级设置 `library.db.app_settings` 键 `ai.l1ContextBudgetTokens` 存
+`{ budgetTokens }`（整数 1000–100000，默认 16000，缺失/损坏/越界回退 16000），新增 `ai:getL1ContextBudget` /
+`ai:setL1ContextBudget` 通道（IPC 100 → 102，无需活动项目），非法值返回
+`INVALID_INPUT('L1 上下文预算必须是 1000 到 100000 之间的整数')`；`ChapterReviewService` 每次 L1 审阅通过设置 getter
+动态读取预算（无需重开项目即生效）；设置页新增“L1 审阅上下文预算”卡片（`L1 上下文预算（tokens）` 输入、本地校验
+`保存失败` + `L1 上下文预算必须是 1000 到 100000 之间的整数`、`保存上下文预算` 按钮、成功 `L1 上下文预算已保存`）。
 影响分析仍只覆盖确定性事实依赖；导入时的 AI 抽取候选、Bible/规划/锚点影响、LLM 语义影响与
 递归依赖闭包、自动模型路由（启发式/按复杂度）、服务商故障切换/降级、按功能选择不同服务商、
 调用前成本预估、多币种、批量收件箱例外/其它批量动作与导出取消、自动 L2 触发、
 新实体抽取/实体
 合并/实体进展线、系列/多窗口、备份锁定/独立于
-打开的后台定时备份、userData 路径迁移/清理留待 M35+。
+打开的后台定时备份、userData 路径迁移/清理留待 M36+。
 
 ## 环境要求
 
@@ -616,7 +622,13 @@ npm run typecheck && npm test && npm run lint && npm run build
     确认 `方向` 回填为“横向”并随偏好保留；把任一版式输入改为非法值并点“保存默认版式”出现校验告警后点击
     “恢复默认版式”，确认纸张/方向/字号/页边距恢复为 A4/纵向/12/64/72 且告警与成功提示清除、未发起保存请求，
     再导出 PDF 确认 manifest 恢复 `orientation: 'portrait'`；保存或导出进行中确认“恢复默认版式”按钮禁用。
-61. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
+61. M35 L1 审阅上下文预算设置项：在“设置”页确认新增“L1 审阅上下文预算”卡片与 `L1 上下文预算（tokens）` 输入，
+    默认显示 16000；依次输入 `999`、`100001`、`1.5`、`abc` 点“保存上下文预算”，确认显示 `保存失败` 与
+    `L1 上下文预算必须是 1000 到 100000 之间的整数` 且不保存；输入 `1000` 保存，确认回填 1000 并提示
+    `L1 上下文预算已保存`；在已打开项目中对同一章节运行一次 L1 审阅后查看“审阅记录”的裁剪摘要，确认显示
+    `预算 1,000 tokens`（若上下文被裁剪会列出丢弃项）；把预算改回 `16000` 保存后再次审阅确认恢复默认预算；
+    使用 SQLite 查看 `review_runs.context_trim_json` 的 `budgetTokens` 与设置一致。
+62. 退出应用后执行 `npm rebuild better-sqlite3` 恢复系统 Node ABI，再跑一次全部门禁。
 
 注意：
 
@@ -2563,7 +2575,7 @@ npm run typecheck && npm test && npm run lint && npm run build
   恢复默认版式只重置本地输入，不自动保存；不支持竖排、PDF/A、字体选择/子集化、独立行距、封面/目录/页码/书签。
 - **M35+ 推迟**：自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化、独立行距、封面/插图/目录页/书签/
   页眉页脚/PDF 加密；拖拽排序、结构编辑撤销/重做、节点复制与批量操作、规划修订历史可视化；L1 被丢弃条目明细展示、
-  L1 上下文预算设置项、精确 tokenizer、调用前成本预估、多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按
+  精确 tokenizer（L1 上下文预算设置项已在 M35 落地，见下节）、调用前成本预估、多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按
   服务商 Token 上限；规划/锚点/Bible 变更影响与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、
   自动模型路由、跨服务商故障切换/降级、按功能重试策略、`Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告
   持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；
@@ -2574,8 +2586,43 @@ npm run typecheck && npm test && npm run lint && npm run build
   （不启动 Electron 且无真实 provider/key），M34 行为由 `pdfExport.test.ts`、`exportService.test.ts`、
   `exportRecordRepository.test.ts`、`handlers.test.ts`、`ConsistencyPage.test.tsx` 与构建覆盖。
 
+## M35 范围与限制
+
+- **已实现（M35）**：L1 审阅上下文预算设置项（IPC 100 → 102，无 schema 迁移/新依赖）。
+  - **契约（core）**：`L1ContextBudgetView { budgetTokens }`、`SetL1ContextBudgetInput { budgetTokens }`；严格 schema
+    `L1ContextBudgetViewSchema` / `SetL1ContextBudgetInputSchema`（整数 1000–100000）；通道 `ai:getL1ContextBudget`（→ 视图）与
+    `ai:setL1ContextBudget`（输入 → 视图）。
+  - **设置（`AiSettingsService`）**：存于 `library.db.app_settings` 键 `ai.l1ContextBudgetTokens`，JSON `{ budgetTokens }`；
+    `getL1ContextBudget()` / `getL1ContextBudgetTokens()` 对缺失、损坏或越界的值回退 `L1_REVIEW_CONTEXT_BUDGET_TOKENS`（16000）；
+    `setL1ContextBudget` 校验整数 1000–100000，否则抛 `INVALID_INPUT('L1 上下文预算必须是 1000 到 100000 之间的整数')` 且不写入。
+  - **服务（`ChapterReviewService`）**：依赖新增可选 `getL1ContextBudgetTokens?: () => number`，每次 `run` 以
+    `getter?.() ?? l1ContextBudgetTokens ?? 默认` 解析预算；运行时以 `() => deps.aiSettings.getL1ContextBudgetTokens()` 接线，
+    设置变更对已打开项目的后续 L1 审阅立即生效。
+  - **IPC 处理器**：两通道经 core 严格 schema 校验，畸形载荷返回 `INVALID_INPUT('输入参数无效')`；为库级设置，不需要活动项目。
+  - **界面（`SettingsPage`）**：新增“L1 审阅上下文预算”卡片，含 `L1 上下文预算（tokens）` 输入（载入时回填当前值）、本地整数
+    校验（失败显示 `保存失败` + `L1 上下文预算必须是 1000 到 100000 之间的整数` 且不调用 API）、`保存上下文预算` 按钮
+    （保存中 `保存中…` 且禁用）、成功提示 `L1 上下文预算已保存` 并回填服务端返回值、API 失败显示 `保存失败` + 原因。
+- **测试**：core `ipc.test.ts` 通道计数 100 → 102、`schemas.test.ts` 新增预算设置合法/非法用例（边界、越界、小数、字符串、缺字段、
+  额外字段）；server `settings.test.ts` +3（默认 16000 与持久化/跨实例读取、非法值拒绝不改写、损坏值回退）；
+  `chapterReviewService.test.ts` +1（动态 getter 每次运行读取，预算从 16000 降为 1 后裁剪生效）；`handlers.test.ts` 通道计数
+  更新并 +2（设置通道往返/畸形载荷/无活动项目、运行时已打开项目内更新预算后 L1 任务使用新预算）；UI `api.test.ts` +2、
+  `SettingsPage.test.tsx` +2（载入/本地校验/保存/忙碌/回填、API 失败告警保留输入）及 `mockApi.ts` 默认实现/覆盖。
+- **限制与边界**：预算为库级全局设置，不按项目保存；范围固定 1000–100000，不能关闭裁剪；`estimatedTokens` 仍为粗略字符估算；
+  已启动的 L1 任务不中断；不展示被丢弃条目明细。
+- **M36+ 推迟**：L1 被丢弃条目明细展示、精确 tokenizer；自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化、
+  独立行距、封面/插图/目录页/书签/页眉页脚/PDF 加密；拖拽排序、结构编辑撤销/重做、节点复制与批量操作、规划修订历史可视化；
+  调用前成本预估、多币种/汇率、价格档位预设/自动拉取、成本告警/报表、按功能或按服务商 Token 上限；规划/锚点/Bible 变更影响
+  与提案、分块重新生成、实体类型/别名编辑与合并；按功能选择不同服务商、自动模型路由、跨服务商故障切换/降级、按功能重试策略、
+  `Retry-After`/抖动、重试指标与告警；L1/LLM 评测与评测报告持久化/导出/历史对比；独立后台定时备份、按项目覆盖自动备份设置、
+  按 K 天保留旧备份、恢复失败尝试审计、恢复后撤销；导入时 AI 抽取/Bible 生成、DOCX 内嵌图片与富文本结构、旧版 `.doc`/`.rtf`
+  转换；ZIP 加密/分卷/其它压缩算法；系列/多窗口；LLM 语义影响与递归依赖闭包；批量收件箱例外/修复/转候选与批量撤销、导出取消；
+  自动 L2 触发；新实体抽取、实体合并与实体进展线；userData 路径迁移/清理。
+- **手动冒烟（M35，可选）**：见上方“手动冒烟（Electron）”步骤 61；本环境未执行 Electron 手动冒烟
+  （不启动 Electron 且无真实 provider/key），M35 行为由 `settings.test.ts`、`chapterReviewService.test.ts`、`handlers.test.ts`、
+  `SettingsPage.test.tsx`、`api.test.ts` 与构建覆盖。
+
 ## 设计与技术栈
 
-M1–M34 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
+M1–M35 使用 React 19 + 纯 CSS 设计 token（`packages/ui/src/styles/tokens.css`），尚未引入
 Tailwind（留待后续里程碑）。SQLite 使用 WAL、外键约束与 forward-only 迁移；库迁移以打包
 SQL 形式随主进程分发。

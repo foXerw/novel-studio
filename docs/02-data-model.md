@@ -3032,7 +3032,27 @@ M34 不新增表、不改变 schema 版本（`project.db` v9、`library.db` v5�
   携带 `orientation`；新增 `恢复默认版式` 按钮本地重置为 A4/纵向/12/64/72 并清除提示/告警（不调用 API，保存或导出中禁用）。
 - **限制**：仅纵向/横向，无自定义纸张尺寸；库级全局偏好；恢复默认仅重置本地输入不自动保存。
 - **M35+ 推迟**：自定义纸张尺寸、按项目保存版式偏好、竖排/PDF-A、字体选择/子集化与其余版式；其余同 §4.40 的 M34+
-  列表中未在 M34 落地者。
+  列表中未在 M34 落地者（L1 上下文预算设置项已在 M35 落地，见 §4.42）。
+
+### 4.42 M35 L1 审阅上下文预算设置项
+
+M35 不新增表、不改变 schema 版本（`project.db` v9、`library.db` v5）、不新增依赖，IPC 100 → 102。
+
+- **存储（`library.db.app_settings` 键 `ai.l1ContextBudgetTokens`）**：JSON `{ "budgetTokens": n }`，`n` 为 1000–100000 的整数；
+  缺失、损坏或越界读取为默认 `16000`（`L1_REVIEW_CONTEXT_BUDGET_TOKENS`）。
+- **契约（core）**：`L1ContextBudgetView { budgetTokens }`、`SetL1ContextBudgetInput { budgetTokens }`；严格 schema
+  `L1ContextBudgetViewSchema` / `SetL1ContextBudgetInputSchema`（`z.number().int().min(1000).max(100000)`）；通道
+  `ai:getL1ContextBudget`（void → view）与 `ai:setL1ContextBudget`（input → view）。
+- **服务**：`AiSettingsService.getL1ContextBudget()` / `getL1ContextBudgetTokens()` / `setL1ContextBudget(input)`（非法值抛
+  `INVALID_INPUT('L1 上下文预算必须是 1000 到 100000 之间的整数')` 且不写入）；`ChapterReviewServiceDeps` 新增可选
+  `getL1ContextBudgetTokens?: () => number`，每次 `run` 以 `getter?.() ?? l1ContextBudgetTokens` 解析预算；运行时以
+  `() => deps.aiSettings.getL1ContextBudgetTokens()` 接线，设置变更对已打开项目的后续 L1 审阅立即生效。
+- **IPC 处理器**：两通道经 core 严格 schema 校验，畸形载荷 `INVALID_INPUT('输入参数无效')`；库级设置，无活动项目仍可用。
+- **界面（`SettingsPage`）**：`L1 审阅上下文预算` 卡片与 `L1 上下文预算（tokens）` 输入，载入回填；本地校验失败显示
+  `保存失败` + `L1 上下文预算必须是 1000 到 100000 之间的整数`；`保存上下文预算` 保存中 `保存中…` 并禁用；成功提示
+  `L1 上下文预算已保存` 并回填服务端值；API 失败显示 `保存失败` + 原因并保留输入。
+- **限制**：库级全局设置不按项目保存；范围固定 1000–100000；不中断进行中的任务；不展示被丢弃条目明细。
+- **M36+ 推迟**：L1 被丢弃条目明细展示、精确 tokenizer；其余同 §4.41 的 M35+ 列表中未在 M35 落地者。
 
 ---
 
