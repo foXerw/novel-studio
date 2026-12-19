@@ -753,6 +753,64 @@ describe('ChapterReviewPanel', () => {
     expect(text).not.toContain('$')
   })
 
+  it('shows L1 context trim summaries for trimmed, untrimmed, and legacy runs', async () => {
+    await renderPanel({
+      view: makeChapterReviewView({
+        runs: [
+          makeReviewRunView({
+            id: 'run-trimmed',
+            contextTrim: {
+              budgetTokens: 16_000,
+              estimatedTokens: 18_500,
+              trimmed: true,
+              dropped: {
+                recentSummaries: 2,
+                foreshadows: 1,
+                claims: 4,
+                knowledge: 3,
+                worldFacts: 5,
+                anchors: 6,
+                styleProfile: true
+              }
+            }
+          }),
+          makeReviewRunView({
+            id: 'run-clean',
+            contextTrim: {
+              budgetTokens: 16_000,
+              estimatedTokens: 12_000,
+              trimmed: false,
+              dropped: {
+                recentSummaries: 0,
+                foreshadows: 0,
+                claims: 0,
+                knowledge: 0,
+                worldFacts: 0,
+                anchors: 0,
+                styleProfile: false
+              }
+            }
+          }),
+          makeReviewRunView({ id: 'run-legacy', layer: 'L0', contextTrim: null })
+        ]
+      })
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: '成本' }))
+
+    expect(
+      screen.getByText(
+        '上下文已裁剪（估算 18,500 / 预算 16,000 tokens）：摘要 2、伏笔 1、传闻 4、认知 3、事实 5、锚点 6、文风已省略'
+      )
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('上下文未裁剪（估算 12,000 / 预算 16,000 tokens）')
+    ).toBeInTheDocument()
+    // The legacy L0 run has no trim data and renders no extra summary.
+    const runSection = screen.getByRole('heading', { name: '审阅记录' }).closest('section')!
+    expect(within(runSection).getAllByText(/^上下文/)).toHaveLength(2)
+  })
+
   it('runs a chapter review, polls to done, and reloads the review view once', async () => {
     const review = vi.fn<UiApi['chapters']['review']>(async () =>
       makeChapterReviewView({

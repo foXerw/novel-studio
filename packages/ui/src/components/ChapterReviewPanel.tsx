@@ -6,6 +6,7 @@ import type {
   ChapterStatus,
   ConsistencyExceptionScope,
   JobStatus,
+  L1ContextTrimView,
   ReviewIssueCategory,
   ReviewIssueLayer,
   ReviewIssueSeverity,
@@ -198,6 +199,27 @@ function isL0Blocker(layer: ReviewIssueLayer, severity: ReviewIssueSeverity): bo
  * The context tab renders the stored generation-context snapshot only; it never
  * requests a fresh preview.
  */
+/** Renders the persisted L1 context budget outcome for one review run. */
+function contextTrimSummary(trim: L1ContextTrimView): string {
+  const head = trim.trimmed ? '上下文已裁剪' : '上下文未裁剪'
+  const base = `${head}（估算 ${formatTokens(trim.estimatedTokens)} / 预算 ${formatTokens(
+    trim.budgetTokens
+  )} tokens）`
+  if (!trim.trimmed) {
+    return base
+  }
+  const { dropped } = trim
+  const parts: string[] = []
+  if (dropped.recentSummaries > 0) parts.push(`摘要 ${dropped.recentSummaries}`)
+  if (dropped.foreshadows > 0) parts.push(`伏笔 ${dropped.foreshadows}`)
+  if (dropped.claims > 0) parts.push(`传闻 ${dropped.claims}`)
+  if (dropped.knowledge > 0) parts.push(`认知 ${dropped.knowledge}`)
+  if (dropped.worldFacts > 0) parts.push(`事实 ${dropped.worldFacts}`)
+  if (dropped.anchors > 0) parts.push(`锚点 ${dropped.anchors}`)
+  if (dropped.styleProfile) parts.push('文风已省略')
+  return parts.length > 0 ? `${base}：${parts.join('、')}` : base
+}
+
 export function ChapterReviewPanel({
   api,
   chapterId,
@@ -923,6 +945,9 @@ export function ChapterReviewPanel({
                     输入 {formatTokens(run.inputTokens)} · 输出{' '}
                     {formatTokens(run.outputTokens)} tokens
                   </span>
+                  {run.contextTrim !== null ? (
+                    <span className="review-run-trim">{contextTrimSummary(run.contextTrim)}</span>
+                  ) : null}
                   <span className="review-run-time">{run.createdAt}</span>
                 </li>
               ))}

@@ -2748,6 +2748,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.review-run-trim {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+}
+
 .review-run-model,
 .review-run-time {
   color: var(--ink-muted);

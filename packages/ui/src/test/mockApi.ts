@@ -522,6 +522,7 @@ export function makeReviewRunView(overrides: Partial<ReviewRunView> = {}): Revie
     outputTokens: 0,
     createdAt: TIMESTAMP,
     finishedAt: TIMESTAMP,
+    contextTrim: null,
     ...overrides
   }
 }
