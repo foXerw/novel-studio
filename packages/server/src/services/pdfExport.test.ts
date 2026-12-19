@@ -413,4 +413,63 @@ describe('buildPdfBuffer', () => {
     expect(pageObjects).toBeGreaterThan(1)
   })
 
+
+  it('lays out landscape pages by swapping the paper dimensions', () => {
+    const font = defaultFont()
+    const content = '雨落在无光之城的城墙上。'.repeat(40)
+    const base = {
+      title: '星海',
+      chapters: [{ order: 1, title: '第一章', content }],
+      font,
+      modifiedAt: MODIFIED_AT
+    }
+    const portraitA4 = buildPdfBuffer(base)
+    const layoutA4Landscape = {
+      paper: 'A4' as const,
+      orientation: 'landscape' as const,
+      bodyFontSize: 12,
+      marginX: 64,
+      marginY: 72
+    }
+    const landscapeA4 = buildPdfBuffer({ ...base, layout: { orientation: 'landscape', bodyFontSize: 12, marginX: 64, marginY: 72 } })
+    const landscapeA4Explicit = buildPdfBuffer({ ...base, layout: layoutA4Landscape })
+    expect(landscapeA4.equals(portraitA4)).toBe(false)
+    expect(landscapeA4.equals(landscapeA4Explicit)).toBe(true)
+    expect(normalize(decodePdfTextForTest(landscapeA4))).toBe(normalize(decodePdfTextForTest(portraitA4)))
+    expect(pageCount(landscapeA4)).toBeLessThanOrEqual(pageCount(portraitA4))
+
+    const landscapeA5 = buildPdfBuffer({
+      ...base,
+      layout: { paper: 'A5', orientation: 'landscape', bodyFontSize: 12, marginX: 64, marginY: 72 }
+    })
+    expect(normalize(decodePdfTextForTest(landscapeA5))).toBe(normalize(decodePdfTextForTest(portraitA4)))
+
+    const cases: Array<[Buffer, number, number]> = [
+      [landscapeA4, 842, 595],
+      [landscapeA5, 595, 420]
+    ]
+    for (const [pdf, width, height] of cases) {
+      let pageObjects = 0
+      for (const body of pdfObjectBodiesForTest(pdf).values()) {
+        const text = body.toString('latin1')
+        if (!/\/Type \/Page\b/.test(text)) continue
+        pageObjects += 1
+        expect(text).toContain(`/MediaBox [0 0 ${width} ${height}]`)
+        const match = /\/Contents (\d+) 0 R/.exec(text)
+        if (match === null) continue
+        const stream = readPdfStreamForTest(pdf, Number(match[1])).toString('latin1')
+        for (const line of stream.split('\n')) {
+          const op = /^BT \/F1 ([\d.]+) Tf 1 0 0 1 ([-\d.]+) ([-\d.]+) Tm /.exec(line)
+          if (op === null) continue
+          const x = Number(op[2])
+          const y = Number(op[3])
+          expect(x).toBeGreaterThanOrEqual(64)
+          expect(x).toBeLessThanOrEqual(width - 64)
+          expect(y).toBeGreaterThanOrEqual(72)
+          expect(y).toBeLessThanOrEqual(height - 72)
+        }
+      }
+      expect(pageObjects).toBeGreaterThanOrEqual(1)
+    }
+  })
 })

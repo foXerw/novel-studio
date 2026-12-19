@@ -38,6 +38,7 @@ export const EXPORT_PDF_LAYOUT_SETTING_KEY = 'export.pdfLayout'
 export const EXPORT_PDF_LAYOUT_INVALID_MESSAGE = 'PDF 版式参数无效'
 export const DEFAULT_EXPORT_PDF_LAYOUT: Readonly<Required<PdfLayoutOptions>> = {
   paper: 'A4',
+  orientation: 'portrait',
   bodyFontSize: 12,
   marginX: 64,
   marginY: 72
@@ -54,6 +55,9 @@ function isValidPdfLayoutValue(value: unknown): value is PdfLayoutOptions {
   const record = value as Record<string, unknown>
   return (
     (record.paper === undefined || record.paper === 'A4' || record.paper === 'A5') &&
+    (record.orientation === undefined ||
+      record.orientation === 'portrait' ||
+      record.orientation === 'landscape') &&
     inLayoutRange(record.bodyFontSize, 10, 18) &&
     inLayoutRange(record.marginX, 40, 100) &&
     inLayoutRange(record.marginY, 40, 120)
@@ -104,6 +108,7 @@ export class ExportRecordRepository {
       if (isValidPdfLayoutValue(parsed)) {
         return {
           paper: parsed.paper === 'A5' ? 'A5' : 'A4',
+          orientation: parsed.orientation === 'landscape' ? 'landscape' : 'portrait',
           bodyFontSize: parsed.bodyFontSize,
           marginX: parsed.marginX,
           marginY: parsed.marginY
@@ -122,6 +127,7 @@ export class ExportRecordRepository {
     }
     const canonical: Required<PdfLayoutOptions> = {
       paper: layout.paper === 'A5' ? 'A5' : 'A4',
+      orientation: layout.orientation === 'landscape' ? 'landscape' : 'portrait',
       bodyFontSize: layout.bodyFontSize,
       marginX: layout.marginX,
       marginY: layout.marginY

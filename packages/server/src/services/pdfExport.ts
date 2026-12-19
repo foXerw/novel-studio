@@ -1,5 +1,10 @@
 import { deflateSync } from 'node:zlib'
-import { AppError, type PdfLayoutOptions, type PdfPaper } from '@novel-studio/core'
+import {
+  AppError,
+  type PdfLayoutOptions,
+  type PdfOrientation,
+  type PdfPaper
+} from '@novel-studio/core'
 import type { PublishingChapter } from './publishingExport'
 import type { TrueTypeFont } from './truetypeFont'
 
@@ -29,6 +34,7 @@ export const PDF_A5_HEIGHT = 595
 /** Default PDF layout; matches the M10 constants so default output is unchanged. */
 export const DEFAULT_PDF_LAYOUT: Readonly<Required<PdfLayoutOptions>> = {
   paper: 'A4',
+  orientation: 'portrait',
   bodyFontSize: 12,
   marginX: 64,
   marginY: 72
@@ -36,6 +42,7 @@ export const DEFAULT_PDF_LAYOUT: Readonly<Required<PdfLayoutOptions>> = {
 
 interface ResolvedPdfLayout {
   paper: PdfPaper
+  orientation: PdfOrientation
   pageWidth: number
   pageHeight: number
   marginX: number
@@ -67,8 +74,11 @@ function clampLayoutInteger(
 
 function resolveLayout(layout: PdfLayoutOptions | undefined): ResolvedPdfLayout {
   const paper: PdfPaper = layout?.paper === 'A5' ? 'A5' : 'A4'
-  const pageWidth = paper === 'A5' ? PDF_A5_WIDTH : PDF_PAGE_WIDTH
-  const pageHeight = paper === 'A5' ? PDF_A5_HEIGHT : PDF_PAGE_HEIGHT
+  const orientation: PdfOrientation = layout?.orientation === 'landscape' ? 'landscape' : 'portrait'
+  const portraitWidth = paper === 'A5' ? PDF_A5_WIDTH : PDF_PAGE_WIDTH
+  const portraitHeight = paper === 'A5' ? PDF_A5_HEIGHT : PDF_PAGE_HEIGHT
+  const pageWidth = orientation === 'landscape' ? portraitHeight : portraitWidth
+  const pageHeight = orientation === 'landscape' ? portraitWidth : portraitHeight
   const bodyFontSize = clampLayoutInteger(
     layout?.bodyFontSize,
     10,
@@ -82,6 +92,7 @@ function resolveLayout(layout: PdfLayoutOptions | undefined): ResolvedPdfLayout 
   const headingFontSize = Math.round(16 * scale)
   return {
     paper,
+    orientation,
     pageWidth,
     pageHeight,
     marginX,

@@ -214,7 +214,13 @@ describe('ExportRecordRepository', () => {
 })
 
 describe('ExportRecordRepository PDF layout preferences', () => {
-  const DEFAULT_LAYOUT = { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
+  const DEFAULT_LAYOUT = {
+    paper: 'A4',
+    orientation: 'portrait',
+    bodyFontSize: 12,
+    marginX: 64,
+    marginY: 72
+  }
 
   function readStoredLayoutRaw(sqlite: SqliteDatabase): string | undefined {
     return sqlite
@@ -237,7 +243,13 @@ describe('ExportRecordRepository PDF layout preferences', () => {
     const fixture = createFixture()
     expect(fixture.repo.getPdfLayout()).toEqual(DEFAULT_LAYOUT)
 
-    const saved = { paper: 'A5' as const, bodyFontSize: 16, marginX: 40, marginY: 40 }
+    const saved = {
+      paper: 'A5' as const,
+      orientation: 'landscape' as const,
+      bodyFontSize: 16,
+      marginX: 40,
+      marginY: 40
+    }
     expect(fixture.repo.savePdfLayout(saved)).toEqual(saved)
     expect(JSON.parse(readStoredLayoutRaw(fixture.sqlite) ?? 'null')).toEqual(saved)
     expect(fixture.repo.getPdfLayout()).toEqual(saved)
@@ -245,14 +257,26 @@ describe('ExportRecordRepository PDF layout preferences', () => {
     const fresh = new ExportRecordRepository(fixture.sqlite)
     expect(fresh.getPdfLayout()).toEqual(saved)
 
-    const next = { paper: 'A4' as const, bodyFontSize: 10, marginX: 100, marginY: 120 }
+    const next = {
+      paper: 'A4' as const,
+      orientation: 'portrait' as const,
+      bodyFontSize: 10,
+      marginX: 100,
+      marginY: 120
+    }
     expect(fresh.savePdfLayout(next)).toEqual(next)
     expect(fresh.getPdfLayout()).toEqual(next)
   })
 
   it('rejects invalid layout values without overwriting the stored layout', () => {
     const fixture = createFixture()
-    const stored = { paper: 'A5' as const, bodyFontSize: 14, marginX: 50, marginY: 60 }
+    const stored = {
+      paper: 'A5' as const,
+      orientation: 'portrait' as const,
+      bodyFontSize: 14,
+      marginX: 50,
+      marginY: 60
+    }
     fixture.repo.savePdfLayout(stored)
 
     const invalidLayouts: unknown[] = [
@@ -269,6 +293,10 @@ describe('ExportRecordRepository PDF layout preferences', () => {
       { paper: 'A3', bodyFontSize: 12, marginX: 64, marginY: 72 },
       { paper: 'a4', bodyFontSize: 12, marginX: 64, marginY: 72 },
       { paper: null, bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { orientation: 'horizontal', bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { orientation: 'Landscape', bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { orientation: null, bodyFontSize: 12, marginX: 64, marginY: 72 },
+      { orientation: true, bodyFontSize: 12, marginX: 64, marginY: 72 },
       null
     ]
     for (const layout of invalidLayouts) {
@@ -298,7 +326,10 @@ describe('ExportRecordRepository PDF layout preferences', () => {
       '{"bodyFontSize":"12","marginX":64,"marginY":72}',
       '{"bodyFontSize":12,"marginX":64}',
       '{"paper":"A3","bodyFontSize":12,"marginX":64,"marginY":72}',
-      '{"paper":"a5","bodyFontSize":12,"marginX":64,"marginY":72}'
+      '{"paper":"a5","bodyFontSize":12,"marginX":64,"marginY":72}',
+      '{"orientation":"horizontal","bodyFontSize":12,"marginX":64,"marginY":72}',
+      '{"orientation":"Landscape","bodyFontSize":12,"marginX":64,"marginY":72}',
+      '{"orientation":null,"bodyFontSize":12,"marginX":64,"marginY":72}'
     ]) {
       writeStoredLayoutRaw(fixture.sqlite, raw)
       expect(fixture.repo.getPdfLayout()).toEqual(DEFAULT_LAYOUT)
@@ -308,6 +339,7 @@ describe('ExportRecordRepository PDF layout preferences', () => {
     writeStoredLayoutRaw(fixture.sqlite, JSON.stringify({ bodyFontSize: 15, marginX: 50, marginY: 80 }))
     expect(fixture.repo.getPdfLayout()).toEqual({
       paper: 'A4',
+      orientation: 'portrait',
       bodyFontSize: 15,
       marginX: 50,
       marginY: 80
@@ -319,6 +351,25 @@ describe('ExportRecordRepository PDF layout preferences', () => {
     )
     expect(fixture.repo.getPdfLayout()).toEqual({
       paper: 'A5',
+      orientation: 'portrait',
+      bodyFontSize: 15,
+      marginX: 50,
+      marginY: 80
+    })
+
+    writeStoredLayoutRaw(
+      fixture.sqlite,
+      JSON.stringify({
+        paper: 'A5',
+        orientation: 'landscape',
+        bodyFontSize: 15,
+        marginX: 50,
+        marginY: 80
+      })
+    )
+    expect(fixture.repo.getPdfLayout()).toEqual({
+      paper: 'A5',
+      orientation: 'landscape',
       bodyFontSize: 15,
       marginX: 50,
       marginY: 80

@@ -1383,7 +1383,7 @@ describe('M8 manuscript import, folder import, and publishing export flow', () =
         format: 'pdf',
         exportedAt: pdfManifest.exportedAt,
         files: [pdfBookFile, 'manifest.json'].sort(),
-        pdfLayout: { paper: 'A4', bodyFontSize: 12, marginX: 64, marginY: 72 }
+        pdfLayout: { paper: 'A4', orientation: 'portrait', bodyFontSize: 12, marginX: 64, marginY: 72 }
       }
       expect(pdfManifest).toEqual(expectedPdfManifest)
       expect(pdfManifestRaw).toBe(

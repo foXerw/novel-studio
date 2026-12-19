@@ -71,6 +71,9 @@ function validatePdfLayout(format: ExportFormat, pdfLayout: PdfLayoutOptions | u
   }
   if (
     (pdfLayout.paper !== undefined && pdfLayout.paper !== 'A4' && pdfLayout.paper !== 'A5') ||
+    (pdfLayout.orientation !== undefined &&
+      pdfLayout.orientation !== 'portrait' &&
+      pdfLayout.orientation !== 'landscape') ||
     !isLayoutInteger(pdfLayout.bodyFontSize, 10, 18) ||
     !isLayoutInteger(pdfLayout.marginX, 40, 100) ||
     !isLayoutInteger(pdfLayout.marginY, 40, 120)
@@ -296,6 +299,7 @@ function buildPdfFiles(
   const bookFile = safeBookFileName(snapshot.project.title, 'pdf')
   const layout: Required<PdfLayoutOptions> = {
     paper: pdfLayout?.paper ?? DEFAULT_PDF_LAYOUT.paper,
+    orientation: pdfLayout?.orientation ?? DEFAULT_PDF_LAYOUT.orientation,
     bodyFontSize: pdfLayout?.bodyFontSize ?? DEFAULT_PDF_LAYOUT.bodyFontSize,
     marginX: pdfLayout?.marginX ?? DEFAULT_PDF_LAYOUT.marginX,
     marginY: pdfLayout?.marginY ?? DEFAULT_PDF_LAYOUT.marginY
@@ -322,6 +326,7 @@ function buildPdfFiles(
     files,
     pdfLayout: {
       paper: layout.paper,
+      orientation: layout.orientation,
       bodyFontSize: layout.bodyFontSize,
       marginX: layout.marginX,
       marginY: layout.marginY
